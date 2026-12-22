@@ -23,6 +23,7 @@ import { http } from '@/lib/http';
 import { formatDate, splitTrimmedLines } from '@/lib/utils';
 import { CapacityBar } from '@/components/capacity-bar';
 import { toast } from 'sonner';
+import { DhcpTab } from '@/components/dhcp/dhcp-tab';
 import { DnsTab } from '@/components/dns-tab';
 import { BgpPeersTab } from '@/components/bgp-peers-tab';
 import { OrganizationsTab } from '@/components/organizations-tab';
@@ -32,7 +33,6 @@ import Badge from '@cloudscape-design/components/badge';
 import Box from '@cloudscape-design/components/box';
 import BreadcrumbGroup from '@cloudscape-design/components/breadcrumb-group';
 import Button from '@cloudscape-design/components/button';
-import Checkbox from '@cloudscape-design/components/checkbox';
 import ColumnLayout from '@cloudscape-design/components/column-layout';
 import Container from '@cloudscape-design/components/container';
 import ContentLayout from '@cloudscape-design/components/content-layout';
@@ -232,7 +232,7 @@ export function IpamPage() {
           },
           { id: 'overlays', label: 'Overlays / VNI', content: <OverlaysTab canWrite={!!canWrite} /> },
           { id: 'dns', label: 'DNS', content: <DnsTab canWrite={!!canWrite} /> },
-          { id: 'dhcp', label: 'DHCP servers', content: <DhcpServersTab canWrite={!!canWrite} /> },
+          { id: 'dhcp', label: 'DHCP', content: <DhcpTab /> },
           { id: 'bgp', label: 'BGP peers', content: <BgpPeersTab canWrite={!!canWrite} /> },
           { id: 'orgs', label: 'Organizations', content: <OrganizationsTab canWrite={!!canWrite} /> },
           { id: 'lir-unassigned', label: 'Unassigned (LIR)', content: <LirUnassignedTab /> },
@@ -2597,237 +2597,6 @@ function IpForm({
     </form>
   );
 }
-
-// ----------------------- DHCP servers -----------------------
-
-type DhcpServer = {
-  id: string; name: string; fabric_id: string; kea_url: string;
-  auth_username: string | null; enabled: boolean;
-  last_sync_at: string | null; last_sync_status: string | null;
-  last_sync_error: string | null; last_sync_lease_count: number | null;
-};
-
-const dhcpSchema = z.object({
-  name: z.string().min(1),
-  fabric_id: z.string().min(1),
-  kea_url: z.string().url(),
-  auth_username: z.string().optional(),
-  auth_password: z.string().optional(),
-  enabled: z.boolean(),
-});
-
-function DhcpServersTab({ canWrite }: { canWrite: boolean }) {
-  const { tableQuery, result } = useTable<DhcpServer>({
-    resource: 'ipam/dhcp/servers',
-    pagination: { pageSize: 50 },
-    sorters: { initial: [{ field: 'name', order: 'asc' }] },
-  });
-  const fabricsRes = useList<Fabric>({ resource: 'ipam/fabrics', pagination: { pageSize: 200 } });
-  const fabrics = fabricsRes.result.data ?? [];
-  const fabricsById = useMemo(() => new Map(fabrics.map((f) => [f.id, f])), [fabrics]);
-  const data = result.data ?? [];
-  const [createOpen, setCreateOpen] = useState(false);
-
-  async function syncNow(s: DhcpServer) {
-    try {
-      const r = await http.post<{
-        upserted: number; skipped_no_subnet: number; leases_seen: number; error: string | null;
-      }>(`/ipam/dhcp/servers/${s.id}/sync`, {});
-      if (r.data.error) toast.error(`Sync failed: ${r.data.error}`);
-      else toast.success(
-        `Synced — ${r.data.upserted} upserted / ${r.data.leases_seen} seen / ${r.data.skipped_no_subnet} skipped`,
-      );
-      await tableQuery.refetch();
-    } catch (err: any) { toast.error(err?.message ?? 'failed'); }
-  }
-
-  async function remove(s: DhcpServer) {
-    if (!window.confirm(`Delete DHCP server "${s.name}"?`)) return;
-    try {
-      await http.delete(`/ipam/dhcp/servers/${s.id}`);
-      toast.success('DHCP server removed');
-      await tableQuery.refetch();
-    } catch (err: any) { toast.error(err?.message ?? 'failed'); }
-  }
-
-  return (
-    <>
-      <Table<DhcpServer>
-        variant="container"
-        loading={tableQuery.isLoading}
-        loadingText="Loading DHCP servers…"
-        items={data}
-        trackBy="id"
-        header={
-          <Header
-            counter={`(${data.length})`}
-            actions={
-              canWrite && (
-                <Button
-                  variant="primary"
-                  iconName="add-plus"
-                  onClick={() => setCreateOpen(true)}
-                >
-                  Add Kea server
-                </Button>
-              )
-            }
-          >
-            DHCP servers
-          </Header>
-        }
-        columnDefinitions={[
-          { id: 'name', header: 'Name', cell: (s) => <span style={{ fontWeight: 500 }}>{s.name}</span> },
-          {
-            id: 'fabric', header: 'Fabric',
-            cell: (s) => fabricsById.get(s.fabric_id)?.name ?? s.fabric_id.slice(0, 8) + '…',
-          },
-          {
-            id: 'kea_url', header: 'Control Agent URL',
-            cell: (s) => <span style={{ fontFamily: 'ui-monospace, monospace', fontSize: 12 }}>{s.kea_url}</span>,
-          },
-          {
-            id: 'last_sync', header: 'Last sync',
-            cell: (s) => (
-              <Box variant="span" color="text-status-inactive" fontSize="body-s">
-                {s.last_sync_at ? formatDate(s.last_sync_at) : 'never'}
-              </Box>
-            ),
-            width: 200,
-          },
-          {
-            id: 'leases', header: 'Leases',
-            cell: (s) => <span style={{ fontVariantNumeric: 'tabular-nums' }}>{s.last_sync_lease_count ?? '—'}</span>,
-            width: 100,
-          },
-          {
-            id: 'status', header: 'Status',
-            cell: (s) => (
-              <SpaceBetween size="xxs" direction="horizontal">
-                {s.last_sync_status === 'ok' && <StatusIndicator type="success">ok</StatusIndicator>}
-                {s.last_sync_status === 'error' && <StatusIndicator type="error">error</StatusIndicator>}
-                {!s.last_sync_status && <StatusIndicator type="pending">pending</StatusIndicator>}
-                {!s.enabled && <StatusIndicator type="stopped">disabled</StatusIndicator>}
-              </SpaceBetween>
-            ),
-            width: 180,
-          },
-          ...(canWrite ? [{
-            id: 'actions',
-            header: '',
-            // Inline row actions: sync triggers a synchronous /sync call
-            // and refreshes; delete confirms then removes.
-            cell: (s: DhcpServer) => (
-              <SpaceBetween size="xxs" direction="horizontal">
-                <Button iconName="upload" variant="inline-icon" onClick={() => syncNow(s)} ariaLabel={`Sync ${s.name}`} />
-                <Button iconName="remove" variant="inline-icon" onClick={() => remove(s)} ariaLabel={`Delete ${s.name}`} />
-              </SpaceBetween>
-            ),
-            width: 120,
-          }] : []),
-        ]}
-        empty={
-          <Box textAlign="center" color="inherit" padding="m">
-            No Kea servers registered.
-          </Box>
-        }
-      />
-      {/* Cloudscape Modal for the create flow. The form inside still
-          uses shadcn react-hook-form primitives — Cloudscape doesn't
-          ship a react-hook-form integration and rewriting every form
-          input is out of scope for this commit. */}
-      {canWrite && (
-        <Modal
-          visible={createOpen}
-          onDismiss={() => setCreateOpen(false)}
-          header="Register Kea DHCP server"
-          size="medium"
-        >
-          <DhcpForm
-            fabrics={fabrics}
-            onSaved={async () => { setCreateOpen(false); await tableQuery.refetch(); }}
-          />
-        </Modal>
-      )}
-    </>
-  );
-}
-
-function DhcpForm({ fabrics, onSaved }: { fabrics: Fabric[]; onSaved: () => void }) {
-  const fabricOpts: SelectProps.Option[] = fabrics.map((f) => ({ value: f.id, label: f.name }));
-  const [name, setName] = useState('');
-  const [fabricOpt, setFabricOpt] = useState<SelectProps.Option | null>(null);
-  const [keaUrl, setKeaUrl] = useState('');
-  const [authUsername, setAuthUsername] = useState('');
-  const [authPassword, setAuthPassword] = useState('');
-  const [enabled, setEnabled] = useState(true);
-  const [submitting, setSubmitting] = useState(false);
-  const [errors, setErrors] = useState<Record<string, string>>({});
-
-  async function onSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    const errs: Record<string, string> = {};
-    if (!name.trim()) errs.name = 'Name required';
-    if (!fabricOpt?.value) errs.fabric = 'Fabric required';
-    if (!keaUrl.trim()) errs.kea_url = 'URL required';
-    setErrors(errs);
-    if (Object.keys(errs).length > 0) return;
-    setSubmitting(true);
-    try {
-      await http.post('/ipam/dhcp/servers', {
-        name, fabric_id: fabricOpt!.value, kea_url: keaUrl,
-        auth_username: authUsername || null,
-        auth_password: authPassword || null,
-        enabled,
-      });
-      toast.success('DHCP server registered');
-      onSaved();
-    } catch (err: any) { toast.error(err?.message ?? 'failed'); } finally { setSubmitting(false); }
-  }
-  return (
-    <form onSubmit={onSubmit}>
-      <Form
-        actions={
-          <Button variant="primary" formAction="submit" loading={submitting}>
-            {submitting ? 'Saving…' : 'Register'}
-          </Button>
-        }
-      >
-        <SpaceBetween size="m">
-          <FormField label="Name" errorText={errors.name}>
-            <Input value={name} onChange={({ detail }) => setName(detail.value)} placeholder="e.g. kea-prod-east" />
-          </FormField>
-          <FormField label="Fabric" errorText={errors.fabric}>
-            <Select
-              placeholder="Pick a fabric"
-              selectedOption={fabricOpt}
-              onChange={({ detail }) => setFabricOpt(detail.selectedOption)}
-              options={fabricOpts}
-              expandToViewport
-            />
-          </FormField>
-          <FormField label="Kea Control Agent URL" errorText={errors.kea_url}>
-            <Input type="url" value={keaUrl} onChange={({ detail }) => setKeaUrl(detail.value)}
-              placeholder="http://kea-ctrl-agent:8000" />
-          </FormField>
-          <ColumnLayout columns={2}>
-            <FormField label="Username (optional)">
-              <Input value={authUsername} onChange={({ detail }) => setAuthUsername(detail.value)} />
-            </FormField>
-            <FormField label="Password (optional)">
-              <Input type="password" value={authPassword} onChange={({ detail }) => setAuthPassword(detail.value)} />
-            </FormField>
-          </ColumnLayout>
-          <Checkbox checked={enabled} onChange={({ detail }) => setEnabled(detail.checked)}>
-            Enabled (sync every 5 minutes)
-          </Checkbox>
-        </SpaceBetween>
-      </Form>
-    </form>
-  );
-}
-
-
 
 // ----------------------- Overlays / VNI / VTEP -----------------------
 

@@ -184,6 +184,25 @@ func TestCreateDhcpScope_HappyPathV4(t *testing.T) {
 	}
 }
 
+// An explicit null must reach Postgres as SQL NULL. A JSONB 'null' is
+// not NULL there, so it violates ck_dhcp_scope_v6_only on a v4 scope
+// and the caller gets a 500.
+func TestCreateDhcpScope_PdPoolsExplicitNull_IsSQLNull(t *testing.T) {
+	srvID := uuid.New()
+	f := &dhcpMutFakeQ{serverFabricID: uuid.New()}
+	body, _ := json.Marshal(map[string]any{
+		"dhcp_server_id": srvID, "name": "x", "ip_family": 4, "prefix": "10.0.0.0/24",
+		"pd_pools": nil,
+	})
+	w := runMutationRequest(t, "POST", "/ipam/dhcp/servers/"+srvID.String()+"/scopes", body, f, &recordingAudit{})
+	if w.Code != http.StatusCreated {
+		t.Fatalf("status = %d body=%s", w.Code, w.Body.String())
+	}
+	if f.createLast.PdPoolsJSON != nil {
+		t.Errorf("PdPoolsJSON = %s, want nil (SQL NULL)", f.createLast.PdPoolsJSON)
+	}
+}
+
 func TestCreateDhcpScope_PayloadServerMismatch_400(t *testing.T) {
 	urlSrv := uuid.New()
 	payloadSrv := uuid.New()

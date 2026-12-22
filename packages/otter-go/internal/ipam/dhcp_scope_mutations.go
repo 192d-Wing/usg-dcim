@@ -105,7 +105,7 @@ func (h *Handler) createDhcpScope(w http.ResponseWriter, r *http.Request) {
 		IPFamily:                 req.IPFamily,
 		Prefix:                   req.Prefix,
 		PoolsJSON:                defaultEmptyArray(req.Pools),
-		PdPoolsJSON:              req.PdPools, // nil → SQL NULL (v6 optional)
+		PdPoolsJSON:              nullIfJSONNull(req.PdPools), // v6 optional
 		OptionsJSON:              defaultEmptyArray(req.Options),
 		ReservationsJSON:         defaultEmptyArray(req.Reservations),
 		ValidLifetimeSeconds:     req.ValidLifetimeSeconds,
@@ -617,6 +617,16 @@ func (h *Handler) preflightCreateFKs(w http.ResponseWriter, r *http.Request, req
 func defaultEmptyArray(raw json.RawMessage) json.RawMessage {
 	if len(raw) == 0 || string(raw) == "null" {
 		return json.RawMessage(`[]`)
+	}
+	return raw
+}
+
+// nullIfJSONNull maps an explicit JSON `null` to nil so a nullable
+// JSONB column gets SQL NULL. Storing JSONB 'null' instead fails
+// IS NULL checks such as ck_dhcp_scope_v6_only.
+func nullIfJSONNull(raw json.RawMessage) json.RawMessage {
+	if string(raw) == "null" {
+		return nil
 	}
 	return raw
 }
