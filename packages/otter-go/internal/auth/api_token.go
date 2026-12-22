@@ -66,9 +66,9 @@ func generateAPIToken() (string, string, error) {
 // is usable. Beyond not-revoked + not-expired, the owner must still
 // exist and be active, and the returned Capabilities are the token's
 // permission_codes intersected with the owner's current effective
-// capabilities. This mirrors the Python _principal_from_api_token in
-// dcim/security/deps.py so that deactivating an owner or revoking a
-// role propagates to outstanding tokens without an explicit revoke.
+// capabilities, limited to the owner's current ABAC scopes. Deactivating
+// an owner, revoking a role, or narrowing a scope therefore propagates
+// to outstanding tokens without an explicit revoke.
 func apiTokenPrincipal(ctx context.Context, q Querier, raw string) (Principal, bool) {
 	if !strings.HasPrefix(raw, "dcim_") {
 		return Principal{}, false
@@ -111,12 +111,23 @@ func apiTokenPrincipal(ctx context.Context, q Querier, raw string) (Principal, b
 			effective = append(effective, code)
 		}
 	}
+	// The token inherits the owner's current ABAC scopes. Missing scopes
+	// read as global, so a failed lookup invalidates the request instead
+	// of widening it. scope_json is stored but not applied here.
+	//
+	// COMPLIANCE MAPPING:
+	// - NIST 800-53: AC-3 (Access Enforcement) — API tokens bounded by the owner's ABAC scope
+	scopeRows, err := q.GetUserScopedCapabilities(ctx, owner.ID)
+	if err != nil {
+		return Principal{}, false
+	}
 	// Best-effort last_used_at touch; failures are swallowed so a
 	// stats-table problem doesn't break auth.
 	_ = q.TouchApiTokenLastUsed(ctx, tok.ID)
 	return Principal{
 		Subject:      tok.OwnerUserID,
 		Capabilities: effective,
+		Scopes:       resolveUserScopes(scopeRows),
 		Label:        "token:" + tok.ID.String(),
 		Method:       MethodAPIToken,
 	}, true
