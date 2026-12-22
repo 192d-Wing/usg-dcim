@@ -354,7 +354,6 @@ SELECT kea_subnet_id::int
 FROM dhcp_scopes
 WHERE dhcp_server_id = $1
   AND kea_subnet_id IS NOT NULL
-  AND deleted_at IS NULL
 `
 
 // Drives AllocateKeaSubnetID. Returns every non-NULL kea_subnet_id
@@ -364,6 +363,8 @@ WHERE dhcp_server_id = $1
 // is fine until a server has thousands of scopes (a wild outlier).
 // The ::int cast makes the WHERE-guaranteed non-NULL visible to
 // sqlc (the column itself is nullable).
+// Soft-deleted scopes count: they keep their id for a restore, and
+// uq_dhcp_scopes_server_kea_id covers them too.
 func (q *Queries) ListKeaSubnetIDsForServer(ctx context.Context, dhcpServerID uuid.UUID) ([]int32, error) {
 	rows, err := q.db.Query(ctx, listKeaSubnetIDsForServer, dhcpServerID)
 	if err != nil {
