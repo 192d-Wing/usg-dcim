@@ -1,3 +1,8 @@
 # Regenerated locally / in CI from a migrated Postgres (see
 # db/sqlc.yaml for the recipe) — never committed.
 db/schema.sql
+
+# Binaries from a local `go build ./cmd/...` — anchored so the
+# cmd/otter-go* source directories stay tracked.
+/otter-go
+/otter-go-migrate
