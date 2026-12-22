@@ -1,5 +1,5 @@
 // Playwright E2E suite. Runs against a deployed environment named by
-// E2E_BASE_URL (e.g. the windep dev cluster's dcim host) with the
+// E2E_BASE_URL (e.g. a dev cluster's dcim host) with the
 // local break-glass admin — E2E_EMAIL / E2E_PASSWORD to override.
 // The URL is env-only on purpose: dev ingresses are plain http and a
 // hardcoded http default would (rightly) trip security scanning.

@@ -5,7 +5,7 @@
 // Whether SSO is offered comes from the backend at runtime (GET
 // /api/v1/auth/methods — sso is true exactly when the API has OIDC
 // configured), not from a build-time constant, so environments without
-// an IdP (e.g. the windep dev cluster) never render a dead E-ICAM
+// an IdP (e.g. a small dev cluster) never render a dead E-ICAM
 // button. Branding constants still control the button's label and the
 // page's skin. When SSO is on, only the E-ICAM button is shown and the
 // local email/password form is a break-glass fallback behind a

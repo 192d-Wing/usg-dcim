@@ -25,7 +25,7 @@ evidence, an extra one costs only tokens.
 | `packages/shared-go/**` | every reviewer of every consumer |
 | telemetry hypertable, compression, retention | `db-migration-reviewer`, `performance-reviewer`, flag AU-11 / SI-12 |
 | `go.mod`/`go.sum`, `package.json`/lockfile | `release-engineer` |
-| `Containerfile`, `deploy/**` (Helm, Flux, k8s, compose) | `release-engineer` |
+| `Containerfile`, `deploy/**` (Helm, k8s, compose) | `release-engineer` |
 | `.github/workflows/**`, `Taskfile.yaml`, `Makefile` | `release-engineer` |
 | `packages/loadgen/**`, tests only | `qa-engineer` only (+ `performance-reviewer` for loadgen) |
 

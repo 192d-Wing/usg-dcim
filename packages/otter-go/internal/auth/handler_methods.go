@@ -1,7 +1,7 @@
 // GET /auth/methods — tells the login screen which sign-in paths this
 // deployment actually supports, so the SPA renders from runtime truth
 // instead of a frontend build-time constant. Motivating bug: clusters
-// without OIDC (e.g. the windep dev cluster) showed a dead E-ICAM
+// without OIDC (e.g. a small dev cluster) showed a dead E-ICAM
 // button because finch's loginBranding.sso.enabled guessed wrong.
 package auth
 

@@ -355,8 +355,8 @@ jobs:
         include:
           # Self-contained services (build context = the package dir).
           #
-          # The dcim-* images publish amd64 + arm64 manifest lists (the
-          # windep dev cluster runs arm64 nodes). Their Containerfiles
+          # The dcim-* images publish amd64 + arm64 manifest lists,
+          # so arm64 clusters can run them. Their Containerfiles
           # cross-compile on the native runner arch via $BUILDPLATFORM,
           # so qemu only executes the small final-stage RUNs
           # (groupadd/useradd), never the Go or npm builds.
@@ -397,8 +397,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # Flux image automation on the windep dev cluster sorts on this
-      # tag (see deploy/flux). Derived from the COMMIT timestamp so
+      # A tag that sorts by age, for picking the newest build of main.
+      # Derived from the COMMIT timestamp so
       # every matrix shard computes the identical tag — a wall-clock
       # date would diverge across shards and publish images whose tag
       # sets don't line up under one global.image.tag.
