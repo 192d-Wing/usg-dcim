@@ -4,6 +4,8 @@
 // the push must fail visibly, be recorded in the history, and leave the
 // scope unpushed. The run's fabric, VRF, supernet and subnet come from
 // the API; everything is torn down afterwards.
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { test, expect, type Locator, type Page } from '@playwright/test';
 import { Api, uniq } from './helpers';
 
@@ -195,3 +197,48 @@ test('delete the scope, then restore it', async ({ page }) => {
 function rx(s: string) {
   return new RegExp(s.replaceAll('.', '\\.'));
 }
+
+// A deleted scope keeps its Kea subnet ID for a restore, so the next scope
+// must get another one. Only the real database enforces that, and only an
+// accepted push claims an ID, so this one uses a stub Kea that accepts
+// everything. It needs an API on this machine; CI has one.
+test('a new scope can be pushed after a pushed scope is deleted', async ({ request, baseURL }) => {
+  const kea = createServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      const { command } = JSON.parse(body);
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify([{
+        result: 0, text: 'ok', arguments: command === 'reservation-get-all' ? { hosts: [] } : {},
+      }]));
+    });
+  });
+  await new Promise<void>((resolve) => { kea.listen(0, '127.0.0.1', resolve); });
+  try {
+    const api = await Api.login(request, baseURL!);
+    const server = await api.post('/ipam/dhcp/servers', {
+      fabric_id: fabricId, name: `e2e-stub-kea-${runId}`,
+      kea_url: `http://127.0.0.1:${(kea.address() as AddressInfo).port}`,
+    });
+    const addScope = (name: string, prefix: string) => api.post(`/ipam/dhcp/servers/${server.id}/scopes`, {
+      dhcp_server_id: server.id, name: `${name}-${runId}`, ip_family: 4, prefix,
+    });
+    const push = (id: string) => api.post(`/ipam/dhcp/scopes/${id}/push`, {});
+
+    const first = await addScope('e2e-first', '10.249.10.0/24');
+    const pushed = await push(first.id);
+    test.skip(!process.env.CI && /transport_error/.test(pushed.error ?? ''), 'the API cannot reach this machine');
+    expect(pushed).toMatchObject({ status: 'ok', kea_subnet_id: 1 });
+    await api.delete(`/ipam/dhcp/scopes/${first.id}`);
+
+    const second = await addScope('e2e-second', '10.249.11.0/24');
+    expect(await push(second.id)).toMatchObject({ status: 'ok', kea_subnet_id: 2 });
+
+    await api.post(`/ipam/dhcp/scopes/${first.id}/restore`, {});
+    expect(await push(first.id)).toMatchObject({ status: 'ok', kea_subnet_id: 1 });
+  } finally {
+    kea.closeAllConnections();
+    await new Promise((resolve) => { kea.close(resolve); });
+  }
+});

@@ -1266,6 +1266,8 @@ type Querier interface {
 	// is fine until a server has thousands of scopes (a wild outlier).
 	// The ::int cast makes the WHERE-guaranteed non-NULL visible to
 	// sqlc (the column itself is nullable).
+	// Soft-deleted scopes count: they keep their id for a restore, and
+	// uq_dhcp_scopes_server_kea_id covers them too.
 	ListKeaSubnetIDsForServer(ctx context.Context, dhcpServerID uuid.UUID) ([]int32, error)
 	// TimescaleDB time_bucket — daily AVG(value) per (day, metric) for the
 	// PDU assets in the rack. metrics filter restricts to the kW/W power
