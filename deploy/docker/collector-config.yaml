@@ -1,5 +1,5 @@
 # Local-dev collector pointed at the dockerized API + the snmpsim service.
-# After `make seed`, enroll a collector via POST /api/v1/collectors/enroll
+# Create a site, enroll a collector via POST /api/v1/collectors/enroll
 # and replace the placeholder UUIDs below.
 collector_id: 00000000-0000-0000-0000-0000000000aa
 site_id: 00000000-0000-0000-0000-0000000000bb
@@ -18,7 +18,7 @@ mtls:
 api_token_file: null
 devices:
   # Sample SNMP device pointed at the snmpsim container. Replace asset_id
-  # with a real Asset.id after `make seed`. snmpsim ships a default
+  # with a real Asset.id. snmpsim ships a default
   # SNMPv2-MIB sample under the `public` community, so sysUpTime + sysDescr
   # come back without any extra config.
   - asset_id: 00000000-0000-0000-0000-0000000000cc

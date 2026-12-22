@@ -1,6 +1,6 @@
 # Getting Started — Developer Environment
 
-This guide walks through setting up a full local development environment for USG DCIM, including the central stack, two site collectors with full DNS infrastructure, and seeded demo data.
+This guide walks through setting up a full local development environment for USG DCIM, including the central stack, two site collectors with full DNS infrastructure, and a first administrator.
 
 ## Prerequisites
 
@@ -47,7 +47,7 @@ Add these entries to `C:\Windows\System32\drivers\etc\hosts` (run Notepad as Adm
 ### 1. Build container images
 
 ```powershell
-.\infra\k8s\scripts\build-images.ps1
+.\deploy\k8s\scripts\build-images.ps1
 ```
 
 This builds seven images locally using `podman build`:
@@ -86,18 +86,26 @@ redis-xxxxx                   1/1     Running   0
 worker-xxxxx                  1/1     Running   0
 ```
 
-### 3. Run migrations and seed demo data
+### 3. Run migrations and create the first administrator
 
-```powershell
-.\infra\k8s\scripts\migrate-seed.ps1
+Neither the API nor a migration Job is part of these raw manifests, so run both
+from source against the cluster's Postgres. In one terminal:
+
+```bash
+kubectl port-forward svc/postgres 5432:5432 -n dcim
 ```
 
-This runs Alembic migrations then seeds the demo dataset:
+In another, from `packages/otter-go`:
 
-- **6 sites** across 3 regions: `CONUS-001/002`, `EUCOM-001/002`, `INDOPACOM-001/002`
-- **Admin user:** `admin@dcim.local` / `changeme`
-- **Per-site inventory:** 4 racks × servers, PDUs, and sensors per site
-- **Collector records** for each site (placeholders until real collectors enroll)
+```bash
+export DCIM_POSTGRES_DSN=postgres://dcim:dcim@localhost:5432/dcim
+go run ./cmd/otter-go-migrate -cmd up
+```
+
+Then follow [First administrator](../DEPLOYMENT.md#first-administrator). Map
+`dcim-admin` to sign in through the bundled Keycloak, add a local account, or
+both. There is no default password and no demo data: create your sites in the UI
+after signing in.
 
 ---
 
@@ -105,12 +113,9 @@ This runs Alembic migrations then seeds the demo dataset:
 
 The frontend is available at `http://dcim.prod.dev.mil` (NodePort 30080) or `http://localhost:30080`.
 
-**Log in with local credentials:**
+**Log in with local credentials:** the email and password you chose above.
 
-- Email: `admin@dcim.local`
-- Password: `changeme`
-
-**Log in via Keycloak SSO:**
+**Log in via Keycloak SSO** (needs the `dcim-admin` mapping):
 
 - Click "Log in with OIDC"
 - Keycloak: `http://keycloak.prod.dev.mil:30880`
@@ -126,8 +131,11 @@ Each site runs a full DNS stack: **go-collector + CoreDNS (auth) + Hickory (recu
 
 ### 1. Enroll a collector at a site
 
+Create sites `CONUS-001` and `CONUS-002` in DCIM first. The script signs in as a
+local administrator and asks for the password.
+
 ```powershell
-.\infra\k8s\scripts\enroll-site.ps1 -SiteCode CONUS-001
+.\deploy\k8s\scripts\enroll-site.ps1 -SiteCode CONUS-001
 ```
 
 Output:
@@ -142,7 +150,7 @@ EXPIRES_IN:       3600s
 Repeat for the second site:
 
 ```powershell
-.\infra\k8s\scripts\enroll-site.ps1 -SiteCode CONUS-002
+.\deploy\k8s\scripts\enroll-site.ps1 -SiteCode CONUS-002
 ```
 
 ### 2. Create site namespaces and secrets
@@ -177,22 +185,17 @@ After ~30 seconds both collectors appear as **healthy** in the UI under **Site c
 
 ## Day-to-Day Development
 
-### Running the backend locally (no container)
+### Running the API locally (no container)
 
-```powershell
-uv sync --all-packages --all-extras
-make backend
-# API at http://localhost:8000
+With Postgres on `localhost:5432` (see the port-forward above) and Redis
+forwarded the same way (`svc/redis 6379:6379`), from `packages/otter-go`:
+
+```bash
+DCIM_POSTGRES_DSN_RAW=postgres://dcim:dcim@localhost:5432/dcim \
+DCIM_REDIS_DSN=redis://localhost:6379/0 \
+DCIM_JWT_SECRET=local-dev-only \
+go run ./cmd/otter-go        # http://localhost:8000
 ```
-
-Point it at the k8s postgres by overriding the DSN:
-
-```powershell
-$env:DCIM_POSTGRES_DSN = "postgresql+asyncpg://dcim:dcim@localhost:5432/dcim"
-make backend
-```
-
-(Expose postgres first: `kubectl port-forward svc/postgres 5432:5432 -n dcim`)
 
 ### Running the frontend locally (hot reload)
 
@@ -203,23 +206,15 @@ npm run dev
 # UI at http://localhost:5173
 ```
 
-### Running the background worker locally
-
-```powershell
-make worker
-```
-
-### Useful make targets
+### Useful tasks
 
 | Command | What it does |
 |---|---|
-| `make migrate` | Run Alembic migrations (inside k8s api pod) |
-| `make seed` | Run demo seed script (inside k8s api pod) |
-| `make migrate-local` | Run migrations via `uv` (no k8s) |
-| `make seed-local` | Run seed via `uv` (no k8s) |
-| `make test` | Run pytest + npm test |
-| `make lint` | ruff + eslint |
-| `make fmt` | ruff format + prettier |
+| `make up` / `make down` | Start / stop the compose stack |
+| `make finch` | Frontend dev server on :5173 |
+| `task test` | Run every package's tests |
+| `task lint` | Run every package's linter |
+| `task fmt` | Format the frontend code |
 
 ---
 
@@ -262,7 +257,7 @@ The images need to be built locally first. Podman Desktop k8s uses images from t
 ```powershell
 podman images | Select-String dcim
 # Verify all dcim-*:dev images are listed
-.\infra\k8s\scripts\build-images.ps1
+.\deploy\k8s\scripts\build-images.ps1
 ```
 
 ### API pod crashes on startup
@@ -290,7 +285,7 @@ kubectl logs deploy/keycloak -n dcim -f
 The enrollment token expires after **1 hour**. If deployment takes longer, re-run enrollment:
 
 ```powershell
-.\infra\k8s\scripts\enroll-site.ps1 -SiteCode CONUS-001
+.\deploy\k8s\scripts\enroll-site.ps1 -SiteCode CONUS-001
 # Update the secret and restart the site pod
 kubectl delete secret collector-enrollment -n dcim-site1
 kubectl create secret generic collector-enrollment -n dcim-site1 `

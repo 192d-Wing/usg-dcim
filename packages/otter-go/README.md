@@ -46,6 +46,12 @@ and runs them via `goose up`. Alembic was retired in PR #277 along
 with the rest of the Python; the bootstrap shim handles the cutover
 from the alembic_version table.
 
+Migrations create no users or roles. For a new database, see
+[First administrator](../../docs/DEPLOYMENT.md#first-administrator).
+
+`TestBootstrapAdmin_Live` needs a TimescaleDB server and is skipped unless
+`DCIM_PG_TEST_DSN` is set; it creates and drops its own database.
+
 ## Regenerating queries
 
 Adding a new query? Run `sqlc generate` locally against a Postgres

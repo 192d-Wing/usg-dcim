@@ -2,20 +2,17 @@ package admin
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
-	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
-	"golang.org/x/crypto/bcrypt"
 
 	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
 	"github.com/usg-dcim/packages/otter-go/internal/audit"
 	"github.com/usg-dcim/packages/otter-go/internal/httpx"
+	"github.com/usg-dcim/packages/otter-go/internal/localpw"
 )
-
-// minPasswordRunes matches the break-glass local-login policy floor.
-const minPasswordRunes = 12
 
 type setPasswordReq struct {
 	Password string `json:"password"`
@@ -38,25 +35,17 @@ func (h *Handler) setUserPassword(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusBadRequest, "bad request body")
 		return
 	}
-	if utf8.RuneCountInString(req.Password) < minPasswordRunes {
-		httpx.Error(w, http.StatusBadRequest, "password must be at least 12 characters")
+	hash, err := localpw.Hash(req.Password)
+	if errors.Is(err, localpw.ErrTooShort) || errors.Is(err, localpw.ErrTooLong) {
+		httpx.Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	// bcrypt refuses inputs longer than 72 bytes; surface that as a
-	// client error instead of letting GenerateFromPassword 500.
-	if len(req.Password) > 72 {
-		httpx.Error(w, http.StatusBadRequest, "password must be at most 72 bytes")
-		return
-	}
-	// Same package + cost as the auth login path (bcrypt.DefaultCost),
-	// so CompareHashAndPassword in internal/auth verifies these hashes.
-	hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
 	if err != nil {
 		httpx.Error(w, http.StatusInternalServerError, "password hashing failed")
 		return
 	}
 	rows, err := h.Q.SetUserPasswordHash(r.Context(), dbq.SetUserPasswordHashParams{
-		PasswordHash: string(hash), ID: id,
+		PasswordHash: hash, ID: id,
 	})
 	if err != nil {
 		status, msg := httpx.Mapped(err)

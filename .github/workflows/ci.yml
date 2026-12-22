@@ -132,6 +132,14 @@ jobs:
           DCIM_POSTGRES_DSN: postgres://dcim:dcim@localhost:5432/dcim
         run: go run ./cmd/otter-go-migrate -cmd up
 
+      # Lives here because this job already has a TimescaleDB server. The
+      # test creates and drops its own empty database; without the env
+      # var (the go job) it skips.
+      - name: First-administrator bootstrap test (live Postgres)
+        env:
+          DCIM_PG_TEST_DSN: postgres://dcim:dcim@localhost:5432/dcim
+        run: go test -race -count=1 -run TestBootstrapAdmin_Live ./cmd/otter-go-migrate
+
       - name: Dump schema for sqlc
         # Statement-aware filter drops the TimescaleDB continuous-
         # aggregate artifacts sqlc cannot parse (no query references
@@ -231,8 +239,8 @@ jobs:
         env:
           DCIM_POSTGRES_DSN: postgres://dcim:dcim@localhost:5432/dcim
         # The admin password is random per run (masked, handed to the
-        # suite via E2E_PASSWORD) and hashed with the same bcrypt dep
-        # otter-go itself uses — nothing secret-shaped in the repo.
+        # suite via E2E_PASSWORD), and the account is created with the
+        # same command operators use on a new install.
         run: |
           /tmp/otter-go-migrate -cmd up
           PW=$(openssl rand -hex 16)
@@ -240,37 +248,7 @@ jobs:
           # Exported under the name the suite reads — flows to the
           # playwright step through the job environment.
           echo "E2E_PASSWORD=$PW" >> "$GITHUB_ENV"
-          cat > /tmp/hashgen.go <<'EOF'
-          package main
-
-          import (
-          	"fmt"
-          	"os"
-
-          	"golang.org/x/crypto/bcrypt"
-          )
-
-          func main() {
-          	h, err := bcrypt.GenerateFromPassword([]byte(os.Args[1]), bcrypt.DefaultCost)
-          	if err != nil {
-          		panic(err)
-          	}
-          	fmt.Print(string(h))
-          }
-          EOF
-          HASH=$(cd packages/otter-go && go run /tmp/hashgen.go "$PW")
-          psql "postgresql://dcim:dcim@localhost:5432/dcim" -v ON_ERROR_STOP=1 -v hash="$HASH" <<'SQL'
-          INSERT INTO roles (id, name, description, permission_codes, is_system)
-          VALUES (gen_random_uuid(), 'admin', 'CI admin', '["*"]', true)
-          ON CONFLICT (name) DO NOTHING;
-          INSERT INTO users (id, email, display_name, is_active, password_hash)
-          VALUES (gen_random_uuid(), 'admin@dcim.local', 'CI Admin', true, :'hash')
-          ON CONFLICT (email) DO NOTHING;
-          INSERT INTO user_roles (id, user_id, role_id)
-          SELECT gen_random_uuid(), u.id, r.id FROM users u, roles r
-          WHERE u.email = 'admin@dcim.local' AND r.name = 'admin'
-          ON CONFLICT ON CONSTRAINT uq_user_role DO NOTHING;
-          SQL
+          printf '%s' "$PW" | /tmp/otter-go-migrate -cmd bootstrap-admin -local-email admin@dcim.local
 
       - name: Start otter-go
         env:

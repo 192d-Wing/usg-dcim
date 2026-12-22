@@ -44,7 +44,7 @@ helm upgrade --install dcim deploy/helm/dcim \
 ### 1. Build Container Images
 
 ```powershell
-.\infra\k8s\scripts\build-images.ps1
+.\deploy\k8s\scripts\build-images.ps1
 ```
 
 Builds and tags all images `:dev`:
@@ -88,30 +88,41 @@ NodePort services:
 
 Or use `kubectl port-forward` per service if NodePorts aren't reachable.
 
-### 5. Run Migrations and Seed Data
+### 5. Run Migrations and Create the First Administrator
 
-```powershell
-.\infra\k8s\scripts\migrate-seed.ps1
+Neither the API nor a migration Job is part of these raw manifests, so run both
+from source against the cluster's Postgres. In one terminal:
+
+```bash
+kubectl port-forward svc/postgres 5432:5432 -n dcim
 ```
 
-- Runs Alembic migrations
-- Seeds demo data (6 sites, admin user, full inventory hierarchy)
+In another, from `packages/otter-go`:
 
-**Demo sites:** `CONUS-001`, `CONUS-002`, `EUCOM-001`, `EUCOM-002`, `INDOPACOM-001`, `INDOPACOM-002`
+```bash
+export DCIM_POSTGRES_DSN=postgres://dcim:dcim@localhost:5432/dcim
+go run ./cmd/otter-go-migrate -cmd up
+```
 
-**Admin user:** `admin@dcim.local` / `changeme`
+Then follow [First administrator](../../docs/DEPLOYMENT.md#first-administrator).
+Map `dcim-admin` to sign in through the bundled Keycloak, add a local account, or
+both. There is no default password and no demo data.
 
 ### 6. Log In
 
-- Web UI: `http://dcim.prod.dev.mil` — click "Log in with OIDC", use `dcim_admin` / `dcim_admin`
-- Direct (dev token): `admin@dcim.local` / `changeme`
+- SSO: click "Log in with OIDC", use `dcim_admin` / `dcim_admin` (needs the
+  `dcim-admin` mapping)
+- Local: the email and password you chose in step 5
 
 ---
 
 ## Enrolling Site Collectors
 
+Create the site in DCIM first; the script signs in as a local administrator and
+asks for the password.
+
 ```powershell
-.\infra\k8s\scripts\enroll-site.ps1 -SiteCode CONUS-001
+.\deploy\k8s\scripts\enroll-site.ps1 -SiteCode CONUS-001
 ```
 
 Output:
