@@ -48,6 +48,12 @@ spec:
             {{- if .Values.global.config.oidc.redirectUri }}
             - { name: DCIM_OIDC_REDIRECT_URI, value: {{ .Values.global.config.oidc.redirectUri | quote }} }
             {{- end }}
+            {{- if .Values.global.config.oidc.groupsAsRoles }}
+            - { name: DCIM_OIDC_GROUPS_AS_ROLES, value: "true" }
+            {{- end }}
+            {{- if .Values.global.config.localLoginDisabled }}
+            - { name: DCIM_LOCAL_LOGIN_DISABLED, value: "true" }
+            {{- end }}
             {{- if .Values.global.config.dnssecSecret }}
             # Fernet key for DNSSEC private-key encryption at rest.
             # Optional — when unset, otter-go falls back to plaintext

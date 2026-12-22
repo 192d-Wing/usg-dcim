@@ -78,8 +78,13 @@ export function LoginCallbackPage() {
         // can't poison the next route's auth check.
         globalThis.location.replace('/');
       } catch (err: unknown) {
-        const message =
+        // The API explains a refusal (disabled account, email already
+        // in use) in {"detail": "..."}.
+        const detail = (err as { response?: { data?: { detail?: unknown } } })
+          ?.response?.data?.detail;
+        const fallback =
           err instanceof Error ? err.message : 'OIDC callback failed.';
+        const message = typeof detail === 'string' ? detail : fallback;
         setError(message);
       }
     })();

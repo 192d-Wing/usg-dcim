@@ -9,35 +9,49 @@ import (
 	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
 )
 
-// upsertOidcUser mirrors Python _upsert_oidc_user:
-//   1. Try by sso_subject — that's the stable identifier across email
-//      changes.
-//   2. Fall back to email — covers users who pre-existed as local
-//      break-glass accounts before SSO went live.
-//   3. Insert if neither matched.
-// Existing rows are updated with the latest sso_subject + display_name
-// (only when previously unset) + last_login_at.
-func upsertOidcUser(ctx context.Context, q Querier, sub, email, name string) (dbq.User, error) {
-	subPtr := &sub
+// errEmailTaken: the IdP email belongs to an account this identity may
+// not be linked to.
+var errEmailTaken = errors.New("email belongs to another account")
+
+// upsertOidcUser finds or creates the account for a verified id_token:
+//  1. By sso_subject, the stable identifier across email changes.
+//  2. By email, but only to claim an account that an administrator
+//     created ahead of time: the IdP must assert the email is verified,
+//     and the account must have no local password and no other identity.
+//     Anything looser lets whoever can set that email at the IdP take
+//     over the account and its roles.
+//  3. Otherwise insert.
+//
+// The returned user is set alongside errInactiveUser and errEmailTaken so
+// the refusal can be attributed in the audit log.
+//
+// COMPLIANCE MAPPING:
+// - NIST 800-53: AC-2 (Account Management) — disabled accounts are refused and not updated
+// - NIST 800-53: IA-4 / IA-8 (Identifier Management / Non-Organizational Users) — identity bound to IdP sub, not to an unverified email
+func upsertOidcUser(ctx context.Context, q Querier, sub, email, name string, emailVerified bool) (dbq.User, error) {
 	var namePtr *string
 	if name != "" {
 		namePtr = &name
 	}
-	if u, err := q.GetUserBySsoSubject(ctx, sub); err == nil {
-		return q.UpdateOidcUserOnLogin(ctx, dbq.UpdateOidcUserOnLoginParams{
-			ID: u.ID, SsoSubject: subPtr, DisplayName: namePtr,
-		})
-	} else if !errors.Is(err, pgx.ErrNoRows) {
+	u, err := q.GetUserBySsoSubject(ctx, sub)
+	if errors.Is(err, pgx.ErrNoRows) {
+		u, err = q.GetUserByEmail(ctx, email)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return q.CreateOidcUser(ctx, dbq.CreateOidcUserParams{
+				Email: email, DisplayName: namePtr, SsoSubject: &sub,
+			})
+		}
+		if err == nil && (!emailVerified || u.PasswordHash != nil || (u.SsoSubject != nil && *u.SsoSubject != "")) {
+			return u, errEmailTaken
+		}
+	}
+	if err != nil {
 		return dbq.User{}, err
 	}
-	if u, err := q.GetUserByEmail(ctx, email); err == nil {
-		return q.UpdateOidcUserOnLogin(ctx, dbq.UpdateOidcUserOnLoginParams{
-			ID: u.ID, SsoSubject: subPtr, DisplayName: namePtr,
-		})
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return dbq.User{}, err
+	if !u.IsActive {
+		return u, errInactiveUser
 	}
-	return q.CreateOidcUser(ctx, dbq.CreateOidcUserParams{
-		Email: email, DisplayName: namePtr, SsoSubject: subPtr,
+	return q.UpdateOidcUserOnLogin(ctx, dbq.UpdateOidcUserOnLoginParams{
+		ID: u.ID, SsoSubject: &sub, DisplayName: namePtr,
 	})
 }

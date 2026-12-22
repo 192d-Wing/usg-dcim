@@ -41,6 +41,12 @@ func TestMethods_NoOIDC(t *testing.T) {
 	}
 }
 
+func TestMethods_LocalLoginDisabled(t *testing.T) {
+	if _, resp, _ := getMethods(t, &Handler{Q: &fakeQ{}, OIDC: &OIDC{}, LocalLoginDisabled: true}); resp.Local || !resp.SSO {
+		t.Errorf("want sso only, got %+v", resp)
+	}
+}
+
 func TestMethods_WithOIDC(t *testing.T) {
 	code, resp, _ := getMethods(t, &Handler{Q: &fakeQ{}, OIDC: &OIDC{}})
 	if code != http.StatusOK {

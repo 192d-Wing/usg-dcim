@@ -50,6 +50,13 @@ global:
       # scheme matters: https vs http mismatches with the SPA origin
       # show up as "Incorrect redirect_uri" at token exchange.
       redirectUri: ""
+      # Also treat the id_token's `groups` as role names. Turn on only if
+      # your role mappings use group names: anyone who can create or
+      # assign groups at the IdP can then grant a mapped DCIM role.
+      groupsAsRoles: false
+    # Turn off email/password sign-in. Leave false until SSO works, or
+    # nobody can sign in.
+    localLoginDisabled: false
     saml:
       metadataUrl: ""
     # Fernet key used for at-rest encryption of two distinct columns,
