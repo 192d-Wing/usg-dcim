@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -142,5 +143,85 @@ func TestIssueToken_MalformedCode400(t *testing.T) {
 		if q.got != nil {
 			t.Errorf("code %q: CreateApiToken called despite malformed code", bad)
 		}
+	}
+}
+
+// scopedTokenQ is an API-token lookup whose owner has fixed ABAC scope
+// rows, or a scope query that fails.
+type scopedTokenQ struct {
+	apiBearerFakeQ
+	scopeRows []dbq.GetUserScopedCapabilitiesRow
+	scopeErr  error
+}
+
+func (q *scopedTokenQ) GetUserScopedCapabilities(context.Context, uuid.UUID) ([]dbq.GetUserScopedCapabilitiesRow, error) {
+	return q.scopeRows, q.scopeErr
+}
+
+// A token must reach no further than its owner: a site-limited owner's
+// token stays on that site, including when the role grants the cap via
+// a wildcard, and a failed scope lookup rejects the token.
+func TestApiTokenBearer_InheritsOwnerScope(t *testing.T) {
+	const code = "inventory:assets:read"
+	siteID := uuid.New()
+	scopeType, target := "site", siteID.String()
+	for _, tc := range []struct {
+		name       string
+		ownerCap   string
+		scopeType  *string
+		scopeErr   error
+		wantStatus int
+		wantGlobal bool
+	}{
+		{"site-limited owner", code, &scopeType, nil, http.StatusOK, false},
+		{"site-limited wildcard role", "inventory:*:read", &scopeType, nil, http.StatusOK, false},
+		{"site-limited star role", "*", &scopeType, nil, http.StatusOK, false},
+		{"unrestricted owner", code, nil, nil, http.StatusOK, true},
+		{"scope query error", code, &scopeType, errors.New("db down"), http.StatusUnauthorized, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			uid := uuid.New()
+			raw, digest, _ := generateAPIToken()
+			q := &scopedTokenQ{
+				apiBearerFakeQ: apiBearerFakeQ{
+					fakeQ: fakeQ{user: dbq.User{ID: uid, IsActive: true}, userCaps: []string{tc.ownerCap}},
+					row: dbq.ApiToken{
+						ID: uuid.New(), OwnerUserID: uid, TokenHash: digest,
+						PermissionCodes: json.RawMessage(`["` + code + `"]`),
+					},
+				},
+				scopeRows: []dbq.GetUserScopedCapabilitiesRow{{Code: tc.ownerCap, ScopeType: tc.scopeType, TargetID: &target}},
+				scopeErr:  tc.scopeErr,
+			}
+			var got *Principal
+			h := Verifying(nopLogger(), q, VerifierConfig{PrimarySecret: []byte("s")})(
+				http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+					p, _ := From(r.Context())
+					got = &p
+				}))
+			req := httptest.NewRequest("GET", "/x", nil)
+			req.Header.Set("Authorization", "Bearer "+raw)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d", rec.Code, tc.wantStatus)
+			}
+			if tc.wantStatus != http.StatusOK {
+				if got != nil {
+					t.Error("handler ran for a rejected token")
+				}
+				return
+			}
+			s := FindScope(*got, code)
+			if s == nil || s.IsGlobal != tc.wantGlobal {
+				t.Fatalf("scope = %+v, want global=%v", s, tc.wantGlobal)
+			}
+			if tc.wantGlobal {
+				return
+			}
+			if _, ok := s.SiteIDs[siteID]; !ok || len(s.SiteIDs) != 1 {
+				t.Errorf("scope = %+v, want only site %s", s, siteID)
+			}
+		})
 	}
 }
