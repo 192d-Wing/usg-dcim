@@ -153,7 +153,7 @@ test('a failed push says so and lands in the history', async ({ page }) => {
   const dialog = page.getByRole('dialog', { name: `Push ${scopeName} to Kea` });
   await expect(dialog.getByText('Kea does not have this scope yet.')).toBeVisible();
   await dialog.getByRole('button', { name: 'Push to Kea' }).click();
-  await expect(dialog.getByText('Kea did not accept the scope')).toBeVisible();
+  await expect(dialog.getByText('The push did not finish')).toBeVisible();
   await dialog.getByRole('button', { name: 'Close', exact: true }).last().click();
 
   await page.getByRole('tab', { name: 'Push history' }).click();

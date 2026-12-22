@@ -13,7 +13,7 @@ import Table from '@cloudscape-design/components/table';
 
 import { http } from '@/lib/http';
 import {
-  describeKeaValue,
+  bulkPushSummary, describeKeaValue, diffProblem,
   type BulkResult, type DhcpScope, type DhcpServer, type DiffResult, type PushResult,
 } from '@/lib/dhcp';
 import { DriftIndicator, errorText, MONO, PushStatus, useRefreshDhcp } from './shared';
@@ -44,7 +44,7 @@ export function DiffView({ diff }: { diff: DiffResult }) {
         <Box>DCIM pushed this scope as Kea subnet {diff.kea_subnet_id}, but Kea no longer has it.</Box>
       )}
       {diff.status === 'in_sync' && <Box>Kea matches DCIM.</Box>}
-      {diff.error && <Alert type="error" header="Kea could not be compared">{diff.error}</Alert>}
+      {diff.error && <Alert {...diffProblem(diff)}>{diff.error}</Alert>}
       {rows.length > 0 && (
         <Table
           variant="embedded"
@@ -128,8 +128,11 @@ export function PushScopeDialog({ scope, server, onClose }: {
         {result?.status === 'ok' && (
           <Alert type="success">Kea accepted the scope as subnet {result.kea_subnet_id}.</Alert>
         )}
+        {result?.status === 'ok' && result.error && (
+          <Alert type="warning" header="Pushed with a warning">{result.error}</Alert>
+        )}
         {result && result.status !== 'ok' && (
-          <Alert type="error" header="Kea did not accept the scope">{result.error ?? 'No reason given.'}</Alert>
+          <Alert type="error" header="The push did not finish">{result.error ?? 'No reason given.'}</Alert>
         )}
         {failure && <Alert type="error" header="Push failed">{failure}</Alert>}
       </SpaceBetween>
@@ -180,7 +183,7 @@ export function BulkPushDialog({ server, scopes, kind, onClose }: {
     const s = byId.get(r.scope_id);
     return s ? `${s.name} (${s.prefix})` : r.scope_id;
   };
-  const failed = report ? report.results.filter((r) => r.status !== 'ok').length : 0;
+  const summary = report && bulkPushSummary(report.results);
   const count = `${targets.length} ${targets.length === 1 ? 'scope' : 'scopes'}`;
 
   return (
@@ -222,15 +225,13 @@ export function BulkPushDialog({ server, scopes, kind, onClose }: {
         )}
         {report && (
           <>
-            {failed === 0
-              ? <Alert type="success">{`Kea accepted ${report.total} of ${report.total}.`}</Alert>
-              : <Alert type="error">{`Kea did not accept ${failed} of ${report.total}.`}</Alert>}
+            {summary && <Alert type={summary.type}>{summary.text}</Alert>}
             <Table<PushResult>
               variant="embedded" items={report.results} trackBy="scope_id" wrapLines
               columnDefinitions={[
                 { id: 'scope', header: 'Scope', isRowHeader: true, cell: scopeName },
                 { id: 'status', header: 'Result', cell: (r) => <PushStatus status={r.status} /> },
-                { id: 'error', header: 'Reason', cell: (r) => r.error ?? '—' },
+                { id: 'error', header: 'Details', cell: (r) => r.error ?? '—' },
               ]}
             />
           </>

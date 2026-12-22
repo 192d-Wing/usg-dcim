@@ -1,8 +1,8 @@
 import { describe, expect, test } from 'vitest';
 import {
-  changedFields, deleteReachedKea, describeKeaValue, driftStatus, isSyncable, normalizeHexId, parseCidr, parseIp,
+  bulkPushSummary, changedFields, deleteReachedKea, describeKeaValue, diffProblem, driftStatus, isSyncable, normalizeHexId, parseCidr, parseIp,
   scopeBody, scopeToForm, templateBody, templateToForm, validateScope, validateTemplate,
-  type DhcpScope, type PushHistoryEntry, type ReconcileEntry, type ScopeForm,
+  type DhcpScope, type DiffResult, type PushHistoryEntry, type PushResult, type ReconcileEntry, type ScopeForm,
 } from './dhcp';
 
 const scope = (over: Partial<DhcpScope> = {}): DhcpScope => ({
@@ -196,4 +196,24 @@ test('driftStatus fills in only what is certain', () => {
   expect(driftStatus(scope())).toBe('never_pushed');
   expect(driftStatus(scope({ kea_subnet_id: 4 }))).toBeNull();
   expect(driftStatus(scope({ kea_subnet_id: 4, last_diff_status: 'drifted' }))).toBe('drifted');
+});
+
+describe('push and comparison wording', () => {
+  const push = (status: PushResult['status'], error: string | null = null): PushResult =>
+    ({ scope_id: 's', kea_subnet_id: 1, status, error });
+
+  test('bulk summary separates failures, warnings and clean pushes', () => {
+    expect(bulkPushSummary([push('ok'), push('ok')])).toEqual({ type: 'success', text: 'Pushed 2 of 2.' });
+    expect(bulkPushSummary([push('ok'), push('ok', 'warning: x')]))
+      .toEqual({ type: 'warning', text: 'Pushed 2 of 2, 1 with a warning.' });
+    expect(bulkPushSummary([push('ok', 'warning: x'), push('error', 'y'), push('unsupported', 'z')]).text)
+      .toMatch(/^2 of 3 did not finish/);
+  });
+
+  test('a comparison that ran but missed one part is not reported as failed', () => {
+    const diff = (kea_subnet: DiffResult['kea_subnet']): DiffResult =>
+      ({ scope_id: 's', kea_subnet_id: 1, status: 'error', dcim_subnet: {}, kea_subnet, delta: {}, error: 'x' });
+    expect(diffProblem(diff({ id: 1 }))).toEqual({ type: 'warning', header: 'Some settings could not be compared' });
+    expect(diffProblem(diff(null))).toEqual({ type: 'error', header: 'Kea could not be compared' });
+  });
 });

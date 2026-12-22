@@ -193,7 +193,7 @@ function PushHistory({ scopeId }: { scopeId: string }) {
         { id: 'at', header: 'When', cell: (h) => formatDate(h.attempted_at), width: 200 },
         { id: 'op', header: 'Change', cell: (h) => OPERATION[h.operation] ?? h.operation, width: 110 },
         { id: 'status', header: 'Result', cell: (h) => <PushStatus status={h.status} />, width: 190 },
-        { id: 'error', header: 'Reason', cell: (h) => h.error ?? '—' },
+        { id: 'error', header: 'Details', cell: (h) => h.error ?? '—' },
         { id: 'ms', header: 'Took', cell: (h) => (h.duration_ms === null ? '—' : `${h.duration_ms} ms`), width: 100 },
       ]}
     />
