@@ -41,11 +41,11 @@ type Forwarder struct {
 	rt      *runtime.Config
 }
 
-func New(cfg *config.Config, buf *buffer.Buffer, token string, log *slog.Logger, rt *runtime.Config) *Forwarder {
+func New(cfg *config.Config, client *http.Client, buf *buffer.Buffer, token string, log *slog.Logger, rt *runtime.Config) *Forwarder {
 	return &Forwarder{
 		cfg:    cfg,
 		buf:    buf,
-		client: &http.Client{Timeout: 30 * time.Second},
+		client: client,
 		token:  token,
 		log:    log,
 		rt:     rt,

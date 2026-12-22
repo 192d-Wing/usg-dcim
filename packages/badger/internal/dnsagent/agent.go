@@ -32,14 +32,13 @@ import (
 // advertises recursive DNS at the cluster level via
 // CiliumBGPPeeringPolicy + CiliumLoadBalancerIPPool, so the in-pod
 // gobgpd + RIB reconciler are obsolete.
-func Run(ctx context.Context, cfg *config.Config, token string, rt *runtime.Config, log *slog.Logger) {
+func Run(ctx context.Context, cfg *config.Config, client *http.Client, token string, rt *runtime.Config, log *slog.Logger) {
 	if !cfg.DNS.Enabled || len(cfg.DNS.Servers) == 0 {
 		log.Info("dns_agent_disabled")
 		<-ctx.Done()
 		return
 	}
 	apiBase := cfg.APIBase()
-	client := &http.Client{Timeout: 30 * time.Second}
 	reservoir := newTopK()
 
 	var wg sync.WaitGroup

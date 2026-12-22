@@ -20,6 +20,9 @@ spec:
           volumeMounts:
             - { name: config, mountPath: /etc/dcim, readOnly: true }
             - { name: buffer, mountPath: {{ .Values.bufferPath | quote }} }
+            {{- if .Values.mtlsSecret }}
+            - { name: mtls, mountPath: /etc/dcim-mtls, readOnly: true }
+            {{- end }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
       volumes:
@@ -28,4 +31,9 @@ spec:
             name: {{ .Values.configMap }}
         - name: buffer
           emptyDir: {}
+        {{- if .Values.mtlsSecret }}
+        - name: mtls
+          secret:
+            secretName: {{ .Values.mtlsSecret }}
+        {{- end }}
 {{- end }}

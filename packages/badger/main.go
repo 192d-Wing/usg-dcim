@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/usg-dcim/packages/badger/internal/buffer"
+	"github.com/usg-dcim/packages/badger/internal/centralclient"
 	"github.com/usg-dcim/packages/badger/internal/config"
 	"github.com/usg-dcim/packages/badger/internal/dnsagent"
 	"github.com/usg-dcim/packages/badger/internal/dnstap"
@@ -55,6 +56,12 @@ func main() {
 		log.Warn("no_api_token", "hint", "set api_token_file in collector.yaml; ingest will 401 without it")
 	}
 
+	client, err := centralclient.New(cfg, log)
+	if err != nil {
+		log.Error("central_client_failed", "err", err)
+		os.Exit(1)
+	}
+
 	buf, err := buffer.Open(cfg.BufferPath)
 	if err != nil {
 		log.Error("buffer_open_failed", "err", err, "path", cfg.BufferPath)
@@ -70,7 +77,7 @@ func main() {
 	// response without restarting the collector.
 	rt := runtime.New()
 
-	fwd := forwarder.New(cfg, buf, token, log, rt)
+	fwd := forwarder.New(cfg, client, buf, token, log, rt)
 
 	var wg sync.WaitGroup
 	// Forwarder
@@ -128,7 +135,7 @@ func main() {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		dnsagent.Run(ctx, cfg, token, rt, log.With("subsys", "dnsagent"))
+		dnsagent.Run(ctx, cfg, client, token, rt, log.With("subsys", "dnsagent"))
 	}()
 
 	log.Info("collector_running",

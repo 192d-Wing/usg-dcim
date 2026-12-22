@@ -20,6 +20,9 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// Mtls configures TLS to central; see internal/centralclient. CABundle
+// replaces the system roots, so it must cover both ingest_url and
+// telemetry_url.
 type Mtls struct {
 	Enabled    bool   `yaml:"enabled"`
 	ClientCert string `yaml:"client_cert,omitempty"`
