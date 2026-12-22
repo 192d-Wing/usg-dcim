@@ -128,7 +128,7 @@ installed in the `dcim` namespace; otherwise change `ingest_url`.
 3. Create an API token (user menu → **API tokens**) with the capabilities
    `collectors:ingest:write`, `dns:servers:bundle` and `dns:servers:update`. Save
    it as `deploy/docker/site-dns/token`, which Git ignores. The `enroll_...` token
-   from step 1 is not accepted by the API.
+   from step 1 is not enough here: it cannot fetch DNS configuration.
 4. Create a certificate for Hickory. This one is self-signed, for a lab:
 
    ```bash
@@ -165,8 +165,8 @@ These need PowerShell 7 (`pwsh`):
   their files exist.
 - `scripts/enroll-site.ps1 -SiteCode CONUS-001` enrolls a collector through the
   `api` Service, so it needs the Helm chart. It asks for a local
-  administrator's email and password. Use the collector and site IDs it
-  prints, and ignore the token and the `kubectl` commands.
+  administrator's email and password. Its token is for collectors
+  that only poll devices; `site42` needs the API token from step 3.
 - `scripts/port-forward.ps1` forwards the nginx proxy to ports 80, 443 and 53.
 
 ## Troubleshooting

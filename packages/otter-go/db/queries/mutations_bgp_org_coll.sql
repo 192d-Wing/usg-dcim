@@ -222,8 +222,8 @@ DELETE FROM organizations WHERE id = $1;
 
 -- name: EnrollCollector :one
 -- Creates a pending collector row with the hashed enrollment token.
--- The collector exchanges the plaintext token for an mTLS cert + API
--- token on first call. capabilities is the JSONB array of collector
+-- The collector signs in with the plaintext token (see
+-- GetCollectorByEnrollmentToken). capabilities is the JSONB array of collector
 -- self-declared capability codes (kept as JSONB for parity with Python).
 INSERT INTO collectors (id, site_id, name, capabilities, status,
                         enrollment_token_hash, buffered_samples, enabled,

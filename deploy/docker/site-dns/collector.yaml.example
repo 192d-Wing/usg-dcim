@@ -16,7 +16,7 @@ site_id: 00000000-0000-0000-0000-000000000000
 # makes that resolution work on Linux.
 ingest_url: http://host.docker.internal:8000/ingest
 
-# Bearer token central issued to this collector. Read from a file rather
+# API token with the capabilities listed in README.md. Read from a file rather
 # than embedded inline so the operator can rotate without re-templating.
 api_token_file: /etc/dcim/token
 

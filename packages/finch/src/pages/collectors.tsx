@@ -67,7 +67,7 @@ export function CollectorsPage() {
   const data = result.data ?? [];
 
   const [enrollOpen, setEnrollOpen] = useState(false);
-  const [enrolled, setEnrolled] = useState<{ enrollment: Enrollment; siteCode: string; name: string } | null>(null);
+  const [enrolled, setEnrolled] = useState<{ enrollment: Enrollment; siteId: string; siteCode: string; name: string } | null>(null);
   const [editingOverrides, setEditingOverrides] = useState<Collector | null>(null);
   const [selected, setSelected] = useState<Collector[]>([]);
   const [actionLoading, setActionLoading] = useState(false);
@@ -249,9 +249,9 @@ export function CollectorsPage() {
         >
           <EnrollForm
             sites={sites}
-            onEnrolled={(enrollment, siteCode, name) => {
+            onEnrolled={(enrollment, siteId, siteCode, name) => {
               setEnrollOpen(false);
-              setEnrolled({ enrollment, siteCode, name });
+              setEnrolled({ enrollment, siteId, siteCode, name });
               tableQuery.refetch();
             }}
           />
@@ -269,6 +269,7 @@ export function CollectorsPage() {
             token={enrolled.enrollment.enrollment_token}
             collectorId={enrolled.enrollment.collector_id}
             expiresInSeconds={enrolled.enrollment.expires_in_seconds}
+            siteId={enrolled.siteId}
             siteCode={enrolled.siteCode}
             name={enrolled.name}
           />
@@ -408,7 +409,7 @@ function EnrollForm({
   sites, onEnrolled,
 }: Readonly<{
   sites: Site[];
-  onEnrolled: (enrollment: Enrollment, siteCode: string, name: string) => void;
+  onEnrolled: (enrollment: Enrollment, siteId: string, siteCode: string, name: string) => void;
 }>) {
   const siteOptions: SelectProps.Option[] = sites.map((s) => ({ value: s.id, label: `${s.code} · ${s.name}` }));
   const [siteOpt, setSiteOpt] = useState<SelectProps.Option | null>(null);
@@ -436,7 +437,7 @@ function EnrollForm({
       });
       const site = sites.find((s) => s.id === siteOpt!.value);
       toast.success('Collector enrolled — bootstrap token issued');
-      onEnrolled(r.data, site?.code ?? 'site', name);
+      onEnrolled(r.data, siteOpt!.value!, site?.code ?? 'site', name);
     } catch (err: any) {
       toast.error(err?.message ?? 'enrollment failed');
     } finally {
@@ -492,55 +493,49 @@ function formatExpiry(seconds: number): string {
 }
 
 function Bootstrap({
-  token, collectorId, expiresInSeconds, siteCode, name,
+  token, collectorId, expiresInSeconds, siteId, siteCode, name,
 }: Readonly<{
   token: string; collectorId: string; expiresInSeconds: number;
-  siteCode: string; name: string;
+  siteId: string; siteCode: string; name: string;
 }>) {
   const apiBase =
     typeof window !== 'undefined' && window.location.origin
       ? window.location.origin
       : 'https://your-dcim';
-  // The collector container reads a YAML config at /etc/dcim/collector.yaml
-  // (see collector/Dockerfile entrypoint) and a token file referenced
-  // by `api_token_file:` in that YAML. Earlier env-var snippets here
-  // were fictional — none of those env vars are read by the collector,
-  // and pasting them got operators a container that started and
-  // immediately failed config validation.
-  //
-  // The snippets below build a real `/etc/dcim-collector/collector.yaml`
-  // + token file on the site host first, then mount both into the
-  // container.
+  // The container runs as uid 65532 and sees /etc/dcim-collector as
+  // /etc/dcim, so the token path and file owner differ from systemd.
   const containerName = 'dcim-collector-' + siteCode.toLowerCase();
-  // We don't know the site_id from the enrollment response (the API
-  // only echoes back collector_id + token), so the operator has to
-  // paste it in. Leaving a placeholder is honest; pretending we have
-  // it would silently put the wrong value in the yaml.
-  const collectorYaml = `# /etc/dcim-collector/collector.yaml
+  const collectorYaml = (tokenFile: string) => `# /etc/dcim-collector/collector.yaml
 collector_id: ${collectorId}
-site_id: <FILL-IN-FROM-DCIM-SITE-PAGE>
+site_id: ${siteId}
 ingest_url: ${apiBase}
-api_token_file: /etc/dcim-collector/token
+api_token_file: ${tokenFile}
 heartbeat_interval_seconds: 30
 buffer_path: /var/lib/dcim-collector/buffer.db
 devices: []  # add SNMP / Redfish / Modbus / REST / IPMI entries here
 `;
   const dockerCmd = `# Run on the site host. Writes config + token to disk, then starts
-# the collector. The token file is the credential the API recognises;
-# protect it with 0600 — anyone who reads it can heartbeat as this
-# collector until you revoke the enrollment.
-sudo mkdir -p /etc/dcim-collector /var/lib/dcim-collector
-sudo install -m 0600 /dev/stdin /etc/dcim-collector/token <<'EOF'
+# the collector. Anyone who reads the token file can report as this
+# collector until you disable or decommission it.
+sudo install -d /etc/dcim-collector
+sudo install -d -o 65532 -g 65532 /var/lib/dcim-collector
+sudo install -o 65532 -g 65532 -m 0600 /dev/stdin /etc/dcim-collector/token <<'EOF'
 ${token}
 EOF
 sudo install -m 0644 /dev/stdin /etc/dcim-collector/collector.yaml <<'EOF'
-${collectorYaml}EOF
+${collectorYaml('/etc/dcim/token')}EOF
 
 docker run -d --name ${containerName} --restart unless-stopped \\
   -v /etc/dcim-collector:/etc/dcim:ro \\
   -v /var/lib/dcim-collector:/var/lib/dcim-collector \\
-  ghcr.io/192d-wing/usg-dcim-collector:latest`;
-  const systemdYaml = collectorYaml;
+  ghcr.io/192d-wing/dcim-badger:latest`;
+  const systemdFiles = `sudo useradd -r -s /usr/sbin/nologin dcim-collector
+sudo install -d /etc/dcim-collector
+sudo install -o dcim-collector -g dcim-collector -m 0600 /dev/stdin /etc/dcim-collector/token <<'EOF'
+${token}
+EOF
+sudo install -m 0644 /dev/stdin /etc/dcim-collector/collector.yaml <<'EOF'
+${collectorYaml('/etc/dcim-collector/token')}EOF`;
   const systemdUnit = `# /etc/systemd/system/dcim-collector.service
 [Unit]
 Description=DCIM site collector
@@ -566,9 +561,10 @@ WantedBy=multi-user.target`;
       <Box>
         Collector <code style={{ fontFamily: 'ui-monospace, monospace' }}>{name}</code> registered for{' '}
         <code style={{ fontFamily: 'ui-monospace, monospace' }}>{siteCode}</code>. Run one of the
-        snippets below on the site jump host. The token expires in <strong>{expiresIn}</strong>.
+        snippets below on the site jump host. Start it within{' '}
+        <strong>{expiresIn}</strong>, or the token expires and you have to enroll again.
       </Box>
-      <Container header={<Header variant="h3">Enrollment token (one-time)</Header>}>
+      <Container header={<Header variant="h3">Collector token (shown once)</Header>}>
         <CopyBlock value={token} />
       </Container>
 
@@ -585,12 +581,11 @@ WantedBy=multi-user.target`;
             content: (
               <SpaceBetween size="s">
                 <Box>
-                  <Box variant="awsui-key-label">1. Write the config file</Box>
-                  <CopyBlock value={systemdYaml} multiline />
+                  <Box variant="awsui-key-label">1. Build packages/badger and install it as /usr/local/bin/dcim-collector</Box>
                 </Box>
                 <Box>
-                  <Box variant="awsui-key-label">2. Write the token file (chmod 0600)</Box>
-                  <CopyBlock value={`sudo install -m 0600 /dev/stdin /etc/dcim-collector/token <<'EOF'\n${token}\nEOF`} multiline />
+                  <Box variant="awsui-key-label">2. Create the user, token and config files</Box>
+                  <CopyBlock value={systemdFiles} multiline />
                 </Box>
                 <Box>
                   <Box variant="awsui-key-label">3. Install the unit file</Box>
@@ -608,8 +603,9 @@ WantedBy=multi-user.target`;
 
       <Container header={<Header variant="h3">After bootstrap</Header>}>
         <Box color="text-status-inactive" fontSize="body-s">
-          The collector exchanges this token for an mTLS cert + service token on first contact.
-          It will appear in the table as <strong>healthy</strong> once heartbeats start arriving.
+          Once used, the token keeps working until you disable or decommission the collector. It
+          can only send this collector's heartbeat and readings for assets at its site. The table
+          shows the collector as <strong>healthy</strong> after its first heartbeat.
         </Box>
       </Container>
     </SpaceBetween>

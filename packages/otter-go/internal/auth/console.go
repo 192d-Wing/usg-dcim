@@ -699,8 +699,8 @@ func isUnsafeMethod(m string) bool {
 
 // Dispatch returns the auth middleware for mode.
 //   - standalone: bearer (unchanged).
-//   - console: assertion required; the only bearer accepted is an API
-//     token (dcim_…) and only when no assertion is present.
+//   - console: assertion required; the only bearers accepted are API
+//     and collector tokens, and only when no assertion is present.
 //   - both: assertion if the header is present (no fallback on failure),
 //     otherwise bearer.
 //
@@ -719,7 +719,7 @@ func Dispatch(mode AuthMode, console *ConsoleAuth, bearer func(http.Handler) htt
 			if len(r.Header.Values(ConsoleAssertionHeader)) == 0 {
 				if mode == ModeConsole {
 					raw, ok := bearerToken(r)
-					if !ok || !strings.HasPrefix(raw, "dcim_") {
+					if !ok || !isMachineToken(raw) {
 						console.reject(w, r, errAssertionMissing)
 						return
 					}
@@ -748,17 +748,11 @@ func APITokenOnly(q Querier) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			raw, ok := bearerToken(r)
-			if !ok || !strings.HasPrefix(raw, "dcim_") {
+			if !ok || !isMachineToken(raw) {
 				httpx.Error(w, http.StatusUnauthorized, "missing bearer token")
 				return
 			}
-			p, ok := apiTokenPrincipal(r.Context(), q, raw)
-			if !ok {
-				httpx.Error(w, http.StatusUnauthorized, "invalid api token")
-				return
-			}
-			ctx := WithScopeFilterCache(context.WithValue(r.Context(), principalKey, p))
-			next.ServeHTTP(w, r.WithContext(ctx))
+			serveMachineToken(q, raw, next, w, r)
 		})
 	}
 }

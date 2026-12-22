@@ -122,8 +122,10 @@ Expected in compose: its nginx needs a host named `api`. Use `make finch`.
 ### The collector stays `pending`
 
 It turns healthy after its first heartbeat, about 30 seconds after starting. If
-its log shows status 401, `api_token_file` does not hold a `dcim_...` API token
-with `collectors:ingest:write`; the `enroll_...` token does not work.
+its log shows status 401, the token is wrong, was first used more than an hour
+after enrollment, or belongs to a disabled or decommissioned collector. Enroll the
+collector again, or enable it. Status 403 means that `collector_id` or `site_id`
+in its config is not the one it was enrolled with.
 
 ## Architecture
 
