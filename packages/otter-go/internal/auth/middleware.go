@@ -145,15 +145,17 @@ func Verifying(log *slog.Logger, q Querier, cfg VerifierConfig) func(http.Handle
 				httpx.Error(w, http.StatusInternalServerError, "auth backend unavailable")
 				return
 			}
-			// POAM: standalone path still fails open on a scope query
-			// error (console path returns 503); tracked for a later round.
-			// Best-effort scope resolution. A failure here doesn't
-			// 500 the request — it leaves Scopes nil and ABAC paths
-			// fall back to global (matching pre-PR-53 behavior). The
-			// log line lets operators notice and investigate.
+			// A principal without scope rows is treated as global, so a
+			// failed scope query must reject the request rather than
+			// silently drop the user's site/region limits.
+			//
+			// COMPLIANCE MAPPING:
+			// - NIST 800-53: AC-3 (Access Enforcement) — ABAC scope resolution fails closed (503)
 			scopeRows, scopeErr := q.GetUserScopedCapabilities(r.Context(), claims.Subject)
 			if scopeErr != nil {
-				log.Warn("scope_resolve_failed", "err", scopeErr.Error())
+				log.Error("scope_resolve_failed", "err", scopeErr.Error())
+				httpx.Error(w, http.StatusServiceUnavailable, "auth backend unavailable")
+				return
 			}
 			p := Principal{
 				Subject:      claims.Subject,
