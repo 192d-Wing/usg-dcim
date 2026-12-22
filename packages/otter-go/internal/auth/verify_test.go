@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -260,5 +261,63 @@ func TestRequireCapability_Allows(t *testing.T) {
 	r.ServeHTTP(rec, httptest.NewRequest("GET", "/x", nil))
 	if rec.Code != 200 {
 		t.Errorf("got %d", rec.Code)
+	}
+}
+
+// scopedQ answers the ABAC scope query with fixed rows or an error.
+type scopedQ struct {
+	*fakeQ
+	rows []dbq.GetUserScopedCapabilitiesRow
+	err  error
+}
+
+func (q scopedQ) GetUserScopedCapabilities(context.Context, uuid.UUID) ([]dbq.GetUserScopedCapabilitiesRow, error) {
+	return q.rows, q.err
+}
+
+// A site-limited user must never be promoted to global because the
+// scope query failed: no rows means unrestricted, so an error has to
+// stop the request before the handler runs.
+func TestVerifying_ScopeQueryErrorFailsClosed(t *testing.T) {
+	secret := []byte("primary-key")
+	siteID := uuid.New()
+	scopeType, target := "site", siteID.String()
+	rows := []dbq.GetUserScopedCapabilitiesRow{
+		{Code: "inventory:assets:read", ScopeType: &scopeType, TargetID: &target},
+	}
+	for _, tc := range []struct {
+		name       string
+		q          scopedQ
+		wantStatus int
+	}{
+		{"scope resolved", scopedQ{rows: rows}, http.StatusOK},
+		{"scope query error", scopedQ{err: errors.New("db down")}, http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.q.fakeQ = &fakeQ{userCaps: []string{"inventory:assets:read"}}
+			called := false
+			h := Verifying(nopLogger(), tc.q, VerifierConfig{PrimarySecret: secret})(
+				http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+					called = true
+					p, _ := From(r.Context())
+					s := FindScope(p, "inventory:assets:read")
+					if s == nil || s.IsGlobal {
+						t.Fatalf("scope = %+v, want site-limited", s)
+					}
+					if _, ok := s.SiteIDs[siteID]; !ok {
+						t.Errorf("site %s missing from scope %+v", siteID, s)
+					}
+				}))
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.Header.Set("Authorization", "Bearer "+mintJWT(t, secret, uuid.New(), "j", time.Now().Add(time.Minute), nil))
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != tc.wantStatus {
+				t.Errorf("status = %d, want %d", rec.Code, tc.wantStatus)
+			}
+			if called != (tc.wantStatus == http.StatusOK) {
+				t.Errorf("handler called = %v with status %d", called, rec.Code)
+			}
+		})
 	}
 }
