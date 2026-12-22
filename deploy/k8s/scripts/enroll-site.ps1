@@ -5,8 +5,9 @@ param(
     [string]$SiteCode,
 
     # A local administrator (docs/DEPLOYMENT.md, "First administrator").
-    # PowerShell prompts for the password when it is not passed.
-    [string]      $AdminEmail    = 'admin@dcim.local',
+    # PowerShell prompts for either value when it is not passed.
+    [Parameter(Mandatory)]
+    [string]$AdminEmail,
     [Parameter(Mandatory)]
     [SecureString]$AdminPassword,
     [int]         $LocalPort     = 18000

@@ -119,7 +119,7 @@ both. There is no default password and no demo data.
 ## Enrolling Site Collectors
 
 Create the site in DCIM first; the script signs in as a local administrator and
-asks for the password.
+asks for the email and password.
 
 ```powershell
 .\deploy\k8s\scripts\enroll-site.ps1 -SiteCode CONUS-001

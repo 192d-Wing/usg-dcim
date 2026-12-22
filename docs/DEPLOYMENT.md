@@ -50,15 +50,22 @@ every capability (`*`), and grants it in the ways you ask for:
 > (usg-ops-console, `OTTER_AUTH_MODE=console` or `both`). Map only the ones you
 > use.
 >
+> The name counts as a realm role, as a role of DCIM's own client, or in the
+> `roles` claim. If `DCIM_OIDC_GROUPS_AS_ROLES` is on, a group with that name
+> counts too.
+>
 > The development realm in this repository ships users with published passwords
 > (`demo` / `demo`, `dcim_admin` / `dcim_admin`) that already hold `dcim-admin`.
 > Never map that role on an install that uses this realm and that others can
 > reach.
 
 > [!WARNING]
-> An SSO sign-in whose email matches a local account is linked to that account
-> and gets its rights. For `-local-email`, use an address that nobody can obtain
-> in your identity provider.
+> A local administrator has full rights and signs in with only a password. Use a
+> long random one and an address that is hard to guess. Do not use an address
+> that someone signs in to SSO with: DCIM never links SSO to an account that has
+> a password, so that person's SSO sign-in would be refused. The account cannot
+> sign in while `DCIM_LOCAL_LOGIN_DISABLED` is on. See
+> [Local login](dev/sso-roles.md#local-login) for the attempt limits.
 
 **From source**, in `packages/otter-go` with `DCIM_POSTGRES_DSN` set:
 
@@ -79,7 +86,7 @@ bytes. There is no default.
 
 ```bash
 printf 'New admin password: '; read -rs PW; echo
-printf '%s' "$PW" | go run ./cmd/otter-go-migrate -cmd bootstrap-admin -local-email admin@dcim.local
+printf '%s' "$PW" | go run ./cmd/otter-go-migrate -cmd bootstrap-admin -local-email you@example.mil
 unset PW
 ```
 
@@ -97,7 +104,7 @@ with an error, changing nothing, if:
   administrator.
 
 To undo a grant, an administrator deletes the mapping or disables the user on
-the Admin page.
+the Admin page. Either takes effect on that person's next request.
 
 ## Site collector (lab)
 
