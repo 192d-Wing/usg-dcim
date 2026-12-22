@@ -7,9 +7,11 @@ in [DEPLOYMENT.md](../DEPLOYMENT.md).
 ## From login to menus
 
 1. The identity provider returns an **ID token**. otter-go reads role names
-   from its `realm_access.roles`, `resource_access.<client>.roles`, `groups`
-   and `roles` claims (`extractIdpRoles` in
-   [oidc.go](../../packages/otter-go/internal/auth/oidc.go)).
+   from its `realm_access.roles`, `roles` and
+   `resource_access.<DCIM client>.roles` claims (`extractIdpRoles` in
+   [oidc.go](../../packages/otter-go/internal/auth/oidc.go)). Roles of other
+   clients are ignored. `groups` count only when `DCIM_OIDC_GROUPS_AS_ROLES`
+   (Helm: `global.config.oidc.groupsAsRoles`) is on.
 2. otter-go issues its own session token with those names in `idp_roles`.
 3. On each request, otter-go looks up `idp_roles` in `oidc_role_mappings` to
    find the DCIM roles and their capabilities, then adds the capabilities from
@@ -52,6 +54,46 @@ Migration `00043` maps the identity provider role `dcim-admin` to the DCIM role
 migration runs. The migrations do not create that role, so on a new
 database no mapping is added: both the role and the mapping have to be created
 separately. Other roles always need their own mapping.
+
+## Which account an SSO login uses
+
+DCIM finds the account by the identity provider's `sub`. If none matches, it
+looks for an account with the same email, and links it only if all of these hold:
+
+- the ID token has `email_verified: true`;
+- the account has no local password; and
+- the account is not linked to another identity.
+
+If the email is in use but a condition fails, sign-in is refused with "this email
+belongs to an existing DCIM account". With no matching account, a new one is
+created, with only the rights its roles map to.
+
+`sub` values change if the Keycloak realm is recreated or replaced, so every
+existing user is then refused. After confirming who owns an account, someone with
+database access can clear its old link and password. The next sign-in with that
+verified email links it again:
+
+```sql
+UPDATE users SET sso_subject = NULL, password_hash = NULL WHERE email = 'user@example.mil';
+```
+
+A disabled user cannot sign in, and their open sessions stop working on the next
+request.
+
+## Local login
+
+- **Limits:** one address gets 10 attempts at an account in 15 minutes, and an
+  account gets 50 from all addresses together. More are refused, even with the
+  right password. Successful sign-ins from an address clear its own count. Each
+  API replica counts separately, and a restart clears the counts. Someone who
+  keeps guessing can therefore block local login to that account; SSO and open
+  sessions still work.
+- **Audit:** failed and refused sign-ins are recorded as `auth.login` or
+  `auth.oidc_login` with a reason and source address. Floods are summarised in a
+  `suppressed` count.
+- **Turning it off:** set `DCIM_LOCAL_LOGIN_DISABLED=true` (Helm:
+  `global.config.localLoginDisabled`). Check that an administrator can sign in
+  with SSO first.
 
 ## Troubleshooting missing menus
 

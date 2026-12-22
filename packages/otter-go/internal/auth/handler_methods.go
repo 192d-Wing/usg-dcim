@@ -14,10 +14,8 @@ import (
 
 // methodsResponse is the wire shape finch's login page consumes.
 type methodsResponse struct {
-	// Local is whether email/password login is available. Always true
-	// today — /auth/login is unconditionally mounted — but explicit in
-	// the contract so an SSO-only deployment can turn it off later
-	// without a shape change.
+	// Local is whether email/password login is available (false when
+	// DCIM_LOCAL_LOGIN_DISABLED is set).
 	Local bool `json:"local"`
 	// SSO is whether the OIDC flow is configured and the E-ICAM button
 	// should render.
@@ -35,7 +33,7 @@ type methodsResponse struct {
 // handlers use for their "OIDC not configured" 400s, so the flag can
 // never disagree with the flow it advertises.
 func (h *Handler) methods(w http.ResponseWriter, r *http.Request) {
-	resp := methodsResponse{Local: true, SSO: h.OIDC != nil}
+	resp := methodsResponse{Local: !h.LocalLoginDisabled, SSO: h.OIDC != nil}
 	if resp.SSO {
 		// Derive the login URL from this request's own path rather
 		// than hard-coding the /api/v1 mount prefix: /auth/methods and

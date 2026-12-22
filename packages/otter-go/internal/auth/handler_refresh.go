@@ -93,7 +93,7 @@ func (h *Handler) refresh(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusUnauthorized, "id_token claims unreadable")
 		return
 	}
-	idpRoles := extractIdpRoles(idClaims)
+	idpRoles := h.OIDC.idpRoles(idClaims)
 	mfa := mfaSatisfied(idClaims, h.OIDC.cfg.MFAAMRValues)
 
 	// Keycloak rotates refresh_tokens by default — stash the new one.

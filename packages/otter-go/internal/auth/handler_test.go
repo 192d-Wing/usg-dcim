@@ -3,6 +3,7 @@ package auth
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -57,18 +58,16 @@ func TestExtractIdpRoles_Keycloak(t *testing.T) {
 			"dcim-spa": map[string]any{
 				"roles": []any{"viewer", "operator"}, // dup
 			},
+			// Another client's administrators must not grant DCIM roles.
+			"other-app": map[string]any{"roles": []any{"dcim-admin"}},
 		},
 		"groups": []any{"hq-staff"},
 	}
-	roles := extractIdpRoles(claims)
-	want := map[string]bool{"network-admin": true, "operator": true, "viewer": true, "hq-staff": true}
-	if len(roles) != len(want) {
-		t.Fatalf("len: got %v", roles)
+	if got, want := extractIdpRoles(claims, "dcim-spa", false), []string{"network-admin", "operator", "viewer"}; !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
 	}
-	for _, r := range roles {
-		if !want[r] {
-			t.Errorf("unexpected role %q", r)
-		}
+	if got, want := extractIdpRoles(claims, "dcim-spa", true), []string{"hq-staff", "network-admin", "operator", "viewer"}; !slices.Equal(got, want) {
+		t.Errorf("groups enabled: got %v, want %v", got, want)
 	}
 }
 

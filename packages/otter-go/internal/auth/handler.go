@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"errors"
 	"net/http"
 	"sort"
 
@@ -23,6 +24,12 @@ type Handler struct {
 	// both mode they are refused for requests that carry a console
 	// assertion. Zero value = standalone.
 	Mode AuthMode
+	// LocalLoginDisabled is DCIM_LOCAL_LOGIN_DISABLED: /auth/login is
+	// refused and /auth/methods reports local=false.
+	LocalLoginDisabled bool
+
+	loginLimit loginLimiter
+	failAudit  failAudit
 }
 
 // standaloneOnly refuses standalone session routes when the console owns
@@ -187,8 +194,17 @@ func (h *Handler) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusUnauthorized, err.Error())
 		return
 	}
-	user, err := upsertOidcUser(r.Context(), h.Q, res.Subject, res.Email, res.Name)
-	if err != nil {
+	user, err := upsertOidcUser(r.Context(), h.Q, res.Subject, res.Email, res.Name, res.EmailVerified)
+	switch {
+	case errors.Is(err, errInactiveUser):
+		h.auditLoginFailure(r, "auth.oidc_login", reasonAccountInactive, &user.ID, map[string]any{"method": "oidc", "sub": res.Subject})
+		httpx.Error(w, http.StatusForbidden, "account disabled")
+		return
+	case errors.Is(err, errEmailTaken):
+		h.auditLoginFailure(r, "auth.oidc_login", "email_taken", &user.ID, map[string]any{"method": "oidc", "sub": res.Subject, "email_verified": res.EmailVerified})
+		httpx.Error(w, http.StatusForbidden, "this email belongs to an existing DCIM account that cannot be linked automatically; contact an administrator")
+		return
+	case err != nil:
 		httpx.Error(w, http.StatusInternalServerError, "user upsert failed")
 		return
 	}

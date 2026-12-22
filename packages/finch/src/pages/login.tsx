@@ -93,7 +93,9 @@ export function LoginPage() {
   const ssoEnabled = loginBranding.sso.enabled && (methods?.sso ?? false);
   const ssoLoginUrl = methods?.sso_login_url ?? loginBranding.sso.loginUrl;
   // Local form is always visible when SSO is off; hidden by default when SSO is on.
-  const showLocalForm = localFormPref ?? !ssoEnabled;
+  // Never offered when the API has local login turned off.
+  const localEnabled = methods?.local ?? true;
+  const showLocalForm = localEnabled && (localFormPref ?? !ssoEnabled);
 
   // Force the configured Cloudscape mode while the login page is
   // mounted; restore the previous mode on unmount based on <html>.
@@ -214,7 +216,13 @@ export function LoginPage() {
             </form>
           )}
 
-          {ssoEnabled && (
+          {!ssoEnabled && !localEnabled && (
+            <p className="login-footer-note">
+              No sign-in method is available. Contact your administrator.
+            </p>
+          )}
+
+          {ssoEnabled && localEnabled && (
             <p className="login-footer-note" style={{ marginTop: '1.25rem' }}>
               {showLocalForm ? (
                 <>

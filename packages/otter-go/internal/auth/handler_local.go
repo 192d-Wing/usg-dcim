@@ -3,7 +3,9 @@ package auth
 import (
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -23,26 +25,61 @@ type loginReq struct {
 	Password string `json:"password"`
 }
 
-// login implements the bcrypt break-glass path. Rate limiting + audit
-// logging are intentionally omitted from this PR — they live in the
-// security/rate_limit + audit modules which are themselves not yet
-// ported. PR 38+ adds them back; for now operators relying on local
-// login should keep DCIM_LOCAL_LOGIN_DISABLED=true in shared envs.
+// maxLoginBody is far above any valid email and password.
+const maxLoginBody = 8 << 10
+
+// login implements the bcrypt break-glass path.
+//
+// COMPLIANCE MAPPING:
+// - NIST 800-53: AC-7 (Unsuccessful Logon Attempts) — see loginLimiter
+// - NIST 800-53: AU-2 (Event Logging) — failed and refused sign-ins are audited
+// - NIST 800-53: CM-7 (Least Functionality) — DCIM_LOCAL_LOGIN_DISABLED turns the path off
 func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
+	if h.LocalLoginDisabled {
+		httpx.Error(w, http.StatusForbidden, "local login is disabled")
+		return
+	}
 	var req loginReq
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxLoginBody)).Decode(&req); err != nil {
 		httpx.Error(w, http.StatusBadRequest, "bad request body")
 		return
 	}
+	fail := func(reason string, uid *uuid.UUID) {
+		h.auditLoginFailure(r, "auth.login", reason, uid, map[string]any{"method": "local"})
+	}
 	user, err := h.Q.GetUserByEmail(r.Context(), req.Email)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		// The typed address is not recorded: people paste passwords here.
+		fail("unknown_account", nil)
+	case err != nil:
+		httpx.Error(w, http.StatusServiceUnavailable, "auth backend unavailable")
+		return
+	case !user.IsActive:
+		fail(reasonAccountInactive, &user.ID)
+	case user.PasswordHash == nil:
+		fail("no_local_password", &user.ID)
+	}
 	if err != nil || !user.IsActive || user.PasswordHash == nil {
 		httpx.Error(w, http.StatusUnauthorized, "invalid credentials")
 		return
 	}
+	source := sourceIP(r)
+	ok, retryAfter, first := h.loginLimit.begin(user.ID, source, time.Now())
+	if !ok {
+		if first {
+			fail("too_many_attempts", &user.ID)
+		}
+		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(retryAfter.Seconds()))))
+		httpx.Error(w, http.StatusTooManyRequests, "too many sign-in attempts; try again later")
+		return
+	}
 	if err := bcrypt.CompareHashAndPassword([]byte(*user.PasswordHash), []byte(req.Password)); err != nil {
+		fail("wrong_password", &user.ID)
 		httpx.Error(w, http.StatusUnauthorized, "invalid credentials")
 		return
 	}
+	h.loginLimit.succeeded(user.ID, source)
 	_ = h.Q.UpdateUserLastLogin(r.Context(), user.ID)
 	tok, _, err := Mint(h.Mint, user.ID, nil, false)
 	if err != nil {
