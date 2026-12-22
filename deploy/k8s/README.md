@@ -1,225 +1,193 @@
-# Kubernetes Deployment (raw manifests + kustomize)
+# Kubernetes manifests (raw + kustomize)
 
-This directory contains raw Kubernetes manifests for two scenarios where
-the Helm chart at [`../helm/dcim`](../helm/dcim) isn't the right tool:
+For a complete installation, use the Helm chart in [`../helm/dcim`](../helm/dcim);
+see [DEPLOYMENT.md](../../docs/DEPLOYMENT.md#production-kubernetes). For a site's
+DNS and DHCP servers, use [`scripts/deploy-site.sh`](./scripts/deploy-site.sh),
+which installs the [`dns-site`](../helm/dns-site/README.md) and
+[`dhcp-site`](../helm/dhcp-site/README.md) charts.
 
-1. **Local Podman Desktop / kind** — quick `kubectl apply -k` cycle
-   without a Helm install. See [Quick Start](#quick-start) below.
-2. **Per-site air-gapped deploys** — sites where Helm isn't available
-   (no chart-museum mirror, no Tiller, etc.). Each site overlays
-   [`site-base/`](./site-base/) — `site42/` is the worked example.
+This directory is for working without Helm:
 
-For **the central cluster in any environment with Helm**, use the
-chart, not the manifests here:
-
-```sh
-helm upgrade --install dcim deploy/helm/dcim \
-  -f deploy/helm/dcim/values.yaml \
-  -f my-site-overrides.yaml
-```
+| Path | Contents |
+|---|---|
+| [`central/`](./central/) | Postgres, Redis, Keycloak, finch, heron, magpie, beagle and an nginx proxy |
+| [`site42/`](./site42/) | Example site: badger, CoreDNS (auth), Hickory (recursive) and GoBGP in one pod |
+| [`site-base/`](./site-base/) | A namespace only; nothing uses it |
+| [`kind-config.yaml`](./kind-config.yaml) | kind cluster with ports 80, 443 and 5353 mapped to the host |
+| [`scripts/`](./scripts/) | Helper scripts |
 
 > [!IMPORTANT]
-> The raw manifests in [`central/`](./central/) and the Helm chart in
-> `../helm/dcim/` deploy **the same workloads** but are maintained
-> independently. If you change one, walk the other to keep them in
-> sync — there is no CI gate that diffs them, and drift will silently
-> ship one stack with the new behavior and one without. The long-term
-> intent is to retire the central raw manifests once every operator
-> has Helm available; until that's confirmed, treat both as canonical.
+> `central/` has **no API**, scheduler or migration Job, unlike the chart. Two of
+> its pods do not start as shipped:
+>
+> - `finch` exits until a Service named `api` exists.
+> - `nginx-proxy` waits for the `nginx-proxy-tls` Secret, and then exits until
+>   the `hickory` Service from `site42/` exists.
+>
+> The two sets of files are maintained separately and nothing compares them. If
+> you change one, check the other.
 
-## Prerequisites
+## Central stack
 
-- **Podman Desktop** with kubectl installed
-- **kubectl** configured to talk to your Podman k8s cluster:
+You need Podman, kubectl, [kind](https://kind.sigs.k8s.io/) and Go. Run the
+commands from the repository root.
 
-  ```powershell
-  kubectl cluster-info
-  kubectl get nodes
-  ```
+### 1. Create a cluster
 
-- **Images built** locally (see below)
+Skip this if Podman Desktop already created one; its default name is also
+`kind-cluster`.
 
-## Quick Start
-
-### 1. Build Container Images
-
-```powershell
-.\deploy\k8s\scripts\build-images.ps1
+```bash
+export KIND_EXPERIMENTAL_PROVIDER=podman
+kind create cluster --name kind-cluster --config deploy/k8s/kind-config.yaml
 ```
 
-Builds and tags all images `:dev`:
+### 2. Build the images
 
-- `dcim-finch:dev` — React UI
-- `dcim-heron:dev` — Telemetry ingest service
-- `dcim-magpie:dev` — Alert evaluation service
-- `dcim-beagle:dev` — DNS health checker
-- `dcim-badger:dev` — Site collector agent
+The Go images are based on Iron Bank's UBI, which needs a login even to pull:
 
-### 2. Deploy Central Stack
+```bash
+podman login registry1.dso.mil
+```
 
-```powershell
+`heron`, `magpie` and `beagle` use `packages/shared-go`, so they build from the
+repository root:
+
+```bash
+podman build -t dcim-finch:dev packages/finch
+podman build -t dcim-badger:dev packages/badger
+podman build -t dcim-heron:dev -f packages/heron/Containerfile .
+podman build -t dcim-magpie:dev -f packages/magpie/Containerfile .
+podman build -t dcim-beagle:dev -f packages/beagle/Containerfile .
+```
+
+Then load them into the cluster:
+
+```bash
+for name in finch badger heron magpie beagle; do
+  podman save "localhost/dcim-${name}:dev" -o "/tmp/dcim-${name}.tar"
+  KIND_EXPERIMENTAL_PROVIDER=podman kind load image-archive "/tmp/dcim-${name}.tar" --name kind-cluster
+  rm "/tmp/dcim-${name}.tar"
+done
+```
+
+> [!NOTE]
+> `scripts/build-images.ps1` is meant to do both steps, but it builds `heron`,
+> `magpie` and `beagle` from their own directories, which fails.
+
+### 3. Deploy
+
+```bash
 kubectl apply -k deploy/k8s/central/
-```
-
-Deploys: postgres (TimescaleDB), redis, keycloak, finch, heron, magpie, beagle into the `dcim` namespace.
-
-Wait for all pods:
-
-```powershell
 kubectl get pods -n dcim -w
 ```
 
-### 3. Set Up Host Entries
+`postgres`, `redis`, `keycloak`, `heron`, `magpie` and `beagle` should reach
+`Running`. Keycloak takes a minute or two.
 
-Add to `C:\Windows\System32\drivers\etc\hosts`:
+### 4. Run the API and frontend from source
 
-```text
-127.0.0.1 dcim.prod.dev.mil
-127.0.0.1 keycloak.prod.dev.mil
-```
-
-### 4. Access Services
-
-NodePort services:
-
-- Frontend: `http://localhost:30080`
-- API: `http://localhost:30000`
-- Keycloak: `http://keycloak.prod.dev.mil:30880/admin` (admin / admin)
-
-Or use `kubectl port-forward` per service if NodePorts aren't reachable.
-
-### 5. Run Migrations and Create the First Administrator
-
-Neither the API nor a migration Job is part of these raw manifests, so run both
-from source against the cluster's Postgres. In one terminal:
+Forward the datastores, each in its own terminal:
 
 ```bash
 kubectl port-forward svc/postgres 5432:5432 -n dcim
 ```
 
-In another, from `packages/otter-go`:
+```bash
+kubectl port-forward svc/redis 6379:6379 -n dcim
+```
+
+Then follow [Start the stack](../../docs/dev/getting-started.md#start-the-stack)
+from step 2: migrations, first administrator, API, frontend.
+
+Keycloak here identifies itself as `https://keycloak.prod.dev.mil`, behind the
+nginx proxy. To try SSO, the compose setup in
+[SSO smoke](../../docs/DEPLOYMENT.md#sso-smoke-keycloak) is simpler. For the admin
+console (`admin` / `admin`), forward `svc/keycloak` port 8080.
+
+### After a code change
+
+Build and load that image again as in step 2, then restart its Deployment, for
+example:
 
 ```bash
-export DCIM_POSTGRES_DSN=postgres://dcim:dcim@localhost:5432/dcim
-go run ./cmd/otter-go-migrate -cmd up
+kubectl rollout restart deployment/heron -n dcim
 ```
 
-Then follow [First administrator](../../docs/DEPLOYMENT.md#first-administrator).
-Map `dcim-admin` to sign in through the bundled Keycloak, add a local account, or
-both. There is no default password and no demo data.
+## Example site (`site42`)
 
-### 6. Log In
+The pod uses `hostNetwork` and `hostPID`, so DNS binds port 53 on the node. The
+collector needs a DCIM API that the pod can reach. The config uses
+`http://api.dcim.svc.cluster.local:8000`, which exists when the Helm chart is
+installed in the `dcim` namespace; otherwise change `ingest_url`.
 
-- SSO: click "Log in with OIDC", use `dcim_admin` / `dcim_admin` (needs the
-  `dcim-admin` mapping)
-- Local: the email and password you chose in step 5
+1. In DCIM, create the site, its two DNS servers (one `auth`, one `recursive`)
+   and a collector (**Collectors → Enroll collector**).
+2. In [`site42/configmaps.yaml`](./site42/configmaps.yaml), replace
+   `collector_id`, `site_id` and the two server `id` values with yours.
+3. Create an API token (user menu → **API tokens**) with the capabilities
+   `collectors:ingest:write`, `dns:servers:bundle` and `dns:servers:update`. Save
+   it as `deploy/docker/site-dns/token`, which Git ignores. The `enroll_...` token
+   from step 1 is not accepted by the API.
+4. Create a certificate for Hickory. This one is self-signed, for a lab:
 
----
-
-## Enrolling Site Collectors
-
-Create the site in DCIM first; the script signs in as a local administrator and
-asks for the email and password.
-
-```powershell
-.\deploy\k8s\scripts\enroll-site.ps1 -SiteCode CONUS-001
-```
-
-Output:
-
-```text
-COLLECTOR_ID:     <uuid>
-ENROLLMENT_TOKEN: enroll_xxx...
-SITE_ID:          <uuid>
-```
-
-Then create the k8s secret:
-
-```powershell
-kubectl create secret generic collector-enrollment -n dcim-site1 `
-  --from-literal=token=<TOKEN> `
-  --from-literal=collector_id=<COLLECTOR_ID> `
-  --from-literal=site_id=<SITE_ID>
-```
-
----
-
-## Site Stack Deployment
-
-Each site runs: **go-collector + coredns-auth + Hickory recursive + gobgp**
-
-### Network Requirements
-
-Sites use `hostNetwork: true` and `hostPID: true`:
-
-- DNS binds host port 53 (UDP + TCP)
-- gobgp accesses kernel routing tables
-- All containers share the host network namespace
-
-### Steps
-
-1. Create namespaces:
-
-   ```powershell
-   kubectl create namespace dcim-site1
-   kubectl create namespace dcim-site2
+   ```bash
+   mkdir -p deploy/docker/site-dns/tls
+   openssl req -x509 -nodes -days 825 -newkey rsa:2048 \
+     -keyout deploy/docker/site-dns/tls/tls.key.pem \
+     -out deploy/docker/site-dns/tls/tls.crt.pem \
+     -subj "/CN=dns.prod.dev.mil" -addext "subjectAltName=DNS:dns.prod.dev.mil"
    ```
 
-2. Create enrollment secret (from `enroll-site.ps1` output):
+5. Create the namespace and Secrets, then deploy:
 
-   ```powershell
-   kubectl create secret generic collector-enrollment -n dcim-site1 `
-     --from-literal=token=<TOKEN> `
-     --from-literal=collector_id=<COLLECTOR_ID> `
-     --from-literal=site_id=<SITE_ID>
+   ```bash
+   kubectl create namespace dcim-site42
+   kubectl create secret generic collector-token -n dcim-site42 \
+     --from-file=token=deploy/docker/site-dns/token
+   kubectl create secret generic hickory-tls -n dcim-site42 \
+     --from-file=tls.crt.pem=deploy/docker/site-dns/tls/tls.crt.pem \
+     --from-file=tls.key.pem=deploy/docker/site-dns/tls/tls.key.pem
+   kubectl apply -k deploy/k8s/site42/
    ```
 
-3. Create TLS secret for Hickory:
+The DNS containers restart until the collector has written their configuration.
+The collector turns **healthy** in the UI after its first heartbeat, about 30
+seconds after it starts.
 
-   ```powershell
-   kubectl create secret generic hickory-tls -n dcim-site1 `
-     --from-file=tls.crt=deploy/docker/site-dns/tls/tls.crt.pem `
-     --from-file=tls.key=deploy/docker/site-dns/tls/tls.key.pem
-   ```
+For another site, copy the `site42` directory and replace `site42` in its files.
 
-4. Apply site manifests:
+### Scripts for Windows
 
-   ```powershell
-   kubectl apply -k deploy/k8s/site1/
-   kubectl apply -k deploy/k8s/site2/
-   ```
+These need PowerShell 7 (`pwsh`):
 
-After ~30s the collectors appear as `healthy` in the UI Collectors page.
-
----
+- `scripts/setup-tls.ps1` creates `nginx-proxy-tls`, and the two Secrets above if
+  their files exist.
+- `scripts/enroll-site.ps1 -SiteCode CONUS-001` enrolls a collector through the
+  `api` Service, so it needs the Helm chart. It asks for a local
+  administrator's email and password. Use the collector and site IDs it
+  prints, and ignore the token and the `kubectl` commands.
+- `scripts/port-forward.ps1` forwards the nginx proxy to ports 80, 443 and 53.
 
 ## Troubleshooting
 
-```powershell
-# Pod status
+```bash
 kubectl get pods -n dcim
 kubectl describe pod <pod-name> -n dcim
 kubectl logs <pod-name> -n dcim
-
-# Connectivity check
-kubectl exec -n dcim deploy/api -- nc -zv postgres 5432
-
-# API health
-curl http://localhost:30000/health
+kubectl exec -n dcim deploy/postgres -- pg_isready -U dcim
 ```
 
----
+`ErrImageNeverPull` or `ImagePullBackOff` on a `localhost/dcim-*` image means that
+it is not loaded in the cluster; see step 2.
+
+If the `site42` pod keeps restarting after the collector is healthy, check that
+nothing else on the node uses port 53.
 
 ## Cleanup
 
-```powershell
-kubectl delete ns dcim dcim-site1 dcim-site2
+This deletes the workloads **and the database**:
+
+```bash
+kubectl delete namespace dcim dcim-site42
 ```
-
----
-
-## References
-
-- [Docker Compose setup](../docker/docker-compose.yml) — Original dev environment
-- [Site DNS stack](../docker/site-dns/) — Site collector + DNS services
-- [Collectors page](/packages/finch/src/pages/collectors.tsx) — UI for managing collectors

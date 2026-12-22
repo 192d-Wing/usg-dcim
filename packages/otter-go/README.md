@@ -1,47 +1,52 @@
 # otter-go
 
-Phase-2 Go port of [packages/otter](../otter). Built around **chi** for
-routing, **pgx** for Postgres, and **sqlc** for typed query codegen.
+The central API of USG DCIM, with its background jobs and database migrations.
+Built around **chi** for routing, **pgx** for Postgres, and **sqlc** for typed
+query codegen. It replaced the Python API, which has been removed; the
+[migration doc](../../docs/dev/otter-go-migration.md) is kept as history.
+
+All API routes are under `/api/v1`. `GET /healthz` reports that the process is up
+and `GET /readyz` that it can reach the database.
+
+## Running it
+
+See [Local development](../../docs/DEPLOYMENT.md#local-development).
+
+Requests are authenticated when `DCIM_JWT_SECRET` is set. Sign-in is by local
+account, or through OIDC when `DCIM_OIDC_ISSUER` and `DCIM_OIDC_CLIENT_ID` are
+set. `OTTER_AUTH_MODE` (`standalone`, `console` or `both`) selects whether
+usg-ops-console handles sign-in instead.
 
 > [!WARNING]
-> **Auth is a stub.** Every authenticated request is granted `*`
-> capabilities. The process **refuses to start** unless
-> `OTTER_GO_INSECURE_AUTH_STUB=true` is set, and every request logs an
-> `auth_stub_in_use` warning. Do not unset the env-gate until the real
-> OIDC + capability middleware lands (Phase 3 in
-> [the migration doc](../../docs/dev/otter-go-migration.md)).
-
-**Status: vertical-slice scaffold.** Routes implemented:
-- `GET  /healthz`
-- `GET  /readyz`
-- `GET  /api/v1/sites`         — list with pagination + filters
-- `GET  /api/v1/sites/{id}`    — fetch by id
-
-Everything else is still served by the Python otter. See
-[docs/dev/otter-go-migration.md](../../docs/dev/otter-go-migration.md)
-for the phased plan to port the remaining 20 routers.
+> Without `DCIM_JWT_SECRET`, in `standalone` mode, the process refuses to start
+> unless `OTTER_GO_INSECURE_AUTH_STUB=true`. That stub gives every request all
+> capabilities (`*`). Never use it where others can reach the API.
 
 ## Layout
 
 ```
 packages/otter-go/
-├── cmd/otter-go/main.go      # entrypoint: chi router, pgx pool, signals
-├── internal/
-│   ├── auth/                 # bearer-token middleware (capability stub)
+├── cmd/
+│   ├── otter-go/             # HTTP API
+│   ├── otter-go-scheduler/   # periodic jobs
+│   ├── otter-go-worker/      # ARIN registration queue
+│   └── otter-go-migrate/     # migrations and first-administrator command
+├── internal/                 # one package per resource, plus shared helpers
+│   ├── auth/                 # sign-in, tokens, capabilities and scopes
 │   ├── httpx/                # JSON helpers, error mapping
-│   └── sites/                # one resource — handler + SQL-backed store
+│   └── …
 ├── db/
 │   ├── sqlc.yaml             # generator config
 │   ├── queries/              # raw SQL queries (input to sqlc)
-│   └── generated/            # sqlc output (DO NOT EDIT; regen with `sqlc generate`)
+│   └── generated/            # sqlc output (DO NOT EDIT)
 ├── go.mod
-└── Containerfile
+└── Containerfile             # one image with all four binaries
 ```
 
 ## Schema ownership
 
 **[cmd/otter-go-migrate](cmd/otter-go-migrate) is the source of truth
-for the schema** — a Go binary that embeds 67 goose .sql migrations
+for the schema** — a Go binary that embeds the goose .sql migrations
 and runs them via `goose up`. Alembic was retired in PR #277 along
 with the rest of the Python; the bootstrap shim handles the cutover
 from the alembic_version table.
@@ -54,29 +59,27 @@ Migrations create no users or roles. For a new database, see
 
 ## Regenerating queries
 
-Adding a new query? Run `sqlc generate` locally against a Postgres
-that's been migrated by `otter-go-migrate`, then commit both the
-query and the regenerated `db/generated/`:
+After adding or changing a query or a migration, regenerate `db/generated/` and
+commit it with your change. From this directory, with `DCIM_POSTGRES_DSN` set to
+a TimescaleDB server you can migrate:
 
 ```sh
-# 1. Spin up Postgres (any way — docker, podman, brew, k3d…) and set
-#    DCIM_POSTGRES_DSN to a connection string that can reach it.
-
-# 2. Apply migrations.
+# 1. Apply migrations.
 go run ./cmd/otter-go-migrate -cmd up
 
-# 3. Dump the schema sqlc needs for type inference.
-pg_dump -s -O -x -d "$DCIM_POSTGRES_DSN" > db/schema.sql
+# 2. Dump the schema sqlc needs for type inference. The filter drops
+#    TimescaleDB statements that sqlc cannot parse.
+pg_dump -s -O -x -n public -d "$DCIM_POSTGRES_DSN" \
+  | awk 'BEGIN{buf="";drop=0} { buf = buf $0 "\n";
+      if ($0 ~ /_timescaledb_internal|timescaledb\.continuous/) drop=1;
+      if ($0 ~ /;[[:space:]]*$/) { if (!drop) printf "%s", buf; buf=""; drop=0 } }
+      END { if (!drop) printf "%s", buf }' > db/schema.sql
 
-# 4. Regenerate.
-cd db && sqlc generate
+# 3. Regenerate, with the sqlc version pinned in go.mod.
+(cd db && go tool sqlc generate)
 
-# 5. Commit db/generated/ (schema.sql is gitignored).
+# 4. Commit db/generated/ (schema.sql is gitignored).
 ```
 
-CI does **not** currently validate sqlc drift — the old `sqlc-drift`
-job was waiting on an alembic schema dump that never landed, and
-after the alembic→goose cutover the dump path is gone entirely. A
-Postgres-in-CI replacement (service container + the workflow above)
-is a tracked follow-up; until it lands, the contract is "regenerate
-before you commit query changes".
+The `sqlc-drift` job in [CI](../../.github/workflows/ci.yml) repeats these steps
+on a new database and fails if the committed `db/generated/` differs.
