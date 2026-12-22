@@ -102,6 +102,10 @@ func (panicKea) Subnet6Get(context.Context, int64) ([]byte, error) {
 	panic("never_pushed scope must not hit Kea")
 }
 
+func (panicKea) ReservationGetAll(context.Context, int32, int64) ([]byte, error) {
+	panic("never_pushed scope must not hit Kea")
+}
+
 func TestDiffAllScopes_EmptyServer_ReturnsZeroCountsAndEmptyTransitions(t *testing.T) {
 	serverID := uuid.New()
 	f := newBulkDiffFake(serverID)

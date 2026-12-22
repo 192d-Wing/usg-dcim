@@ -7,12 +7,14 @@
 //   - missing_from_kea — DCIM has an id but Kea returns result=3
 //   - in_sync          — DCIM == Kea on every authored field
 //   - drifted          — delta dict says what changed
-//   - error            — transport failure or unexpected Kea response
+//   - error            — transport failure or unexpected Kea response,
+//     or everything that could be read matches but the reservations could
+//     not be read (host_cmds hook not loaded)
 //
 // `missing_from_kea` is the cue to call push.PushScope; `drifted`
 // surfaces a per-key delta the operator decides what to do with.
 //
-// Pure helpers (Normalize, DiffSubnetObjects, ExtractKeaSubnet) are
+// Pure helpers (DiffSubnetObjects, ExtractKeaSubnet) are
 // exported because the bulk-diff endpoint in a follow-up PR runs them
 // against pre-loaded scope+server sets without re-orchestrating the
 // load. PersistDiffState writes back via the Querier, mirroring
@@ -25,7 +27,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"sort"
 	"time"
 
 	"github.com/google/uuid"
@@ -33,6 +34,7 @@ import (
 
 	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
 	"github.com/usg-dcim/packages/otter-go/internal/dhcp/bundle"
+	"github.com/usg-dcim/packages/otter-go/internal/dhcp/hosts"
 	"github.com/usg-dcim/packages/otter-go/internal/dhcp/kea"
 )
 
@@ -56,13 +58,12 @@ const (
 // flag the three call sites that share it.
 const unexpectedShapeFmt = "unexpected Kea response: %s"
 
-// listFields are the keys compared as multisets — operators may have
-// re-ordered without changing semantics. Matches services/dhcp_push.py:770.
-var listFields = map[string]struct{}{
-	"pools":        {},
-	"pd-pools":     {},
-	"option-data":  {},
-	"reservations": {},
+// listFields are the keys compared item by item, in any order; see
+// sameItems.
+var listFields = map[string]bool{
+	"pools":       true,
+	"pd-pools":    true,
+	"option-data": true,
 }
 
 // Querier is the slim DB surface diff needs. *dbq.Queries
@@ -76,11 +77,12 @@ type Querier interface {
 }
 
 // KeaClient is the slim view of *kea.Client diff uses — just the
-// two subnet-get methods. Defined here (not imported from push) so
+// read commands. Defined here (not imported from push) so
 // the diff package has no compile-time dependency on push.
 type KeaClient interface {
 	Subnet4Get(ctx context.Context, subnetID int64) ([]byte, error)
 	Subnet6Get(ctx context.Context, subnetID int64) ([]byte, error)
+	ReservationGetAll(ctx context.Context, ipFamily int32, subnetID int64) ([]byte, error)
 }
 
 // KeaClientBuilder mirrors push.KeaClientBuilder. Production wires
@@ -165,14 +167,31 @@ func DiffScope(ctx context.Context, q Querier, build KeaClientBuilder, scopeID u
 			Status: parseStatus, DCIMSubnet: dcimSubnet, Error: parseErr,
 		}, nil
 	}
+	// subnetN-get never includes reservations, so fetch them separately
+	// and show them where DCIM renders its own.
+	unchecked := ""
+	if reservations, err := fetchReservations(ctx, client, scope.IPFamily, int64(*scope.KeaSubnetID)); err != nil {
+		unchecked = fmt.Sprintf("reservations not compared: %s", err)
+	} else {
+		keaSubnet["reservations"] = reservations
+	}
 	delta := DiffSubnetObjects(dcimSubnet, keaSubnet)
+	if unchecked != "" {
+		delete(delta, "reservations") // unknown, which is not the same as different
+	} else if rendered, _ := dcimSubnet["reservations"].([]map[string]any); hosts.Skipped(scope.ReservationsJSON, len(rendered)) > 0 {
+		unchecked = "some reservations in DCIM have no address or identifier, so Kea cannot have them"
+	}
 	status := StatusInSync
-	if len(delta) > 0 {
+	switch {
+	case len(delta) > 0:
 		status = StatusDrifted
+	case unchecked != "":
+		status = StatusError
 	}
 	return Result{
 		ScopeID: scope.ID, KeaSubnetID: scope.KeaSubnetID,
 		Status: status, DCIMSubnet: dcimSubnet, KeaSubnet: keaSubnet, Delta: delta,
+		Error: unchecked,
 	}, nil
 }
 
@@ -196,6 +215,14 @@ func fetchKeaSubnet(ctx context.Context, client KeaClient, ipFamily int32, subne
 		return client.Subnet4Get(ctx, subnetID)
 	}
 	return client.Subnet6Get(ctx, subnetID)
+}
+
+func fetchReservations(ctx context.Context, client KeaClient, ipFamily int32, subnetID int64) ([]map[string]any, error) {
+	resp, err := client.ReservationGetAll(ctx, ipFamily, subnetID)
+	if err != nil {
+		return nil, fmt.Errorf("transport_error: %w", err)
+	}
+	return hosts.Parse(resp)
 }
 
 func loadTemplate(ctx context.Context, q Querier, templateID *uuid.UUID) (*dbq.DhcpScopeTemplate, error) {
@@ -259,25 +286,24 @@ func ExtractKeaSubnet(raw []byte, ipFamily int32) (map[string]any, Status, strin
 // present in DCIM but missing in Kea is reported as
 // {"dcim": X, "kea": nil}. Empty return = no drift.
 //
-// List-shaped fields (pools, pd-pools, option-data, reservations)
-// are compared as multisets so a reordered list with the same
-// elements doesn't flag as drift. Numeric values are normalized
-// before comparison so DCIM's int64-from-render and Kea's
-// float64-from-JSON-unmarshal compare equal — Python's `==` does
-// this implicitly; Go's reflect.DeepEqual needs the explicit
-// coercion. Matches Python's behavior at
-// services/dhcp_push.py:793 _diff_subnet_objects.
+// Kea never returns reservations from subnetN-get; DiffScope adds them to
+// kea before calling this.
 func DiffSubnetObjects(dcim, kea map[string]any) map[string]any {
 	delta := map[string]any{}
 	for key, dcimVal := range dcim {
 		keaVal := kea[key]
-		if _, isList := listFields[key]; isList {
-			if !equalAsMultiset(dcimVal, keaVal) {
-				delta[key] = map[string]any{"dcim": dcimVal, "kea": keaVal}
-			}
-			continue
+		var same bool
+		switch {
+		case key == "reservations":
+			same = sameItems(dcimVal, keaVal, hosts.Same)
+		case listFields[key]:
+			same = sameItems(dcimVal, keaVal, sameAuthoredKeys)
+		case key == "subnet":
+			same = sameText(dcimVal, keaVal, parsePrefix)
+		default:
+			same = valuesEqual(dcimVal, keaVal)
 		}
-		if !valuesEqual(dcimVal, keaVal) {
+		if !same {
 			delta[key] = map[string]any{"dcim": dcimVal, "kea": keaVal}
 		}
 	}
@@ -321,84 +347,6 @@ func asFloat64(v any) (float64, bool) {
 		}
 	}
 	return 0, false
-}
-
-// equalAsMultiset returns true when a and b are the same list-shaped
-// values regardless of order. Recursively normalizes nested maps
-// (by sorted-key tuples) and lists (by sorted normalized elements)
-// to a comparable form. Both nil and empty list compare equal so a
-// Kea-omitted optional list matches a DCIM-rendered empty one (the
-// `[] or []` coercion Python does at services/dhcp_push.py:808).
-// Numeric coercion (int64 ↔ float64) flows through the recursive
-// Normalize so list-of-dict comparisons also normalize numbers.
-func equalAsMultiset(a, b any) bool {
-	if isEmptyList(a) && isEmptyList(b) {
-		return true
-	}
-	na := Normalize(a)
-	nb := Normalize(b)
-	return reflect.DeepEqual(na, nb)
-}
-
-// isEmptyList returns true for nil, []any{}, []map[string]any{}, or
-// any other empty slice. Python treats `None`, `[]`, and `pools_json or []`
-// uniformly as empty for the purposes of diff; mirror that here so
-// a Kea-omitted optional list matches a DCIM-rendered empty list.
-func isEmptyList(v any) bool {
-	if v == nil {
-		return true
-	}
-	rv := reflect.ValueOf(v)
-	return rv.Kind() == reflect.Slice && rv.Len() == 0
-}
-
-// Normalize recursively converts a value into a stable comparable
-// form: nested maps become string keyed maps with sorted-string
-// keys (compared via reflect.DeepEqual); lists become sorted slices
-// of normalized elements. Numeric values normalize to float64 so
-// DCIM's int64 and Kea's float64 of the same number compare equal.
-// Mirrors Python's _normalize_for_diff at services/dhcp_push.py:773
-// — translated to Go's lack of frozen dicts/tuples by serializing
-// to JSON and sorting the JSON string (which is itself a comparable
-// form and gives the same multiset semantics).
-func Normalize(value any) any {
-	if f, ok := asFloat64(value); ok {
-		return f
-	}
-	switch v := value.(type) {
-	case nil:
-		return nil
-	case map[string]any:
-		keys := make([]string, 0, len(v))
-		for k := range v {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		out := make([][2]any, 0, len(keys))
-		for _, k := range keys {
-			out = append(out, [2]any{k, Normalize(v[k])})
-		}
-		return out
-	case []any:
-		out := make([]string, 0, len(v))
-		for _, item := range v {
-			b, _ := json.Marshal(Normalize(item))
-			out = append(out, string(b))
-		}
-		sort.Strings(out)
-		return out
-	case []map[string]any:
-		// Specifically for the renderer's []map[string]any (pools etc.).
-		out := make([]string, 0, len(v))
-		for _, item := range v {
-			b, _ := json.Marshal(Normalize(map[string]any(item)))
-			out = append(out, string(b))
-		}
-		sort.Strings(out)
-		return out
-	default:
-		return v
-	}
 }
 
 // PersistDiffState writes a Result's status + delta into the scope

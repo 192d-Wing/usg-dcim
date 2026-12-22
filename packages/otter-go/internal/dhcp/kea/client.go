@@ -187,6 +187,43 @@ func (c *Client) Subnet6Get(ctx context.Context, subnetID int64) ([]byte, error)
 	return c.post(ctx, "subnet6-get", []string{"dhcp6"}, map[string]any{"id": subnetID})
 }
 
+// ---- reservation commands ----
+// These need Kea's host_cmds hook library on the target server. They all
+// work on the "memory" target, the running configuration: it needs no
+// hosts database, and config-write saves it with the subnets. The target
+// has had that name since Kea 2.4.0.
+
+func dhcpService(ipFamily int32) []string {
+	if ipFamily == 6 {
+		return []string{"dhcp6"}
+	}
+	return []string{"dhcp4"}
+}
+
+// ReservationGetAll lists the reservations of one subnet, under
+// arguments.hosts. A subnet with none gives result 3.
+func (c *Client) ReservationGetAll(ctx context.Context, ipFamily int32, subnetID int64) ([]byte, error) {
+	return c.post(ctx, "reservation-get-all", dhcpService(ipFamily), map[string]any{
+		"subnet-id": subnetID, "operation-target": "memory",
+	})
+}
+
+// ReservationAdd adds one reservation, which must carry its subnet-id.
+func (c *Client) ReservationAdd(ctx context.Context, ipFamily int32, reservation map[string]any) ([]byte, error) {
+	return c.post(ctx, "reservation-add", dhcpService(ipFamily), map[string]any{
+		"reservation": reservation, "operation-target": "memory",
+	})
+}
+
+// ReservationDel removes the reservation with the given identifier.
+// Result 3 means there was none.
+func (c *Client) ReservationDel(ctx context.Context, ipFamily int32, subnetID int64, identifierType, identifier string) ([]byte, error) {
+	return c.post(ctx, "reservation-del", dhcpService(ipFamily), map[string]any{
+		"subnet-id": subnetID, "identifier-type": identifierType, "identifier": identifier,
+		"operation-target": "memory",
+	})
+}
+
 // ConfigWrite persists Kea's running config to disk so the change
 // survives a Kea restart. The push orchestrator (later PR) calls
 // this after a successful subnetN-add/update so the change isn't

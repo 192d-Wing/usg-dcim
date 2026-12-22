@@ -378,6 +378,23 @@ export function describeKeaValue(v: unknown): string[] {
   return [describeItem(v)];
 }
 
+/** Heading for the problem a comparison reported. With a Kea subnet in the
+ *  result the comparison did run, but one part (reservations) is unknown. */
+export const diffProblem = (d: DiffResult) => (d.kea_subnet
+  ? { type: 'warning' as const, header: 'Some settings could not be compared' }
+  : { type: 'error' as const, header: 'Kea could not be compared' });
+
+/** One line on a finished bulk push. A push that is not ok may still have
+ *  changed the subnet, so this never says that Kea refused it. */
+export function bulkPushSummary(results: PushResult[]): { type: 'success' | 'warning' | 'error'; text: string } {
+  const total = results.length;
+  const failed = results.filter((r) => r.status !== 'ok').length;
+  if (failed > 0) return { type: 'error', text: `${failed} of ${total} did not finish. See the details below.` };
+  const warned = results.filter((r) => r.error).length;
+  if (warned > 0) return { type: 'warning', text: `Pushed ${total} of ${total}, ${warned} with a warning.` };
+  return { type: 'success', text: `Pushed ${total} of ${total}.` };
+}
+
 /** What the push history says about a delete just issued. The DELETE call
  *  answers 204 even when Kea refused, so this is the only signal. */
 export function deleteReachedKea(entries: PushHistoryEntry[]): { ok: boolean; error: string | null } {
