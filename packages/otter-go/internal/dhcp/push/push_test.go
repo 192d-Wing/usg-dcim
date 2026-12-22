@@ -91,6 +91,8 @@ type fakeKea struct {
 	subnetResp     []byte
 	subnetErr      error
 	configRespCode int
+	getResp        []byte
+	getErr         error
 }
 
 func (f *fakeKea) Subnet4Add(_ context.Context, s map[string]any) ([]byte, error) {
@@ -109,6 +111,8 @@ func (f *fakeKea) Subnet6Update(_ context.Context, s map[string]any) ([]byte, er
 	f.gotSubnet6Update = s
 	return f.subnetResp, f.subnetErr
 }
+func (f *fakeKea) Subnet4Get(context.Context, int64) ([]byte, error) { return f.getResp, f.getErr }
+func (f *fakeKea) Subnet6Get(context.Context, int64) ([]byte, error) { return f.getResp, f.getErr }
 func (f *fakeKea) ConfigWrite(_ context.Context, services []string) ([]byte, error) {
 	f.gotConfigWrite = services
 	return []byte(`[{"result":0}]`), nil
@@ -350,6 +354,34 @@ func TestPushScope_UpdateTransportError_DoesNotRollbackKeaSubnetID(t *testing.T)
 	}
 	if len(q.scopeKeaIDWrites) != 0 {
 		t.Errorf("update path must not write kea_subnet_id; got %d writes", len(q.scopeKeaIDWrites))
+	}
+}
+
+// An update that Kea rejects for its own reasons must not turn into an
+// add: only a lookup that says "not found" may do that.
+func TestPushScope_RejectedUpdate_IsNotRetriedAsAdd(t *testing.T) {
+	for name, fk := range map[string]*fakeKea{
+		"subnet exists": {getResp: []byte(`[{"result":0,"arguments":{"subnet4":[{"id":7}]}}]`)},
+		"lookup fails":  {getErr: errors.New("connection refused")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			scope := validScope(t, 4)
+			existingID := int32(7)
+			scope.KeaSubnetID = &existingID
+			q := &fakeQ{scope: scope, server: enabledServer()}
+			fk.subnetResp = []byte(`[{"result":1,"text":"a pool of type V4 is not in the subnet"}]`)
+
+			r, _ := PushScope(context.Background(), q, builderReturning(fk), scope.ID)
+			if fk.gotSubnet4Add != nil {
+				t.Error("Subnet4Add was called")
+			}
+			if r.Status != kea.StatusError || !strings.Contains(r.Error, "not in the subnet") {
+				t.Errorf("status=%q error=%q, want Kea's own error", r.Status, r.Error)
+			}
+			if q.historyRow.Operation != "update" {
+				t.Errorf("history operation = %q, want update", q.historyRow.Operation)
+			}
+		})
 	}
 }
 

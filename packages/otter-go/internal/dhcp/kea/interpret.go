@@ -117,6 +117,17 @@ func classifyEntry(entry map[string]any) (errText string, unsupported bool) {
 	}
 }
 
+// IsEmptyResult reports whether the first entry of a response has result
+// 3: the command ran, but the object it names does not exist.
+func IsEmptyResult(raw []byte) bool {
+	var entries []map[string]any
+	if err := json.Unmarshal(raw, &entries); err != nil || len(entries) == 0 {
+		return false
+	}
+	code, ok := numericResultCode(entries[0]["result"])
+	return ok && code == keaResultEmpty
+}
+
 // numericResultCode coerces an entry's "result" field (which JSON
 // decodes to float64 in map[string]any) to an int. Returns (0,false)
 // if absent or non-numeric — caller skips the entry rather than

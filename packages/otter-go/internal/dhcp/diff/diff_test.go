@@ -254,7 +254,7 @@ func TestDiffScope_V6_RoutesToSubnet6Get(t *testing.T) {
 
 // ---- pure helpers ----
 
-func TestNormalize_ListsCompareAsMultiset(t *testing.T) {
+func TestSameItems_OrderDoesNotMatter(t *testing.T) {
 	a := []any{
 		map[string]any{"name": "a", "code": float64(1)},
 		map[string]any{"name": "b", "code": float64(2)},
@@ -263,14 +263,59 @@ func TestNormalize_ListsCompareAsMultiset(t *testing.T) {
 		map[string]any{"name": "b", "code": float64(2)},
 		map[string]any{"name": "a", "code": float64(1)},
 	}
-	if !equalAsMultiset(a, b) {
+	if !sameItems(a, b) {
 		t.Errorf("reordered list with same contents should compare equal as multiset")
 	}
 }
 
-func TestNormalize_NilAndEmptyListEqual(t *testing.T) {
-	if !equalAsMultiset(nil, []any{}) {
+func TestSameItems_NilAndEmptyListEqual(t *testing.T) {
+	if !sameItems(nil, []any{}) {
 		t.Errorf("nil and empty list should compare equal (Kea may omit empty optional)")
+	}
+}
+
+func TestSameItems(t *testing.T) {
+	pool := func(s string) []any { return []any{map[string]any{"pool": s}} }
+	opt := func(kv ...any) map[string]any {
+		m := map[string]any{}
+		for i := 0; i < len(kv); i += 2 {
+			m[kv[i].(string)] = kv[i+1]
+		}
+		return m
+	}
+	cases := []struct {
+		name      string
+		dcim, kea any
+		want      bool
+	}{
+		{"range without spaces", pool("10.0.0.10 - 10.0.0.250"), pool("10.0.0.10-10.0.0.250"), true},
+		{"range that is a whole prefix", pool("10.0.0.128 - 10.0.0.255"), pool("10.0.0.128/25"), true},
+		{"single address", pool("10.0.0.5 - 10.0.0.5"), pool("10.0.0.5/32"), true},
+		{"v6 whole prefix, other case", pool("2001:DB8:: - 2001:db8::ffff:ffff:ffff:ffff"), pool("2001:db8::/64"), true},
+		{"other last address", pool("10.0.0.10 - 10.0.0.250"), pool("10.0.0.10-10.0.0.251"), false},
+		{"prefix of another size", pool("10.0.0.128 - 10.0.0.255"), pool("10.0.0.128/26"), false},
+		{"unparseable pools that differ", pool("a - b"), pool("c - d"), false},
+		{"pool only in Kea", []any{}, pool("10.0.0.0/25"), false},
+		{"pool only in DCIM", pool("10.0.0.10 - 10.0.0.250"), nil, false},
+		{"raw option data", []any{opt("code", 224, "data", "0x0a0b")},
+			[]any{opt("code", 224.0, "data", "0A0B", "csv-format", false)}, true},
+		{"raw option data that differs", []any{opt("code", 224, "data", "0a0c")},
+			[]any{opt("code", 224.0, "data", "0A0B", "csv-format", false)}, false},
+		{"text that only looks like hex", []any{opt("code", 15, "data", "abcd")},
+			[]any{opt("code", 15.0, "data", "ABCD", "csv-format", true)}, false},
+		{"less specific item must not take the other's match",
+			[]any{opt("data", "x"), opt("data", "x", "space", "a")},
+			[]any{opt("data", "x", "space", "a"), opt("data", "x", "space", "b")}, true},
+		{"one Kea item cannot match twice",
+			[]any{opt("data", "x"), opt("data", "x")},
+			[]any{opt("data", "x"), opt("data", "y")}, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := sameItems(c.dcim, c.kea); got != c.want {
+				t.Errorf("sameItems(%v, %v) = %v, want %v", c.dcim, c.kea, got, c.want)
+			}
+		})
 	}
 }
 

@@ -21,7 +21,8 @@
 //   - On an `add` (first push) that fails, the optimistic id claim
 //     is rolled back to NULL so a retry doesn't burn an id. Update
 //     pushes leave kea_subnet_id alone because the id was already
-//     claimed in a prior successful push.
+//     claimed in a prior successful push. That includes an update
+//     that turns into an add because Kea lost the subnet.
 //   - last_push_* on the server row is updated on EVERY outcome —
 //     transport error, kea error, kea ok. Operators see the failure
 //     in the UI without tail -f'ing logs.
@@ -66,9 +67,11 @@ type KeaClient interface {
 	Subnet4Add(ctx context.Context, subnet map[string]any) ([]byte, error)
 	Subnet4Update(ctx context.Context, subnet map[string]any) ([]byte, error)
 	Subnet4Del(ctx context.Context, subnetID int64) ([]byte, error)
+	Subnet4Get(ctx context.Context, subnetID int64) ([]byte, error)
 	Subnet6Add(ctx context.Context, subnet map[string]any) ([]byte, error)
 	Subnet6Update(ctx context.Context, subnet map[string]any) ([]byte, error)
 	Subnet6Del(ctx context.Context, subnetID int64) ([]byte, error)
+	Subnet6Get(ctx context.Context, subnetID int64) ([]byte, error)
 	ConfigWrite(ctx context.Context, services []string) ([]byte, error)
 }
 
@@ -96,7 +99,9 @@ func DefaultKeaClientBuilder(server dbq.GetDhcpServerForPushRow) KeaClient {
 // Result is the per-call return shape. Mirrors Python's PushResult
 // dataclass (services/dhcp_push.py:74). RawResponse is the raw bytes
 // the Kea CA returned so the caller can record them in audit logs;
-// nil on a transport-error branch where no response arrived.
+// nil on a transport-error branch where no response arrived. Error is
+// also set when Status is "ok" but the scope's reservations could not be
+// sent; see unsentReservationsWarning.
 type Result struct {
 	ScopeID     uuid.UUID
 	KeaSubnetID *int32
@@ -212,16 +217,14 @@ func PushScope(ctx context.Context, q Querier, build KeaClientBuilder, scopeID u
 		return Result{}, fmt.Errorf("load template: %w", err)
 	}
 	isUpdate := scope.KeaSubnetID != nil
-	operation := "update"
 	if !isUpdate {
-		operation = "add"
 		if allocErr := claimKeaSubnetID(ctx, q, &scope, server.ID); allocErr != nil {
 			return Result{}, allocErr
 		}
 	}
 	pushStart := time.Now()
 	client := build(server)
-	rawResp, status, errStr := callKea(ctx, client, scope, tpl, isUpdate)
+	rawResp, status, errStr, operation := callKea(ctx, client, scope, tpl, isUpdate)
 	durationMs := int32(time.Since(pushStart).Milliseconds())
 
 	// Roll back the optimistic id claim if the push didn't make it
@@ -284,15 +287,22 @@ func loadTemplate(ctx context.Context, q Querier, templateID *uuid.UUID) (*dbq.D
 }
 
 // callKea performs the family-correct add/update + config_write
-// round-trip. Returns (rawResponse, status, errString). A transport
+// round-trip. An update of a subnet that Kea no longer has (removed by
+// hand, or by deleting and then restoring the scope) is retried as an add
+// with the same id. Returns (rawResponse, status, errString, operation),
+// where operation is the command that produced the response. A transport
 // failure (Kea unreachable, HTTP error, etc.) surfaces as
-// (nil, StatusError, "transport_error: <err>"). A Kea-side error
-// (result=1/2/4 or bad shape) surfaces as (raw, status, text)
+// (nil, StatusError, "transport_error: <err>", operation). A Kea-side error
+// (result=1/2/4 or bad shape) surfaces as (raw, status, text, operation)
 // straight from kea.InterpretResponse.
 func callKea(
 	ctx context.Context, client KeaClient,
 	scope dbq.GetDhcpScopeForPushRow, tpl *dbq.DhcpScopeTemplate, isUpdate bool,
-) ([]byte, kea.Status, string) {
+) (raw []byte, status kea.Status, errStr string, operation string) {
+	operation = "add"
+	if isUpdate {
+		operation = "update"
+	}
 	bundleScope := bundle.FromDbqScopeForPush(scope)
 	var bundleTpl *bundle.Template
 	if tpl != nil {
@@ -308,10 +318,15 @@ func callKea(
 	} else {
 		subnet = bundle.RenderKeaSubnet6(effective, keaID)
 	}
+	unsent := takeReservations(subnet)
 
 	resp, err := dispatchKeaCall(ctx, client, scope.IPFamily, isUpdate, subnet)
+	if err == nil && isUpdate && subnetMissing(ctx, client, scope.IPFamily, keaID, resp) {
+		operation = "add"
+		resp, err = dispatchKeaCall(ctx, client, scope.IPFamily, false, subnet)
+	}
 	if err != nil {
-		return nil, kea.StatusError, fmt.Sprintf("transport_error: %s", err.Error())
+		return nil, kea.StatusError, fmt.Sprintf("transport_error: %s", err.Error()), operation
 	}
 	// config_write fires only after a successful subnet command; on
 	// a Kea-side error we'd be persisting a half-broken config to
@@ -323,10 +338,53 @@ func callKea(
 			svc = "dhcp6"
 		}
 		if _, werr := client.ConfigWrite(ctx, []string{svc}); werr != nil {
-			return resp, kea.StatusError, fmt.Sprintf("config_write transport error: %s", werr.Error())
+			return resp, kea.StatusError, fmt.Sprintf("config_write transport error: %s", werr.Error()), operation
 		}
+		msg = unsentReservationsWarning(unsent)
 	}
-	return resp, status, msg
+	return resp, status, msg, operation
+}
+
+// subnetMissing reports whether an update failed because Kea has no
+// subnet with this id. Kea answers that with a generic error (result 1),
+// so rather than match its text, ask for the subnet: subnetN-get has a
+// distinct result for "not found". When the lookup itself fails, the
+// update's own error stands.
+func subnetMissing(ctx context.Context, client KeaClient, ipFamily int32, keaID int64, updateResp []byte) bool {
+	if status, _ := kea.InterpretResponse(updateResp); status != kea.StatusError {
+		return false
+	}
+	get := client.Subnet4Get
+	if ipFamily == 6 {
+		get = client.Subnet6Get
+	}
+	resp, err := get(ctx, keaID)
+	return err == nil && kea.IsEmptyResult(resp)
+}
+
+// takeReservations removes the reservations key from a rendered subnet
+// and returns how many entries it held. Kea rejects every subnetN-add
+// and subnetN-update that has the key, even when the list is empty; only
+// a full server config (the bundle) may carry reservations.
+func takeReservations(subnet map[string]any) int {
+	reservations, _ := subnet["reservations"].([]map[string]any)
+	delete(subnet, "reservations")
+	return len(reservations)
+}
+
+// unsentReservationsWarning is the text recorded with a push that Kea
+// accepted but that could not carry the scope's reservations. Empty when
+// there were none.
+func unsentReservationsWarning(n int) string {
+	if n == 0 {
+		return ""
+	}
+	noun := "reservations"
+	if n == 1 {
+		noun = "reservation"
+	}
+	return fmt.Sprintf("warning: %d %s not sent: Kea does not accept reservations in a direct push, "+
+		"so they apply only if delivered in the server's config bundle", n, noun)
 }
 
 func dispatchKeaCall(
@@ -383,9 +441,10 @@ func recordOutcome(
 }
 
 // maybeErrorPtr returns nil for an empty string and a pointer for a
-// non-empty one. Postgres NULL vs '' distinction matters here — a
-// successful push writes NULL into last_push_error so the UI doesn't
-// show a stale message from a previous failure.
+// non-empty one. Postgres NULL vs '' distinction matters here — a clean
+// push writes NULL into last_push_error so the UI doesn't show a stale
+// message from a previous failure. A push that Kea accepted without the
+// scope's reservations has status "ok" and a warning here.
 func maybeErrorPtr(s string) *string {
 	if s == "" {
 		return nil
