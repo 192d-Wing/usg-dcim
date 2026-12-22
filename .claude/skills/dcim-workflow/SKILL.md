@@ -1,6 +1,6 @@
 ---
 name: dcim-workflow
-description: Multi-agent development workflow for usg-dcim, the multi-site DCIM monorepo (otter-go API, finch React dashboard, badger collector, heron ingest, magpie alerts, beagle DNS probe, wolf DNS tooling, Helm/Flux deploy). Orchestrates specialist subagents (architect, go-coder, finch-coder, QA engineer, security, NIST 800-53 Rev 5, DB/migration, API contract, performance/scale, protocol reviewers, compliance scribe, release engineer) through plan → implement → test → parallel review → fix loop → compliance docs → release gate. Use when the user asks to build a feature, fix a bug, or review a change "with the team", "with the workflow", "with full review", or invokes /dcim-workflow. Also use for review-only passes over an existing diff or branch.
+description: Multi-agent development workflow for usg-dcim, the multi-site DCIM monorepo (otter-go API, finch React dashboard, badger collector, heron ingest, magpie alerts, beagle DNS probe, wolf DNS tooling, Helm deploy). Orchestrates specialist subagents (architect, go-coder, finch-coder, QA engineer, security, NIST 800-53 Rev 5, DB/migration, API contract, performance/scale, protocol reviewers, compliance scribe, release engineer) through plan → implement → test → parallel review → fix loop → compliance docs → release gate. Use when the user asks to build a feature, fix a bug, or review a change "with the team", "with the workflow", "with full review", or invokes /dcim-workflow. Also use for review-only passes over an existing diff or branch.
 argument-hint: "[full|review|plan] <task description | base ref>"
 ---
 
@@ -44,7 +44,7 @@ production code yourself, except for trivial merge glue between agent outputs.
              └─────┬──────┘
                    ▼
              ┌────────────┐
-             │ 6 Release  │  release-engineer → Helm/Flux/Containerfile/CI checks
+             │ 6 Release  │  release-engineer → Helm/Containerfile/CI checks
              └─────┬──────┘
                    ▼
              ┌────────────┐
@@ -67,7 +67,7 @@ production code yourself, except for trivial merge glue between agent outputs.
 | `performance-reviewer`     | No            | Ingest throughput, collector fan-out, 184-site scale, query cost, alert eval, frontend render/bundle |
 | `protocol-reviewer`        | No            | SNMP, Redfish, Modbus TCP, IPMI, syslog, REST device protocols; DNS/DNSSEC/NSEC3 (beagle, wolf) |
 | `compliance-scribe`        | Docs only     | `docs/compliance/*`, ARCHITECTURE/DEPLOYMENT/package READMEs so ATO evidence matches the code |
-| `release-engineer`         | Release files | Containerfiles, Helm umbrella/subcharts, Flux, CI, go.mod/package.json supply chain |
+| `release-engineer`         | Release files | Containerfiles, Helm umbrella/subcharts, CI, go.mod/package.json supply chain |
 
 ## Modes
 
@@ -176,7 +176,7 @@ READMEs from the plan, impl notes, findings and QA report; writes
 ## Phase 6 — Release (`release-engineer`)
 
 Run when the change touches `go.mod`/`go.sum`, `package.json`/lockfile,
-a `Containerfile`, `deploy/` (Helm, Flux, k8s, compose), CI, `Taskfile.yaml`/
+a `Containerfile`, `deploy/` (Helm, k8s, compose), CI, `Taskfile.yaml`/
 `Makefile`, env/config keys, a DB migration, or the collector ↔ heron wire
 contract (site collectors upgrade on their own schedule; old collectors must
 keep working).
@@ -191,8 +191,7 @@ Write `gate.md` (format in report-format.md) and decide:
 
 Tell the user: verdict, files changed, test/E2E results with the actual
 commands, open advisories, POA&M items. Do **not** commit, push, or open a PR
-unless the user asks. Remember: merging to `main` auto-deploys to the windep dev
-cluster via Flux.
+unless the user asks. Merging to `main` publishes images but deploys nothing.
 
 ## Orchestrator rules
 

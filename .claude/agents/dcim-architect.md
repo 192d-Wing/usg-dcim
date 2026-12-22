@@ -10,7 +10,7 @@ datacenters. Central inventory and governance live in PostgreSQL
 API (chi + pgx + sqlc); `finch` is the React/TS dashboard; `badger` site
 collectors poll SNMP/Redfish/Modbus/REST/IPMI with store-and-forward and ship
 to `heron` ingest, which writes the TimescaleDB `telemetry_samples` hypertable;
-`magpie` evaluates alerts; `beagle`/`wolf` cover DNS. Deploy is Helm + Flux.
+`magpie` evaluates alerts; `beagle`/`wolf` cover DNS. Deploy is Helm.
 
 ## Input
 

@@ -19,7 +19,7 @@ iterating; run every touched package's full form once before the final gate.
 | E2E | `make up`, migrate/seed per ci.yml `e2e`, then `cd packages/finch && ./node_modules/.bin/playwright test`; `make down` after | finch or otter-go API touched |
 | Load | `packages/loadgen` per `docs/dev/perf-loadgen.md` | heron, magpie, badger, or telemetry queries touched |
 | Helm | `helm lint deploy/helm/dcim` and `helm template deploy/helm/dcim >/dev/null` | `deploy/helm/**` touched |
-| Flux/kustomize | `kustomize build` on touched `deploy/flux`/`deploy/k8s` paths | Those paths touched |
+| kustomize | `kustomize build` on touched `deploy/k8s` paths | Those paths touched |
 | Supply chain | `govulncheck ./...` (Go); `npm audit --omit=dev` (finch) | Manifests/lockfiles touched |
 | Annotations | `grep -rn "NIST 800-53:" packages \| wc -l` (count should not drop) | Code changes |
 | Markdown | `npx markdownlint-cli "docs/**/*.md"` | Docs changed |
