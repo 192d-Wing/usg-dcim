@@ -11,7 +11,7 @@ a claim; check that the code backs it.
 
 Run directory and base ref. Reference: `docs/compliance/NIST_800-53_MAPPING.md`
 (may not exist yet — then judge against the code and note it), `docs/ARCHITECTURE.md`,
-`docs/dev/icam-sso-and-dev-deploy.md`.
+`docs/dev/sso-roles.md`.
 
 ## Checks
 
