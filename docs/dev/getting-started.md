@@ -1,194 +1,49 @@
 # Getting Started — Developer Environment
 
-This guide walks through setting up a full local development environment for USG DCIM, including the central stack, two site collectors with full DNS infrastructure, and a first administrator.
+The quickest setup runs the datastores in containers and the API and frontend
+from source. A local Kubernetes cluster is optional; see
+[Running on Kubernetes](#running-on-kubernetes).
 
 ## Prerequisites
 
-Install the following before proceeding:
-
 | Tool | Version | Notes |
 |---|---|---|
-| [Podman Desktop](https://podman-desktop.io/) | latest | Enable the built-in Kubernetes cluster in settings |
-| kubectl | 1.29+ | Bundled with Podman Desktop or install separately |
-| [Node.js](https://nodejs.org/) | 20+ | For running the frontend locally (optional) |
-| [Python](https://python.org/) | 3.12+ | For running the backend locally (optional) |
-| [uv](https://docs.astral.sh/uv/) | latest | Python package manager: `pip install uv` |
-| [PowerShell 7](https://github.com/PowerShell/PowerShell) | 7+ | Required for deployment scripts (`pwsh`) |
-| [jq](https://jqlang.org/) | 1.6+ | Used by deployment scripts |
+| [Podman](https://podman.io/) with Compose | latest | Podman Desktop includes both |
+| [Go](https://go.dev/) | 1.26.9+ | API, collectors and services |
+| [Node.js](https://nodejs.org/) | 24 | Frontend; the version CI uses |
+| make | any | For the `make` shortcuts |
+| [Task](https://taskfile.dev/) | 3+ | Optional; for the `task` shortcuts |
+| [jq](https://jqlang.org/) | 1.6+ | Used by the SSO smoke test |
 
-Verify Podman Desktop's k8s cluster is running:
+The commands here are for a POSIX shell. On Windows, use WSL or Git Bash.
 
-```powershell
-kubectl cluster-info
-kubectl get nodes
-# Should show a single Ready node
-```
+## Clone
 
----
-
-## Clone and Configure
-
-```powershell
+```bash
 git clone https://github.com/192d-wing/usg-dcim.git
 cd usg-dcim
 ```
 
-Add these entries to `C:\Windows\System32\drivers\etc\hosts` (run Notepad as Administrator):
+## Start the stack
 
-```text
-127.0.0.1 dcim.prod.dev.mil
-127.0.0.1 keycloak.prod.dev.mil
-```
-
----
-
-## Deploy the Central Stack
-
-### 1. Build container images
-
-```powershell
-.\deploy\k8s\scripts\build-images.ps1
-```
-
-This builds seven images locally using `podman build`:
-
-- `dcim-otter:dev` — FastAPI backend + Alembic
-- `dcim-finch:dev` — React UI (nginx)
-- `dcim-badger:dev` — Site collector agent
-- `dcim-heron:dev` — High-volume telemetry receiver
-- `dcim-magpie:dev` — Alert evaluation loop
-- `dcim-beagle:dev` — DNS health prober
-
-### 2. Deploy to Kubernetes
-
-```powershell
-kubectl apply -k deploy/k8s/central/
-```
-
-Watch pods come up (takes ~2 minutes on first run — Keycloak is slow):
-
-```powershell
-kubectl get pods -n dcim -w
-```
-
-All pods should reach `Running`:
-
-```text
-NAME                          READY   STATUS    RESTARTS
-api-xxxxx                     1/1     Running   0
-frontend-xxxxx                1/1     Running   0
-magpie-xxxxx               1/1     Running   0
-beagle-xxxxx            1/1     Running   0
-heron-xxxxx               1/1     Running   0
-keycloak-xxxxx                1/1     Running   0
-postgres-xxxxx                1/1     Running   0
-redis-xxxxx                   1/1     Running   0
-worker-xxxxx                  1/1     Running   0
-```
-
-### 3. Run migrations and create the first administrator
-
-Neither the API nor a migration Job is part of these raw manifests, so run both
-from source against the cluster's Postgres. In one terminal:
+**1. Start Postgres and Redis:**
 
 ```bash
-kubectl port-forward svc/postgres 5432:5432 -n dcim
+podman compose -f deploy/docker/docker-compose.yml up -d postgres redis
 ```
 
-In another, from `packages/otter-go`:
+**2. Apply the migrations**, in `packages/otter-go`:
 
 ```bash
 export DCIM_POSTGRES_DSN=postgres://dcim:dcim@localhost:5432/dcim
 go run ./cmd/otter-go-migrate -cmd up
 ```
 
-Then follow [First administrator](../DEPLOYMENT.md#first-administrator). Map
-`dcim-admin` to sign in through the bundled Keycloak, add a local account, or
-both. There is no default password and no demo data: create your sites in the UI
-after signing in.
+**3. Create the first administrator.** Follow
+[First administrator](../DEPLOYMENT.md#first-administrator); for this setup a
+local account is enough. There is no default password and no demo data.
 
----
-
-## Access the UI
-
-The frontend is available at `http://dcim.prod.dev.mil` (NodePort 30080) or `http://localhost:30080`.
-
-**Log in with local credentials:** the email and password you chose above.
-
-**Log in via Keycloak SSO** (needs the `dcim-admin` mapping):
-
-- Click "Log in with OIDC"
-- Keycloak: `http://keycloak.prod.dev.mil:30880`
-- Use `dcim_admin` / `dcim_admin` (or `demo` / `demo`)
-
-The API and its OpenAPI docs are at `http://localhost:30000/docs`.
-
----
-
-## Deploy Site Collectors
-
-Each site runs a full DNS stack: **go-collector + CoreDNS (auth) + Hickory (recursive) + GoBGP**.
-
-### 1. Enroll a collector at a site
-
-Create sites `CONUS-001` and `CONUS-002` in DCIM first. The script signs in as a
-local administrator and asks for the password.
-
-```powershell
-.\deploy\k8s\scripts\enroll-site.ps1 -SiteCode CONUS-001
-```
-
-Output:
-
-```text
-COLLECTOR_ID:     xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
-ENROLLMENT_TOKEN: enroll_xxxxxxxxxxxxxxxxxxxxxxxxxxxxx
-SITE_ID:          yyyyyyyy-yyyy-yyyy-yyyy-yyyyyyyyyyyy
-EXPIRES_IN:       3600s
-```
-
-Repeat for the second site:
-
-```powershell
-.\deploy\k8s\scripts\enroll-site.ps1 -SiteCode CONUS-002
-```
-
-### 2. Create site namespaces and secrets
-
-For each site, substitute the values from the enrollment output:
-
-```powershell
-kubectl create namespace dcim-site1
-
-kubectl create secret generic collector-enrollment -n dcim-site1 `
-  --from-literal=token=<ENROLLMENT_TOKEN> `
-  --from-literal=collector_id=<COLLECTOR_ID> `
-  --from-literal=site_id=<SITE_ID>
-
-kubectl create secret generic hickory-tls -n dcim-site1 `
-  --from-file=tls.crt=deploy/docker/site-dns/tls/tls.crt.pem `
-  --from-file=tls.key=deploy/docker/site-dns/tls/tls.key.pem
-```
-
-Repeat with `dcim-site2` for CONUS-002.
-
-### 3. Deploy the site stacks
-
-```powershell
-kubectl apply -k deploy/k8s/site1/
-kubectl apply -k deploy/k8s/site2/
-```
-
-After ~30 seconds both collectors appear as **healthy** in the UI under **Site collectors**.
-
----
-
-## Day-to-Day Development
-
-### Running the API locally (no container)
-
-With Postgres on `localhost:5432` (see the port-forward above) and Redis
-forwarded the same way (`svc/redis 6379:6379`), from `packages/otter-go`:
+**4. Start the API**, in `packages/otter-go`:
 
 ```bash
 DCIM_POSTGRES_DSN_RAW=postgres://dcim:dcim@localhost:5432/dcim \
@@ -197,113 +52,79 @@ DCIM_JWT_SECRET=local-dev-only \
 go run ./cmd/otter-go        # http://localhost:8000
 ```
 
-### Running the frontend locally (hot reload)
+**5. Start the frontend**, in another terminal at the repository root. It reloads
+on changes and sends `/api` requests to the API on port 8000.
 
-```powershell
-cd frontend
-npm install
-npm run dev
-# UI at http://localhost:5173
+```bash
+make finch
 ```
 
-### Useful tasks
+Open <http://localhost:5173> and sign in with the email and password from step 3.
+To sign in through Keycloak instead, follow
+[SSO smoke (Keycloak)](../DEPLOYMENT.md#sso-smoke-keycloak).
+
+## Add a site collector
+
+[Site collector (lab)](../DEPLOYMENT.md#site-collector-lab) runs the collector
+from source against this API. For a site's DNS servers, see the
+[site DNS bundle](../../deploy/docker/site-dns/README.md).
+
+## Useful tasks
 
 | Command | What it does |
 |---|---|
-| `make up` / `make down` | Start / stop the compose stack |
+| `make logs` / `make down` | Follow the logs of / stop the compose stack |
 | `make finch` | Frontend dev server on :5173 |
 | `task test` | Run every package's tests |
 | `task lint` | Run every package's linter |
 | `task fmt` | Format the frontend code |
+| `task otter-go:test` | Run one package's tests |
 
----
+`task test` and `task lint` need the frontend packages installed; `make finch`
+installs them.
 
-## Rebuilding After Code Changes
+## Running on Kubernetes
 
-After changing backend or frontend code, rebuild the affected image and redeploy:
+- **The whole application:** use the Helm chart. See
+  [Helm + k3d smoke](../DEPLOYMENT.md#helm--k3d-smoke).
+- **The Go services without the API:** the raw manifests. See
+  [deploy/k8s/README.md](../../deploy/k8s/README.md), which also covers building
+  images.
 
-```powershell
-# Rebuild just the API image
-podman build -t dcim-otter:dev backend
+## Reset
 
-# Roll the deployment to pick up the new image
-kubectl rollout restart deployment/api -n dcim
+This stops the stack and **deletes the local database**:
 
-# Rebuild and restart the frontend
-podman build -t dcim-finch:dev frontend
-kubectl rollout restart deployment/frontend -n dcim
+```bash
+podman compose -f deploy/docker/docker-compose.yml down -v
 ```
-
----
-
-## Teardown
-
-Remove all Kubernetes resources:
-
-```powershell
-kubectl delete ns dcim dcim-site1 dcim-site2
-```
-
-This deletes pods, services, the postgres PVC, and all data. Re-run from [Deploy the Central Stack](#deploy-the-central-stack) to start fresh.
-
----
 
 ## Troubleshooting
 
-### Pod stuck in `Pending` or `ImagePullBackOff`
+### The API exits at startup
 
-The images need to be built locally first. Podman Desktop k8s uses images from the local podman store — there is no registry pull.
+Read its last log line:
 
-```powershell
-podman images | Select-String dcim
-# Verify all dcim-*:dev images are listed
-.\deploy\k8s\scripts\build-images.ps1
-```
+- `oidc_init_failed`: `DCIM_OIDC_ISSUER` is set but Keycloak is not reachable or
+  not ready yet. Wait, then start the API again.
+- A panic or error that names `OTTER_GO_INSECURE_AUTH_STUB`: `DCIM_JWT_SECRET` is
+  not set. Set it; do not use the stub.
 
-### API pod crashes on startup
+### The API starts but requests fail
 
-Check logs and the postgres readiness:
+`curl http://localhost:8000/readyz` returns `db unavailable` when the API cannot
+reach Postgres. Check that the container is up with `podman ps`.
 
-```powershell
-kubectl logs deploy/api -n dcim
-kubectl exec -n dcim deploy/api -- nc -zv postgres 5432
-```
+### The `finch` container exits
 
-The api pod has an init container (`wait-postgres`) that retries until postgres accepts connections.
+Expected in compose: its nginx needs a host named `api`. Use `make finch`.
 
-### Keycloak `unhealthy` after deploy
+### The collector stays `pending`
 
-Keycloak takes 60–90 seconds on first boot. Wait it out:
+It turns healthy after its first heartbeat, about 30 seconds after starting. If
+its log shows status 401, `api_token_file` does not hold a `dcim_...` API token
+with `collectors:ingest:write`; the `enroll_...` token does not work.
 
-```powershell
-kubectl logs deploy/keycloak -n dcim -f
-# Watch for "Listening on: http://0.0.0.0:8080"
-```
+## Architecture
 
-### Site collector shows `stale` or `pending`
-
-The enrollment token expires after **1 hour**. If deployment takes longer, re-run enrollment:
-
-```powershell
-.\deploy\k8s\scripts\enroll-site.ps1 -SiteCode CONUS-001
-# Update the secret and restart the site pod
-kubectl delete secret collector-enrollment -n dcim-site1
-kubectl create secret generic collector-enrollment -n dcim-site1 `
-  --from-literal=token=<NEW_TOKEN> ...
-kubectl rollout restart deployment -n dcim-site1
-```
-
-### Port conflicts on port 53
-
-The site stacks use `hostNetwork: true` and bind port 53. If another DNS resolver (e.g., Windows DNS Client) holds port 53, the site pod will `CrashLoopBackOff`. Disable the Windows DNS Client service or adjust the `DNS_RECURSIVE_BIND_IP` before deploying.
-
----
-
-## Architecture Overview
-
-See [ARCHITECTURE.md](../ARCHITECTURE.md) for the full system design. In the dev environment:
-
-- The **central stack** (k8s namespace `dcim`) runs all server-side services
-- Each **site stack** (namespaces `dcim-site1`, `dcim-site2`) simulates a remote site with a full DNS resolver and collector
-- The collector heartbeats to the central API every 30 seconds, receiving any config overrides set via the UI
-- DNS zone data flows from the central API → collector → CoreDNS/Hickory on each heartbeat cycle
+See [ARCHITECTURE.md](../ARCHITECTURE.md).

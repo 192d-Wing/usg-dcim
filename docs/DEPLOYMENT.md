@@ -5,7 +5,7 @@
 Requires Podman with Compose, Go, and Node.
 
 ```bash
-make up                      # Postgres (TimescaleDB), Redis and the frontend
+podman compose -f deploy/docker/docker-compose.yml up -d postgres redis
 cd packages/otter-go
 export DCIM_POSTGRES_DSN=postgres://dcim:dcim@localhost:5432/dcim
 go run ./cmd/otter-go-migrate -cmd up
@@ -21,9 +21,16 @@ DCIM_JWT_SECRET=local-dev-only \
 go run ./cmd/otter-go        # http://localhost:8000
 ```
 
+Run `make finch` from the repository root for the frontend.
+
+> [!NOTE]
+> `make up` also builds and starts the `finch` container. Its nginx needs a host
+> named `api`, which compose does not provide, so that container exits. Use
+> `make finch` instead.
+
 Access:
 - API: http://localhost:8000
-- Frontend: http://localhost:5173 (`make finch`)
+- Frontend: http://localhost:5173
 - Postgres: localhost:5432 (user: dcim, db: dcim, TimescaleDB extension preinstalled)
 
 There is no demo data: create sites, racks and devices in the UI or through the
@@ -108,46 +115,108 @@ the Admin page. Either takes effect on that person's next request.
 
 ## Site collector (lab)
 
-Build and run a collector pointed at the local API:
+The site collector is `packages/badger`. These steps run it from source against
+the local API, polling a throwaway SNMP agent.
+
+**1. Create the records.** In the UI, create a site and an asset, then use
+**Collectors → Enroll collector**. Note the IDs of the site, the asset and the
+collector.
+
+**2. Create an API token** with the `collectors:ingest:write` capability (user
+menu → **API tokens**). The collector authenticates with this `dcim_...` token.
+The `enroll_...` token shown at enrollment is not accepted by the API.
+
+**3. Write the config.** `data/` is ignored by Git:
 
 ```bash
-cd collector
-python -m venv .venv && .venv/bin/pip install -e .
-DCIM_INGEST_URL=https://localhost:8443 \
-DCIM_COLLECTOR_TOKEN=$(cat ./sample-token) \
-python -m dcim_collector.main --config sample-config.yaml
+cd packages/badger
+mkdir -p data
+cp sample-config.yaml data/collector.yaml
+(umask 077; cat > data/token)      # paste the token, Enter, then Ctrl-D
 ```
 
-In production, collectors deploy as either:
+In `data/collector.yaml`, fill in `collector_id`, `site_id` and `asset_id`,
+delete the `telemetry_url` line so that telemetry also goes to the API, and set:
+
+```yaml
+ingest_url: http://localhost:8000
+buffer_path: data/buffer.db
+api_token_file: data/token
+```
+
+Under `snmp:`, change `host` to `localhost`.
+
+**4. Start an SNMP agent** on UDP 1161 with the community `public`:
+
+```bash
+podman run -d --rm --name snmp-agent -p 1161:1161/udp docker.io/library/alpine:3 \
+  sh -c 'apk add -q net-snmp && echo "rocommunity public" > /tmp/snmpd.conf && exec snmpd -f -Lo -C -c /tmp/snmpd.conf udp:1161'
+```
+
+**5. Run the collector:**
+
+```bash
+go run . -config data/collector.yaml
+```
+
+It logs `snmp_poll_ok` and `batch_sent` every 30 seconds, and the collector turns
+**healthy** in the UI after its first heartbeat. To see the stored samples, from
+the repository root:
+
+```bash
+podman compose -f deploy/docker/docker-compose.yml exec postgres \
+  psql -U dcim -d dcim -c 'SELECT count(*), max(ts) FROM telemetry_samples'
+```
+
+Stop the agent with `podman stop snmp-agent`.
+
+> [!NOTE]
+> The compose file has a `collector` profile with `snmpsim` and `badger`, but the
+> `lextudio/snmpsim` image can no longer be pulled, and the profile's
+> `collector-config.yaml` sets no token and points at a host that compose does
+> not provide.
+
+### In production
+
+Collectors deploy as either:
 - A **systemd unit** on a hardened RHEL/Ubuntu jump host inside the site, or
 - A **container** on a small Kubernetes/k3s cluster at the site.
 
 Each collector has:
-- Its own mTLS client certificate issued by the central CA
-- A scoped API token for inventory sync
+- Its own API token with `collectors:ingest:write`
 - A persistent SQLite buffer at `/var/lib/dcim-collector/buffer.db`
+
+> [!WARNING]
+> badger does not present a client certificate: it reads the `mtls:` block in its
+> config but does not use it. The Helm chart's `heron` requires client
+> certificates by default, so a collector cannot send telemetry to it directly.
+> Leave `telemetry_url` unset to send telemetry through the API.
 
 ## Production (Kubernetes)
 
 Helm chart lives at `deploy/helm/dcim/`. Provides:
 
-- `api` Deployment + HPA + Service
-- `worker` Deployment + HPA
-- `ingest` Deployment + Service (mTLS terminated here)
-- `frontend` Deployment + Service
-- `migrations` Job (run on upgrade)
-- `postgresql` subchart hook (or external HA cluster) — requires the
-  TimescaleDB extension preloaded via
-  `shared_preload_libraries = 'timescaledb'`. The
-  `timescale/timescaledb-ha` image sets this on first init; if you are
-  upgrading an existing Postgres volume that did NOT have the extension
-  preloaded, run `ALTER SYSTEM SET shared_preload_libraries =
-  'timescaledb'` and restart the cluster BEFORE applying migration 0046,
-  or the CREATE EXTENSION call dies mid-statement
-- `redis` subchart hook
+- `otter-go` (API) Deployment + Service + PodDisruptionBudget, and a Service named
+  `api` that points at the same pods
+- `otter-go-scheduler` (periodic jobs) Deployment + Service
+- `finch` (frontend) Deployment + Service
+- `heron` (telemetry ingest) Deployment + Service (mTLS terminated here)
+- `magpie` (alerts) and `beagle` (DNS probes) Deployments + Services
+- `badger` (site collector) Deployment, off by default
+- A migrations Job, run before each install and upgrade
 - Ingress with TLS
-- ServiceMonitor / PodMonitor for Prometheus scraping
-- NetworkPolicy templates restricting east-west traffic
+- ServiceMonitors for Prometheus (`global.monitoring.serviceMonitor.enabled`,
+  off by default)
+- NetworkPolicy restricting traffic to the application ports
+
+The chart does not deploy PostgreSQL or Redis. Provide both and set
+`global.postgresql.dsn` and `global.redis.dsn`. PostgreSQL needs the TimescaleDB
+extension preloaded via `shared_preload_libraries = 'timescaledb'`. The
+`timescale/timescaledb-ha` image sets this on first init; if you are upgrading an
+existing Postgres volume that did NOT have the extension preloaded, run
+`ALTER SYSTEM SET shared_preload_libraries = 'timescaledb'` and restart the
+cluster BEFORE applying migration `00046`, or the CREATE EXTENSION call dies
+mid-statement.
 
 ```bash
 helm upgrade --install dcim deploy/helm/dcim \
@@ -181,7 +250,7 @@ bgp:
       blocks:
         - { cidr: "2001:db8:1:ffff::/120" }
 
-otter:
+otter-go:
   service:
     type: LoadBalancer
     labels:
@@ -249,7 +318,7 @@ l2:
   nodeSelector:
     role.dcim.io/lb-speaker: "true"
 
-otter:
+otter-go:
   service:
     type: LoadBalancer
     labels:
@@ -296,11 +365,18 @@ the Control Agent version of the chart.
 
 ## SSO smoke (Keycloak)
 
-For end-to-end OIDC validation against a real issuer, bring up the
-`sso` profile:
+For end-to-end OIDC validation against a real issuer, use the `sso` profile with
+the API running from source, as in [Local development](#local-development).
+
+**1. Start Keycloak.** It names itself `keycloak.prod.dev.mil`, so first add this
+line to `/etc/hosts` (on Windows, `C:\Windows\System32\drivers\etc\hosts`):
+
+```text
+127.0.0.1 keycloak.prod.dev.mil
+```
 
 ```bash
-docker compose --profile sso up -d keycloak
+podman compose -f deploy/docker/docker-compose.yml --profile sso up -d keycloak
 ```
 
 The realm `dcim` is imported from
@@ -308,116 +384,92 @@ The realm `dcim` is imported from
 on first start. It ships with two users (`demo` / `demo` and
 `dcim_admin` / `dcim_admin`, both with the `dcim-admin` realm role)
 and the client `dcim-spa` wired with secret `dev-secret-change-me`,
-the redirect URIs the API expects, and the realm-role mapper that
-emits `realm_access.roles` into the ID token. Direct access grants
-are enabled on `dcim-spa` so the validation script below can exercise
-the full chain without driving a browser; production swaps the
-realm seed for one with direct grants off.
+the redirect URI of the frontend dev server, and the realm-role mapper that
+emits `realm_access.roles` into the ID token.
 
-Verify the discovery doc is reachable:
+When it is up (about a minute), this prints
+`http://keycloak.prod.dev.mil:8080/realms/dcim`:
 
 ```bash
-curl -s http://localhost:8080/realms/dcim/.well-known/openid-configuration | jq .issuer
+curl -s http://keycloak.prod.dev.mil:8080/realms/dcim/.well-known/openid-configuration | jq -r .issuer
 ```
 
-End-to-end SSO → capability mapping smoke (mint a token through
-`dcim-spa`, validate audience + issuer + JWKS signature, resolve
-capabilities through `oidc_role_mappings`):
+**2. Map the role**, once, in `packages/otter-go` with `DCIM_POSTGRES_DSN` set.
+Read the warnings in [First administrator](#first-administrator) first.
 
 ```bash
-ID=$(curl -sfS -X POST \
-  -d client_id=dcim-spa \
-  -d client_secret=dev-secret-change-me \
-  -d username=dcim_admin -d password=dcim_admin \
-  -d grant_type=password -d scope=openid \
-  http://localhost:8080/realms/dcim/protocol/openid-connect/token \
-  | jq -r .id_token)
-
-docker exec -e ID_TOKEN="$ID" docker-api-1 python - <<'PY'
-import asyncio, os, httpx
-from jose import jwt
-from dcim.settings import get_settings
-from dcim.db import async_session
-from dcim.security.scope import caps_from_idp_roles
-
-async def main():
-    s = get_settings()
-    async with httpx.AsyncClient() as c:
-        meta = (await c.get(f"{s.oidc_issuer}/.well-known/openid-configuration")).json()
-        jwks = (await c.get(meta["jwks_uri"])).json()
-    claims = jwt.decode(
-        os.environ["ID_TOKEN"], jwks, algorithms=["RS256"],
-        audience=s.oidc_client_id, issuer=s.oidc_issuer,
-        options={"verify_at_hash": False},
-    )
-    roles = claims.get("realm_access", {}).get("roles", [])
-    async with async_session() as db:
-        caps = await caps_from_idp_roles(db, roles)
-        print("user:", claims["preferred_username"],
-              "roles:", [r for r in roles if r.startswith("dcim")],
-              "caps:", list(caps))
-asyncio.run(main())
-PY
+go run ./cmd/otter-go-migrate -cmd bootstrap-admin -idp-role dcim-admin
 ```
 
-Expected output for `dcim_admin`, once `dcim-admin` is mapped (see
-[First administrator](#first-administrator)); without the mapping `caps` is
-empty:
-
-```text
-user: dcim_admin roles: ['dcim-admin'] caps: ['*']
-```
-
-The API is pre-pointed at the Keycloak service in
-[`docker-compose.yml`](../deploy/docker/docker-compose.yml). Hitting
-`GET /api/v1/auth/oidc/login` redirects to the realm authorization
-endpoint; after authenticating, Keycloak posts the code to
-`/api/v1/auth/oidc/callback`, the API validates the ID token via JWKS,
-upserts the User row (matching by `sso_subject`, falling back to email),
-and returns a short-lived JWT the SPA carries on with.
-
-Production swaps `oidc_issuer` for the real Keycloak / Azure AD URL
-and provisions a non-public client with a stronger secret.
-
-## Site collector smoke (snmpsim)
-
-The `collector` profile in compose now includes
-[`snmpsim`](https://github.com/etingof/snmpsim), a synthetic SNMP agent
-on UDP/1161, so the polling loop has something real to talk to without
-rack hardware.
+**3. Start the API with OIDC on**, also in `packages/otter-go`. It contacts the
+issuer at startup and exits if Keycloak is not ready.
 
 ```bash
-docker compose --profile collector up -d snmpsim collector
-docker compose logs -f collector
+DCIM_POSTGRES_DSN_RAW=postgres://dcim:dcim@localhost:5432/dcim \
+DCIM_REDIS_DSN=redis://localhost:6379/0 \
+DCIM_JWT_SECRET=local-dev-only \
+DCIM_OIDC_ISSUER=http://keycloak.prod.dev.mil:8080/realms/dcim \
+DCIM_OIDC_CLIENT_ID=dcim-spa \
+DCIM_OIDC_CLIENT_SECRET=dev-secret-change-me \
+DCIM_OIDC_REDIRECT_URI=http://localhost:5173/login/callback \
+go run ./cmd/otter-go
 ```
 
-[`collector-config.yaml`](../deploy/docker/collector-config.yaml) ships
-with a sample SNMP device pointed at `snmpsim:1161` (community
-`public`) polling `sysUpTime` every 30s. Create an
-asset, enroll a collector, and replace the placeholder IDs with the real
-ones, and the collector will start posting samples to
-`/api/v1/ingest/telemetry`. Watch them land via:
+**4. Sign in from the command line.** This follows the browser flow through the
+Go API: it starts the login, submits Keycloak's form, gives the code to the API's
+callback (which validates the ID token and creates the user), and asks the API
+who is signed in. Run it in another terminal:
 
 ```bash
-curl -s 'http://localhost:9200/dcim-telemetry-*/_search?pretty' | jq .hits.total
+API=http://localhost:8000/api/v1
+JAR=$(mktemp)
+NONCE=$(openssl rand -hex 16)
+FORM=$(curl -sSL -c "$JAR" -b "$JAR" "$API/auth/oidc/login?state=smoke&nonce=$NONCE" \
+  | sed -n 's/.*action="\([^"]*\)".*/\1/p' | sed 's/&amp;/\&/g')
+CODE=$(curl -sS -c "$JAR" -b "$JAR" -o /dev/null -w '%{redirect_url}' \
+  -d username=dcim_admin -d password=dcim_admin "$FORM" \
+  | sed -n 's/.*[?&]code=\([^&]*\).*/\1/p')
+TOKEN=$(curl -sSG "$API/auth/oidc/callback" -d "code=$CODE" -d "nonce=$NONCE" | jq -r .access_token)
+curl -sS -H "Authorization: Bearer $TOKEN" "$API/auth/me" \
+  | jq -c '{email: .user.email, auth_mode, capabilities}'
+rm -f "$JAR"
 ```
 
-Freshness flips from `unknown` to `current` on the asset detail page
-once the first sample arrives.
+Expected output; without the mapping from step 2, `capabilities` is empty:
+
+```json
+{"email":"dcim_admin@prod.dev.mil","auth_mode":"oidc","capabilities":["*"]}
+```
+
+To check the browser as well, run `make finch`, open <http://localhost:5173> and
+choose **Login using DOD E-ICAM**. If menus are missing after sign-in, see
+[SSO roles, capabilities and menus](dev/sso-roles.md).
+
+In production, set `global.config.oidc` in the Helm values to the real issuer and
+a client with its own secret, and turn direct access grants off on that client.
 
 ## Helm + k3d smoke
 
-For local end-to-end validation of the chart, use a k3d cluster:
+For local end-to-end validation of the chart, use a k3d cluster. The chart does
+not deploy PostgreSQL or Redis, so take them from the raw manifests first; k3d's
+storage class is `local-path`.
 
 ```bash
 k3d cluster create dcim --port "8080:80@loadbalancer"
-helm dependency update deploy/helm/dcim
-helm template dcim deploy/helm/dcim | kubectl apply --dry-run=client -f -
-helm install dcim deploy/helm/dcim \
-  --namespace dcim --create-namespace \
-  -f deploy/helm/dcim/values-k3d.yaml
+kubectl apply -f deploy/k8s/central/00-namespace.yaml
+sed 's/storageClassName: standard/storageClassName: local-path/' deploy/k8s/central/01-pvc.yaml | kubectl apply -f -
+kubectl apply -f deploy/k8s/central/02-secrets.yaml -f deploy/k8s/central/postgres.yaml -f deploy/k8s/central/redis.yaml
+kubectl -n dcim wait --for=condition=available --timeout=300s deploy/postgres deploy/redis
+helm install dcim deploy/helm/dcim --namespace dcim \
+  -f deploy/helm/dcim/values-k3d.yaml --set global.image.tag=latest
 kubectl -n dcim wait --for=condition=available --timeout=300s deploy --all
 ```
+
+CI publishes images tagged `latest`, by commit SHA and `main-<time>-<sha>`; the
+chart's default tag `0.1.0` is not published. The Ingress answers to `dcim.local`,
+so add `127.0.0.1 dcim.local` to your hosts file and open
+<http://dcim.local:8080>. Then
+[create the first administrator](#first-administrator).
 
 CI runs `helm lint` and `helm template` on every PR (see
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)); a real
@@ -426,31 +478,29 @@ a persistent cluster, so end-to-end install is gated on a manual
 smoke before tagging a release.
 
 Common gotchas:
-- The `migrations` Job needs the Postgres subchart healthy first;
-  Helm's wait flag (`--wait --timeout=10m`) is recommended. The
-  Postgres image MUST have the TimescaleDB extension preinstalled
-  (`timescale/timescaledb-ha:pg16` or equivalent) — migration 0046
-  fails on stock Postgres.
-- The ServiceMonitor template assumes the Prometheus operator CRDs
-  are installed in-cluster. Skip with `--set
-  serviceMonitor.enabled=false` if not.
+- The migrations Job runs before the other pods are created, so Postgres must be
+  up first. The Postgres image MUST have the TimescaleDB extension preinstalled
+  (`timescale/timescaledb:latest-pg16`, `timescale/timescaledb-ha:pg16` or
+  equivalent) — migration `00046` fails on stock Postgres.
+- ServiceMonitors need the Prometheus operator CRDs. They are off unless you set
+  `global.monitoring.serviceMonitor.enabled=true`.
 
 ## Air-gapped / STIG notes
 
-- All container images must be mirrored to an internal registry. The chart accepts `image.repository` overrides for every component.
+- All container images must be mirrored to an internal registry. Set `global.image.registry` and `global.image.tag`; they apply to every component.
 - Collector binaries can be packaged as RPM/DEB for offline install.
 - Audit logs are configurable to ship to an external SIEM (Splunk, Elastic, Sentinel) via syslog or HTTP.
 
 ## Audit log immutability + WORM export
 
-- Migration `20260524_0050_audit_log_immutable` installs `BEFORE UPDATE` and `BEFORE DELETE` triggers on `audit_log`. Any attempt by the application (or any non-superuser connection) to modify or delete a row raises `42501 insufficient_privilege`. This is on by default; no operator action required to enable.
+- Migration `00050_audit_log_immutable` installs `BEFORE UPDATE` and `BEFORE DELETE` triggers on `audit_log`. Any attempt by the application (or any non-superuser connection) to modify or delete a row raises `42501 insufficient_privilege`. This is on by default; no operator action required to enable.
 - The triggers are tamper-evident at the DDL layer — disabling or dropping them requires superuser DDL, which `pg_audit` will capture if enabled on the cluster.
 - For WORM compliance (FedRAMP / IL5 / NIST 800-53 AU-9): pair the on-database immutability with a scheduled export to an external object store with object-lock retention (S3 + Glacier compliance mode, Azure Blob immutable storage, etc.). The pipeline lives outside the database — a cron job that `COPY (SELECT * FROM audit_log WHERE occurred_at >= last_export) TO STDOUT` and uploads to the immutable bucket.
 - Disaster recovery: the same export feeds the SIEM mention above, so audit data has at least two homes (the DB itself, plus the immutable store) and a tertiary if SIEM persistence is configured.
 
 ## Per-org tenancy: identifying sites without an `organization_id`
 
-After migration `20260524_0051_sites_organization_fk` runs (PR 66), `sites.organization_id` is the new FK pointer onto `organizations.id`. The migration backfills it only where the legacy `sites.organization` string already exactly matches an `organizations.name`. Rows with no match keep `organization_id IS NULL`.
+After migration `00051_sites_organization_fk` runs (PR 66), `sites.organization_id` is the new FK pointer onto `organizations.id`. The migration backfills it only where the legacy `sites.organization` string already exactly matches an `organizations.name`. Rows with no match keep `organization_id IS NULL`.
 
 To find them and decide what to do:
 

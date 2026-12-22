@@ -18,16 +18,16 @@ A multi-site DCIM with:
 
 ```
 usg-dcim/
-├── packages/                  Animal-named components (see WORKSPACE.md)
-│   ├── otter/                 FastAPI app — central API, workers, auth, alerting
-│   ├── otter-go/              Go port of otter — LIR + IPAM move + auth/regions/collectors (Python-canonical migration in progress)
+├── packages/                  Components, most named after an animal
+│   ├── otter-go/              Go central API, scheduler, worker and database migrations
 │   ├── finch/                 React + TypeScript + Vite dashboard
 │   ├── badger/                Go SNMP/Redfish/Modbus/REST/IPMI site collector
 │   ├── heron/                 Go telemetry ingest service
 │   ├── magpie/                Go alert evaluation service
 │   ├── beagle/                Go DNS health probe
-│   ├── mole/                  Legacy Python collector (deprecated)
-│   └── wolf/                  CoreDNS NSEC3 plugin + Hickory Prometheus exporter
+│   ├── wolf/                  CoreDNS NSEC3 plugin + Hickory Prometheus exporter
+│   ├── shared-go/             Go code shared by the other packages
+│   └── loadgen/               Telemetry load generator
 ├── deploy/
 │   ├── docker/                Local dev compose
 │   ├── helm/                  Kubernetes/Helm chart for production
@@ -39,7 +39,7 @@ usg-dcim/
 ## Quick start (local dev)
 
 ```bash
-make up                      # Postgres (TimescaleDB), Redis and the frontend
+podman compose -f deploy/docker/docker-compose.yml up -d postgres redis
 cd packages/otter-go
 export DCIM_POSTGRES_DSN=postgres://dcim:dcim@localhost:5432/dcim
 go run ./cmd/otter-go-migrate -cmd up
