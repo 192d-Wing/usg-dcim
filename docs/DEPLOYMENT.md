@@ -2,18 +2,109 @@
 
 ## Local development
 
-Requires Docker Desktop (with Compose v2), Node 20+, Python 3.12+.
+Requires Podman with Compose, Go, and Node.
 
 ```bash
-make up
-make migrate
-make seed
+make up                      # Postgres (TimescaleDB), Redis and the frontend
+cd packages/otter-go
+export DCIM_POSTGRES_DSN=postgres://dcim:dcim@localhost:5432/dcim
+go run ./cmd/otter-go-migrate -cmd up
+```
+
+Then [create the first administrator](#first-administrator) and, from
+`packages/otter-go`, start the API (compose does not run it):
+
+```bash
+DCIM_POSTGRES_DSN_RAW=postgres://dcim:dcim@localhost:5432/dcim \
+DCIM_REDIS_DSN=redis://localhost:6379/0 \
+DCIM_JWT_SECRET=local-dev-only \
+go run ./cmd/otter-go        # http://localhost:8000
 ```
 
 Access:
-- API + OpenAPI: http://localhost:8000/docs
-- Frontend: http://localhost:5173
+- API: http://localhost:8000
+- Frontend: http://localhost:5173 (`make finch`)
 - Postgres: localhost:5432 (user: dcim, db: dcim, TimescaleDB extension preinstalled)
+
+There is no demo data: create sites, racks and devices in the UI or through the
+API.
+
+## First administrator
+
+Migrations create no roles, users or role mappings, so on a new database nobody
+can administer DCIM, not even through SSO. After the migrations have run, an
+operator with database access runs `otter-go-migrate -cmd bootstrap-admin` once.
+Nothing runs it automatically. It creates the `EnterpriseAdmin` role, which has
+every capability (`*`), and grants it in the ways you ask for:
+
+| Flag | Effect |
+|---|---|
+| `-idp-role NAME` | Everyone who holds this identity provider role becomes a DCIM administrator. Repeatable. |
+| `-local-email ADDRESS` | Creates a local account with the password read from stdin. |
+
+> [!WARNING]
+> `-idp-role` hands control of DCIM administration to the identity provider:
+> whoever can assign that role there can make anyone a full DCIM administrator,
+> now or later. Check who holds the role, and who can grant it, before you map
+> it. The usual names are `dcim-admin` (direct SSO) and `dcim:admin`
+> (usg-ops-console, `OTTER_AUTH_MODE=console` or `both`). Map only the ones you
+> use.
+>
+> The name counts as a realm role, as a role of DCIM's own client, or in the
+> `roles` claim. If `DCIM_OIDC_GROUPS_AS_ROLES` is on, a group with that name
+> counts too.
+>
+> The development realm in this repository ships users with published passwords
+> (`demo` / `demo`, `dcim_admin` / `dcim_admin`) that already hold `dcim-admin`.
+> Never map that role on an install that uses this realm and that others can
+> reach.
+
+> [!WARNING]
+> A local administrator has full rights and signs in with only a password. Use a
+> long random one and an address that is hard to guess. Do not use an address
+> that someone signs in to SSO with: DCIM never links SSO to an account that has
+> a password, so that person's SSO sign-in would be refused. The account cannot
+> sign in while `DCIM_LOCAL_LOGIN_DISABLED` is on. See
+> [Local login](dev/sso-roles.md#local-login) for the attempt limits.
+
+**From source**, in `packages/otter-go` with `DCIM_POSTGRES_DSN` set:
+
+```bash
+go run ./cmd/otter-go-migrate -cmd bootstrap-admin -idp-role dcim-admin
+```
+
+**On Kubernetes** (Helm chart), in the running API pod, which already has the
+database address:
+
+```bash
+kubectl -n dcim exec deploy/dcim-otter-go -- /otter-go-migrate -cmd bootstrap-admin -idp-role dcim-admin
+```
+
+**For a local account**, pipe the password in so that it stays out of the shell
+history and process list. It must be at least 12 characters and at most 72
+bytes. There is no default.
+
+```bash
+printf 'New admin password: '; read -rs PW; echo
+printf '%s' "$PW" | go run ./cmd/otter-go-migrate -cmd bootstrap-admin -local-email you@example.mil
+unset PW
+```
+
+On Kubernetes, replace the `go run` part with
+`kubectl -n dcim exec -i deploy/dcim-otter-go -- /otter-go-migrate` (note `-i`).
+
+The command only adds rows, all or none, and records each one in the audit log.
+Running it again changes nothing, and an existing password is kept. It stops
+with an error, changing nothing, if:
+
+- `EnterpriseAdmin` exists but lacks `*`;
+- the identity provider role is already mapped to another role or a limited
+  scope; or
+- the email belongs to an account that is not already an active local
+  administrator.
+
+To undo a grant, an administrator deletes the mapping or disables the user on
+the Admin page. Either takes effect on that person's next request.
 
 ## Site collector (lab)
 
@@ -269,7 +360,9 @@ asyncio.run(main())
 PY
 ```
 
-Expected output for `dcim_admin` (EnterpriseAdmin):
+Expected output for `dcim_admin`, once `dcim-admin` is mapped (see
+[First administrator](#first-administrator)); without the mapping `caps` is
+empty:
 
 ```text
 user: dcim_admin roles: ['dcim-admin'] caps: ['*']
@@ -300,9 +393,9 @@ docker compose logs -f collector
 
 [`collector-config.yaml`](../deploy/docker/collector-config.yaml) ships
 with a sample SNMP device pointed at `snmpsim:1161` (community
-`public`) polling `sysUpTime` every 30s. After running `make seed`,
-replace the placeholder `asset_id` with a real `Asset.id` from the
-seeded inventory and the collector will start posting samples to
+`public`) polling `sysUpTime` every 30s. Create an
+asset, enroll a collector, and replace the placeholder IDs with the real
+ones, and the collector will start posting samples to
 `/api/v1/ingest/telemetry`. Watch them land via:
 
 ```bash

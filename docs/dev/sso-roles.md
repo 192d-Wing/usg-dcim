@@ -51,9 +51,10 @@ example.
 
 Migration `00043` maps the identity provider role `dcim-admin` to the DCIM role
 `EnterpriseAdmin`, but only if `EnterpriseAdmin` already exists when the
-migration runs. The migrations do not create that role, so on a new
-database no mapping is added: both the role and the mapping have to be created
-separately. Other roles always need their own mapping.
+migration runs. The migrations do not create that role, so on a new database no
+mapping is added. Create both with the `bootstrap-admin` command: see
+[First administrator](../DEPLOYMENT.md#first-administrator). Add mappings for
+other roles on the Admin page.
 
 ## Which account an SSO login uses
 

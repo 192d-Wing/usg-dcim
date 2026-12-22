@@ -232,36 +232,22 @@ Deployment so its lifecycle is independent of the API:
 
 ## Local dev
 
-```sh
-# 1. Bring the stack up.
-make up
-make migrate
+Set up the database, first administrator and API as described in
+[DEPLOYMENT.md](DEPLOYMENT.md#local-development).
 
-# 2. Seed the baseline demo dataset (admin user, sites, racks).
-make seed-local
+There is no sample LIR data. To try the flow, create these in DCIM:
 
-# 3. Seed the LIR sample.
-make seed-lir-local
-```
+  * An operator organization and a tenant organization.
+  * A fabric with a VRF, and a source supernet in it, for example
+    `10.99.0.0/16`.
+  * An enabled LIR pool that uses that supernet, for example IPv4,
+    `/20`–`/29`, with no ARIN handle.
 
-The LIR seed plants:
-
-  * Two organizations (`DoW NIC` operator + `Example Tenant`).
-  * One operational fabric `dow-nipr` + its default VRF.
-  * One pool source supernet `10.99.0.0/16` (RFC1918 — dev only).
-  * One pool `dow-v4-nipr` (IPv4, `/20`–`/29`, no ARIN handle).
-  * One pending request from the admin user for an IPv4 `/28`.
-
-Sign in at `http://localhost:5173`, navigate to `/lir`. The
-**Approval queue** surfaces the pending request; clicking **Approve**
-runs the engine, carves a `/28` out of `10.99.0.0/16`, and the new
+Then submit a request for an IPv4 `/28` at `/lir`. The **Approval queue**
+shows it; clicking **Approve** carves a `/28` out of the supernet, and the new
 allocation appears in **My allocations**. Open `/ipam` → **Unassigned
 (LIR)** to **Move** it from the landing fabric to wherever you want
 to use it.
-
-The seed is idempotent — re-run after the operator has approved or
-moved things; the script leaves existing rows alone and won't ship a
-second pending sample.
 
 ## Operator workflows
 

@@ -4,8 +4,12 @@ param(
     [Parameter(Mandatory)]
     [string]$SiteCode,
 
-    [string]      $AdminEmail    = 'admin@dcim.local',
-    [SecureString]$AdminPassword = (ConvertTo-SecureString 'changeme' -AsPlainText -Force),
+    # A local administrator (docs/DEPLOYMENT.md, "First administrator").
+    # PowerShell prompts for either value when it is not passed.
+    [Parameter(Mandatory)]
+    [string]$AdminEmail,
+    [Parameter(Mandatory)]
+    [SecureString]$AdminPassword,
     [int]         $LocalPort     = 18000
 )
 $ErrorActionPreference = 'Stop'
@@ -35,7 +39,7 @@ try {
     $resp = Invoke-RestMethod -Uri "$base/inventory/sites?q=$SiteCode" -Headers $headers
     $site = $resp.items | Where-Object { $_.code -eq $SiteCode } | Select-Object -First 1
     if (-not $site) {
-        throw "Site '$SiteCode' not found. Run migrate-seed.ps1 first."
+        throw "Site '$SiteCode' not found. Create it in DCIM first."
     }
     $siteId = $site.id
     Write-Host "Found site: $siteId"

@@ -39,13 +39,26 @@ usg-dcim/
 ## Quick start (local dev)
 
 ```bash
-make up          # docker-compose with postgres (TimescaleDB), redis, api, worker, frontend
-make migrate     # apply Alembic migrations
-make seed        # seed a small enterprise (3 regions, 6 sites, racks, devices)
-make collector   # run a sample collector against the seeded site
+make up                      # Postgres (TimescaleDB), Redis and the frontend
+cd packages/otter-go
+export DCIM_POSTGRES_DSN=postgres://dcim:dcim@localhost:5432/dcim
+go run ./cmd/otter-go-migrate -cmd up
 ```
 
-API: <http://localhost:8000> (OpenAPI at `/docs`)
+Then [create the first administrator](docs/DEPLOYMENT.md#first-administrator)
+and, from `packages/otter-go`, start the API (compose does not run it):
+
+```bash
+DCIM_POSTGRES_DSN_RAW=postgres://dcim:dcim@localhost:5432/dcim \
+DCIM_REDIS_DSN=redis://localhost:6379/0 \
+DCIM_JWT_SECRET=local-dev-only \
+go run ./cmd/otter-go        # http://localhost:8000
+```
+
+Run `make finch` from the repository root for the frontend dev server. A new
+database has no demo data.
+
+API: <http://localhost:8000>
 Frontend: <http://localhost:5173>
 Postgres: `localhost:5432` (user `dcim`, db `dcim`, TimescaleDB extension)
 

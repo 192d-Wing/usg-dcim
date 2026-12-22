@@ -17,6 +17,9 @@
 //     cutover time (which is all of them since we re-numbered the
 //     chain — but the bootstrap marked them all applied so none re-run).
 //
+// A separate command, `-cmd bootstrap-admin`, gives a new install its
+// first administrator. It never runs on its own; see bootstrap_admin.go.
+//
 // Run with DCIM_POSTGRES_DSN set. The DSN may be either the
 // postgresql:// driver scheme or the SQLAlchemy postgresql+asyncpg://
 // scheme — the latter is normalized to the lib/pq-compatible form so
@@ -49,13 +52,21 @@ const expectedAlembicHead = "20260531_0068"
 var migrationsFS embed.FS
 
 func main() {
-	cmd := flag.String("cmd", "up", "goose command: up | down | status | version | reset")
+	cmd := flag.String("cmd", "up", "goose command (up | down | status | version | reset), or bootstrap-admin")
 	timeout := flag.Duration("timeout", 5*time.Minute, "max time to spend running migrations")
+	var admin bootstrapAdminOptions
+	flag.Var(&admin.IdpRoles, "idp-role", "bootstrap-admin: give full admin rights to everyone holding this identity provider role (repeatable)")
+	flag.StringVar(&admin.LocalEmail, "local-email", "", "bootstrap-admin: create a local administrator with this email; the password is read from stdin")
 	flag.Parse()
 
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 
 	dsn := normalizeDSN(os.Getenv("DCIM_POSTGRES_DSN"))
+	if dsn == "" && *cmd == bootstrapAdminCmd {
+		// otter-go pods carry the DSN under this name, so the command
+		// works from `kubectl exec` without repeating the credentials.
+		dsn = normalizeDSN(os.Getenv("DCIM_POSTGRES_DSN_RAW"))
+	}
 	if dsn == "" {
 		log.Error("missing_dsn", "msg", "DCIM_POSTGRES_DSN unset")
 		os.Exit(2)
@@ -63,6 +74,14 @@ func main() {
 
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
+
+	if *cmd == bootstrapAdminCmd {
+		if err := runBootstrapAdmin(ctx, dsn, admin, os.Stdin, log); err != nil {
+			log.Error("bootstrap_admin_failed", "err", err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	db, err := sql.Open("pgx", dsn)
 	if err != nil {
