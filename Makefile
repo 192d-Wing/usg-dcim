@@ -2,7 +2,7 @@
 
 help:
 	@echo "USG DCIM dev tasks"
-	@echo "  make up           start full stack via podman compose"
+	@echo "  make up           start Postgres and Redis via podman compose"
 	@echo "  make down         stop stack"
 	@echo "  make logs         tail all service logs"
 	@echo "  make build        build container images via compose"

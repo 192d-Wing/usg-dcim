@@ -112,23 +112,27 @@ data:
     }
 
     stream {
-        # kube-dns for stream-level upstream resolution
+        # kube-dns for stream-level upstream resolution. The upstreams are
+        # variables so that nginx starts before site42 exists.
         resolver 10.96.0.10 valid=10s ipv6=off;
 
         # DNS TCP
         server {
             listen 53;
-            proxy_pass hickory.dcim-site42.svc.cluster.local:53;
+            set $hickory "hickory.dcim-site42.svc.cluster.local:53";
+            proxy_pass $hickory;
         }
         # DNS UDP
         server {
             listen 53 udp;
-            proxy_pass hickory.dcim-site42.svc.cluster.local:53;
+            set $hickory "hickory.dcim-site42.svc.cluster.local:53";
+            proxy_pass $hickory;
         }
         # UDP 443 — DNS-over-QUIC / QUIC transport to Hickory
         server {
             listen 443 udp;
-            proxy_pass hickory.dcim-site42.svc.cluster.local:443;
+            set $hickory "hickory.dcim-site42.svc.cluster.local:443";
+            proxy_pass $hickory;
         }
     }
 ---

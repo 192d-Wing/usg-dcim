@@ -1,0 +1,77 @@
+# otter-go: the central API. Both finch (packages/finch/nginx.conf) and
+# scripts/enroll-site.ps1 expect the Service to be named `api`.
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+  namespace: dcim
+spec:
+  selector:
+    app: api
+  ports:
+    - port: 8000
+      targetPort: 8000
+      nodePort: 30000
+  type: NodePort
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  namespace: dcim
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: api
+  template:
+    metadata:
+      labels:
+        app: api
+    spec:
+      initContainers:
+        # Exits non-zero until Postgres accepts connections; the kubelet
+        # retries it. Safe to repeat: it applies only missing migrations.
+        - name: migrate
+          image: localhost/dcim-otter-go:dev
+          imagePullPolicy: IfNotPresent
+          command: ["/otter-go-migrate"]
+          args: ["-cmd", "up"]
+          env:
+            - name: DCIM_POSTGRES_DSN
+              value: postgres://dcim:dcim@postgres:5432/dcim
+      containers:
+        - name: api
+          image: localhost/dcim-otter-go:dev
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8000
+          env:
+            - name: DCIM_POSTGRES_DSN_RAW
+              value: postgres://dcim:dcim@postgres:5432/dcim
+            - name: DCIM_REDIS_DSN
+              value: redis://redis:6379/0
+            - name: DCIM_JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: app-secrets
+                  key: jwt-secret
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8000
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8000
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          resources:
+            requests:
+              memory: 128Mi
+              cpu: 100m
+            limits:
+              memory: 512Mi
+              cpu: 1000m

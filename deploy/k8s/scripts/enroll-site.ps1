@@ -55,28 +55,29 @@ try {
         } | ConvertTo-Json)
 
     $collectorId = $enroll.collector_id
-    $token2      = $enroll.enrollment_token
-    $expires     = if ($enroll.expires_in_seconds) { $enroll.expires_in_seconds } else { 3600 }
+    if (-not $collectorId) { throw "Enrollment response has no collector_id." }
 
-    if (-not $collectorId -or -not $token2) {
-        throw "Enrollment response missing fields: $($enroll | ConvertTo-Json)"
-    }
+    # The API does not accept the enrollment token. Collectors sign in with
+    # an API token.
+    Write-Host "Creating an API token for the collector..."
+    $issued = Invoke-RestMethod -Method Post -Uri "$base/auth/tokens" `
+        -Headers $headers -ContentType 'application/json' `
+        -Body (@{
+            name             = "collector-$SiteCode"
+            permission_codes = @('collectors:ingest:write', 'dns:servers:bundle', 'dns:servers:update')
+        } | ConvertTo-Json)
+    $apiToken = $issued.plaintext
+    if (-not $apiToken) { throw "Token response has no plaintext token." }
 
     Write-Host ""
     Write-Host "Enrollment successful!"
     Write-Host ""
-    Write-Host "  COLLECTOR_ID:     $collectorId"
-    Write-Host "  ENROLLMENT_TOKEN: $token2"
-    Write-Host "  SITE_ID:          $siteId"
-    Write-Host "  EXPIRES_IN:       ${expires}s"
+    Write-Host "  COLLECTOR_ID: $collectorId"
+    Write-Host "  SITE_ID:      $siteId"
+    Write-Host "  API_TOKEN:    $apiToken"
     Write-Host ""
-    Write-Host "Create the site namespace + secret:"
-    Write-Host ""
-    Write-Host "  kubectl create namespace dcim-site1"
-    Write-Host "  kubectl create secret generic collector-enrollment -n dcim-site1 ``"
-    Write-Host "    --from-literal=token=$token2 ``"
-    Write-Host "    --from-literal=collector_id=$collectorId ``"
-    Write-Host "    --from-literal=site_id=$siteId"
+    Write-Host "The token is shown only once. Save it as deploy/docker/site-dns/token,"
+    Write-Host "and put the IDs in the site's configmaps.yaml. See deploy/k8s/README.md."
     Write-Host ""
 
 } finally {
