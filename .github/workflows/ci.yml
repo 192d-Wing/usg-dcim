@@ -533,7 +533,7 @@ jobs:
           version: v3.15.0
 
       - name: helm lint
-        run: helm lint deploy/helm/dcim
+        run: helm lint deploy/helm/dcim deploy/helm/dhcp-site
 
       # Render both value sets and pipe through `kubectl apply --dry-run`
       # so we catch malformed YAML / invalid manifests before they hit
@@ -546,6 +546,13 @@ jobs:
         run: |
           helm template dcim deploy/helm/dcim \
             -f deploy/helm/dcim/values-k3d.yaml > /tmp/dcim-k3d.yaml
+
+      - name: helm template (dhcp-site, both families)
+        run: |
+          for family in 4 6; do
+            helm template dhcp deploy/helm/dhcp-site --set server.family=$family \
+              --set api.tls.enabled=true,api.tls.secretName=kea-tls > /tmp/dhcp-site-$family.yaml
+          done
 
       - name: Validate rendered manifests with kubeconform
         run: |
@@ -564,3 +571,4 @@ jobs:
           tar -xzf /tmp/kc.tar.gz -C /usr/local/bin kubeconform
           kubeconform -summary -strict -kubernetes-version 1.30.0 /tmp/dcim-default.yaml
           kubeconform -summary -strict -kubernetes-version 1.30.0 /tmp/dcim-k3d.yaml
+          kubeconform -summary -strict -kubernetes-version 1.30.0 /tmp/dhcp-site-4.yaml /tmp/dhcp-site-6.yaml

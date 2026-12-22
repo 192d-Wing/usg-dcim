@@ -121,7 +121,8 @@ func (e *env) removeFromKea() {
 }
 
 // forEachKea runs fn against the fake, and against a real server when
-// KEA_TEST_URL4 / KEA_TEST_URL6 name one. The real server must be
+// KEA_TEST_URL4 / KEA_TEST_URL6 name one, with KEA_TEST_USER and
+// KEA_TEST_PASSWORD if it wants a login. The real server must be
 // disposable, have the subnet_cmds and host_cmds hooks loaded and have no
 // subnets.
 func forEachKea(t *testing.T, scope dbq.GetDhcpScopeForPushRow, fn func(*testing.T, *env)) {
@@ -133,7 +134,7 @@ func forEachKeaLike(t *testing.T, fake *keatest.Server, envVar string, scope dbq
 		t.Run(name, func(t *testing.T) {
 			s := scope
 			s.ID, s.DhcpServerID, s.Enabled = uuid.New(), uuid.New(), true
-			e := &env{t: t, srv: fake, kea: kea.New(url, "", ""), db: &store{
+			e := &env{t: t, srv: fake, kea: kea.New(url, os.Getenv("KEA_TEST_USER"), os.Getenv("KEA_TEST_PASSWORD")), db: &store{
 				scope:  s,
 				server: dbq.GetDhcpServerForPushRow{ID: s.DhcpServerID, KeaURL: url, Enabled: true},
 			}}
