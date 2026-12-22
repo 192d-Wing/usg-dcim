@@ -12,13 +12,13 @@ cluster:
   # documentation and to switch contexts when `context:` is set;
   # deploy-site.sh does NOT itself resolve the hostname — it uses
   # whatever your kubeconfig points at.
-  hostname: k8-01.xtic.dev.mil
+  hostname: k8s.example.mil
 
   # Optional. If set, deploy-site.sh exports KUBECONFIG to this path
   # before invoking kubectl/helm. Leave empty to inherit from the
   # environment (e.g. when running inside CI with KUBECONFIG already
   # set).
-  kubeconfig: ~/.kube/k8-01.config
+  kubeconfig: ""
 
   # Optional. If set, switches to this context before deploying.
   # Combine with `kubeconfig:` for fully-isolated multi-cluster
@@ -34,16 +34,16 @@ site:
   namespace: ""
 
   # Cilium LB-IPAM pool selector. The dns-site/dhcp-site Services
-  # carry this label so the right Cilium pool picks them up. On
-  # k8-01 today the existing pool selector is sbc.usg/site=kfk-001.
+  # carry this label so the right Cilium pool picks them up. Must
+  # match the serviceSelector on your cluster's pool.
   lbPoolLabel:
     key:   sbc.usg/site
-    value: kfk-001    # default: same as site.code
+    value: kfk-002    # default: same as site.code
 
 otter:
   # Base URL the in-site bundle puller / collectors call back to.
   # No trailing slash; no /api path component (the chart appends).
-  baseUrl: https://dcim.xtic.dev.mil
+  baseUrl: https://dcim.example.mil
 
   # Bearer the puller presents in `Authorization: Bearer …`. Either
   # inline `token:` or `tokenFile:` (path; first line is read).

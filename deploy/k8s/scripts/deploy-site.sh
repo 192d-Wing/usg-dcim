@@ -13,7 +13,7 @@
 # Example:
 #   ./deploy-site.sh \
 #       --site-code kfk-002 \
-#       --otter-base-url https://dcim.xtic.dev.mil \
+#       --otter-base-url https://dcim.example.mil \
 #       --otter-token "$(cat /tmp/dcim-collector-token)" \
 #       --dns-server-id $(uuidgen) \
 #       --dns-server-name kfk-002-dns-recursive \
@@ -22,7 +22,7 @@
 #       --dhcp-server-name kfk-002-dhcp \
 #       --dhcp-anycast-ip 10.50.2.67
 #
-# Defaults are sane for k8-01.xtic.dev.mil microk8s but every flag is
+# Defaults assume a cluster using Cilium LB-IPAM, but every flag is
 # overridable so the same script works against kind/eks/etc.
 
 set -euo pipefail
@@ -74,7 +74,7 @@ Config file (optional):
 
 Required:
   --site-code <code>         Short site identifier (kebab-case). Drives namespace name.
-  --otter-base-url <url>     Base URL of central otter API (e.g. https://dcim.xtic.dev.mil).
+  --otter-base-url <url>     Base URL of central otter API (e.g. https://dcim.example.mil).
 
 One of (or both):
   --dns-server-id <uuid>     Skip with --skip-dns
