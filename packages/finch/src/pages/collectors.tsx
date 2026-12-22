@@ -514,9 +514,9 @@ ${collectorYaml(tokenPath)}EOF`;
   const containerFiles = `sudo mkdir -p /etc/dcim-collector
 sudo install -d -o 65532 /var/lib/dcim-collector
 ${writeConfig('/etc/dcim/token')}`;
-  const containerRun = `sudo podman run -d --name dcim-collector-${siteCode.toLowerCase()} --restart unless-stopped \\
-  -v /etc/dcim-collector:/etc/dcim:ro \\
-  -v /var/lib/dcim-collector:/var/lib/dcim-collector \\
+  const containerRun = String.raw`sudo podman run -d --name dcim-collector-${siteCode.toLowerCase()} --restart unless-stopped \
+  -v /etc/dcim-collector:/etc/dcim:ro \
+  -v /var/lib/dcim-collector:/var/lib/dcim-collector \
   ghcr.io/192d-wing/dcim-badger:latest -config /etc/dcim/collector.yaml`;
   const systemdFiles = `sudo useradd --system --shell /sbin/nologin dcim-collector
 sudo mkdir -p /etc/dcim-collector
