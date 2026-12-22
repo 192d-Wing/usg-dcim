@@ -1,69 +1,78 @@
 # Per-DhcpServer values. One release per DhcpServer row.
-# Operator-supplied — the regiondeploy renderer was retired
-# (deprecation PR). Populate the fields below by hand or via
-# whatever tooling owns site bring-up.
+# Populate the fields below by hand or via whatever tooling owns site
+# bring-up (deploy/k8s/scripts/deploy-site.sh is one).
 
 server:
   id: ""        # DhcpServer.id (uuid)
-  name: ""     # DhcpServer.name; becomes the release suffix
-  fabricId: "" # DhcpServer.fabric_id (uuid; informational label)
-  # If true, the chart also exposes UDP/547 (DHCPv6) on the same LB IP.
-  # DHCPv4 (UDP/67) is intentionally NOT exposed here — see Chart.yaml.
-  dhcpv6: false
+  name: ""      # DhcpServer.name; becomes the release suffix
+  fabricId: ""  # DhcpServer.fabric_id (uuid; informational label)
+  # 4 or 6. A release runs one daemon, because one kea_url can only reach
+  # one. A site with both needs two releases and two DhcpServer rows.
+  family: 4
 
 image:
-  ctrlAgent:
-    repository: docker.io/internetsystemsconsortium/kea-ctrl-agent
-    tag: "2.6.1"
-  dhcp6:
-    repository: docker.io/internetsystemsconsortium/kea-dhcp6
-    tag: "2.6.1"
+  # Empty = ISC's official image for the family,
+  # docker.cloudsmith.io/isc/docker/kea-dhcp4 or -dhcp6. A replacement
+  # needs Kea 3.0 or later with the subnet_cmds and host_cmds hooks in
+  # /usr/lib/kea/hooks.
+  repository: ""
+  tag: "3.0.2"
   pullPolicy: IfNotPresent
 
-# Kea Control Agent listener config. The HTTPS port is the URL DCIM
-# stores in DhcpServer.kea_url; auth is HTTP Basic, with credentials
-# resolved from a Secret the operator creates out-of-band.
-ctrlAgent:
+# Kea's HTTP API. DhcpServer.kea_url is http(s)://<anycast IP>:<port>.
+api:
   port: 8000
-  # Kea config json mounted from this ConfigMap. The operator authors
-  # it (DCIM does not generate Kea config in PR 72); chart only
-  # ensures it's mounted at /etc/kea/kea-ctrl-agent.conf.
-  configMapName: kea-ctrl-agent-config
-  configKey: kea-ctrl-agent.conf
-  # Optional HTTPS for the REST endpoint. Without it the operator
-  # MUST front the Service with an ingress/mesh that terminates TLS
-  # — Kea's REST is HTTP-only by default and the basic-auth creds
-  # would otherwise traverse the upstream BGP path in clear text.
+  auth:
+    # Secret with the keys `username` and `password`, in clear text (Kea
+    # compares them itself). Enter the same pair on the DhcpServer in DCIM.
+    # Kea reads it at startup: restart the pod after changing it.
+    secretName: kea-api-auth
+  # Without TLS the credentials cross the network in clear text unless
+  # something in front of the Service terminates TLS.
   tls:
     enabled: false
-    serverCertSecret: ""  # tls.crt + tls.key
-  basicAuth:
-    secretName: kea-ctrl-agent-auth
-    secretKey: auth.csv   # Kea's CSV format: user,password-hash,...
+    secretName: ""  # keys: tls.crt, tls.key, ca.crt
+
+kea:
+  # The pod interface Kea serves DHCP on.
+  interface: eth0
+  # Merged over the generated Dhcp4 / Dhcp6 section, e.g.
+  #   extraConfig: { renew-timer: 900, client-classes: [...] }
+  # Lists replace the generated list. Do not put subnets here; DCIM
+  # pushes them. Read on the FIRST start only: see "Changing Kea's
+  # configuration" in the README.
+  extraConfig: {}
+
+# Kea's configuration as saved by DCIM's pushes, the leases and the
+# server's DUID.
+persistence:
+  size: 1Gi
+  storageClassName: ""  # empty = the cluster's default class
 
 # Service exposure — mirrors dns-site/service.yaml shape.
 service:
   type: LoadBalancer
-  # AnycastGroup-style addresses for the Kea control plane. Pin
-  # explicitly so DCIM's stored kea_url always resolves to a known IP.
-  anycastIPs: []  # e.g. ["192.0.2.67", "2001:db8:dhcp::67"]
+  # Pin explicitly so DCIM's stored kea_url and the routers' relay
+  # address always resolve to a known IP. For DHCPv4 the first IPv4
+  # address is also what clients are told to renew with.
+  anycastIPs: []  # e.g. ["192.0.2.67"]
   labels:
     dcim.io/bgp-advertise: "true"
-    dcim.io/dhcp-role: "ctrl-agent"
+    dcim.io/dhcp-role: "kea"
   annotations: {}
 
-replicaCount: 2
-
 resources:
-  ctrlAgent:
-    requests: { cpu: 100m, memory: 128Mi }
-    limits:   { cpu: 500m, memory: 512Mi }
-  dhcp6:
-    requests: { cpu: 100m, memory: 256Mi }
-    limits:   { cpu: 1,    memory: 1Gi }
+  requests: { cpu: 100m, memory: 256Mi }
+  limits:   { cpu: 1,    memory: 1Gi }
 
+# 100:101 is the kea user in ISC's images; no other user may run the
+# daemon there.
 podSecurityContext:
   runAsNonRoot: true
-  runAsUser: 10067
-  fsGroup: 10067
+  runAsUser: 100
+  runAsGroup: 101
+  fsGroup: 101
   seccompProfile: { type: RuntimeDefault }
+  # Kea runs without capabilities, so let it bind DHCP's low ports.
+  sysctls:
+    - { name: net.ipv4.ip_unprivileged_port_start, value: "0" }

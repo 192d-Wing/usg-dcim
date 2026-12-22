@@ -98,32 +98,25 @@ dhcp:
   serverName: kfk-002-dhcp
   fabricId:   00000000-0000-0000-0000-000000000000
 
-  # LB IPs Kea ctrl-agent listens on. At least one required.
+  # LB IPs for Kea's API and relayed DHCP. At least one required.
   anycastIps:
     - 10.50.2.67
 
-  # If true, the chart also exposes UDP/547 (DHCPv6) on the same
-  # LB IP. DHCPv4 (UDP/67) is broadcast at the network edge and
-  # NOT served from this Service — see deploy/helm/dhcp-site/Chart.yaml.
+  # false: this DhcpServer is DHCPv4 (UDP/67); true: DHCPv6 (UDP/547).
+  # Each is its own DhcpServer and its own release. Either way clients
+  # reach it only through a DHCP relay on the routers.
   v6: false
 
   keaBasicAuth:
     username: kea
-    # Empty: deploy-site.sh generates a random password and prints
-    # it once. Set explicitly when re-deploying so the operator's
-    # tooling keeps working.
+    # Empty: deploy-site.sh keeps the password already in the cluster's
+    # kea-api-auth Secret, or generates one and prints how to read it.
     password: ""
 
-  # Optional image overrides. Chart defaults reference a Docker Hub
-  # path (internetsystemsconsortium/kea-ctrl-agent) that doesn't
-  # exist; set these explicitly until the chart default is fixed.
+  # Optional image override, e.g. a mirror. Empty: ISC's official image.
   image:
-    ctrlAgent:
-      repository: ""
-      tag:        ""
-    dhcp6:
-      repository: ""
-      tag:        ""
+    repository: ""
+    tag:        ""
 
 helm:
   # `helm install --timeout` value. Bump if your registry is slow or

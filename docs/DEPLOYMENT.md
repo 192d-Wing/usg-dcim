@@ -183,27 +183,25 @@ token Secret, optional private-CA Secret).
 in the k8s-native path — they remain as audit/policy state. The
 cluster's BGP peer list comes from the umbrella `bgp.peers` values.
 
-## Site DHCP (Kea Control Agent) via Cilium BGP (PR 72)
+## Site DHCP (Kea) via Cilium BGP (PR 72)
 
-`deploy/helm/dhcp-site/` exposes a Kea Control Agent — the HTTPS REST
-endpoint DCIM stores in `DhcpServer.kea_url` — via a
-`type: LoadBalancer` Service pinned to an anycast IP through
-`io.cilium/lb-ipam-ips`. The `dcim.io/bgp-advertise=true` label causes
-the cluster's `CiliumBGPAdvertisement` to announce the IP to upstream
-routers. DHCPv6 unicast (UDP/547) optionally rides the same Service.
+`deploy/helm/dhcp-site/` runs one Kea DHCP daemon per `DhcpServer` row,
+DHCPv4 or DHCPv6, behind a `type: LoadBalancer` Service pinned to an
+anycast IP through `io.cilium/lb-ipam-ips`. The
+`dcim.io/bgp-advertise=true` label causes the cluster's
+`CiliumBGPAdvertisement` to announce the IP to upstream routers. The same
+IP serves Kea's HTTP API, which is what `DhcpServer.kea_url` points at.
 
-**DHCPv4 (UDP/67) is intentionally not anycast.** DHCPv4 broadcast
-requires DHCP Relay (RFC 1542) at the router; point the relay's
-`giaddr` / helper-address at the chart's anycast IP and Kea hears
-the relayed unicast frame.
+**Clients reach it only through a DHCP relay.** Point the relay
+(helper-address) on the site's routers at the anycast IP.
+
+DCIM pushes scopes and reservations to the daemon, which saves them on a
+persistent volume. It is always a single pod, so new clients get no
+address while it restarts.
 
 See [`deploy/helm/dhcp-site/README.md`](../deploy/helm/dhcp-site/README.md)
-for the install flow.
-
-Kea config (`kea-ctrl-agent.conf`) is operator-owned via a `ConfigMap`
-the chart mounts. A future PR can mirror the DNS bundle pipeline at
-`/api/v1/dhcp/servers/{id}/bundle` so DCIM authors Kea config the way
-it authors Corefiles today.
+for the install flow, how to change Kea's own settings, and upgrading from
+the Control Agent version of the chart.
 
 ## SSO smoke (Keycloak)
 

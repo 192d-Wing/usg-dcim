@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "dhcpSite.fullname" . }}
+  labels:
+    {{- include "dhcpSite.labels" . | nindent 4 }}
+data:
+  start.sh: |
+    {{- .Files.Get "files/start.sh" | nindent 4 }}
+  kea.conf: |
+    {{- include "dhcpSite.keaConfig" . | nindent 4 }}

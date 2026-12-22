@@ -1,12 +1,9 @@
 {{- /*
-  type=LoadBalancer Service for the Kea Control Agent + optional
-  DHCPv6 unicast. Same selector dance as dns-site:
-  io.cilium/lb-ipam-ips pins the anycast IPs, the bgp-advertise label
-  triggers the umbrella's CiliumBGPAdvertisement.
-
-  DHCPv4 (UDP/67) is intentionally absent — anycast does not work for
-  DHCPv4 broadcast; routers need DHCP Relay (RFC 1542) instead.
+  type=LoadBalancer Service for Kea's HTTP API and relayed DHCP. Same
+  selector dance as dns-site: io.cilium/lb-ipam-ips pins the anycast IPs,
+  the bgp-advertise label triggers the umbrella's CiliumBGPAdvertisement.
 */}}
+{{- $dhcpPort := ternary 67 547 (eq (include "dhcpSite.family" .) "4") }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -29,11 +26,12 @@ metadata:
     {{- end }}
 spec:
   type: {{ .Values.service.type }}
+  # Without this a cluster whose first family is IPv4 would not assign
+  # an IPv6 anycast address.
+  ipFamilyPolicy: PreferDualStack
   externalTrafficPolicy: Local
   ports:
-    - { name: ctrl,   port: {{ .Values.ctrlAgent.port }}, targetPort: ctrl,   protocol: TCP }
-    {{- if .Values.server.dhcpv6 }}
-    - { name: dhcpv6, port: 547,                          targetPort: dhcpv6, protocol: UDP }
-    {{- end }}
+    - { name: api,  port: {{ .Values.api.port }}, targetPort: api, protocol: TCP }
+    - { name: dhcp, port: {{ $dhcpPort }}, targetPort: dhcp, protocol: UDP }
   selector:
     {{- include "dhcpSite.selectorLabels" . | nindent 4 }}

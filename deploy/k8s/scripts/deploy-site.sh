@@ -47,19 +47,16 @@ DHCP_ANYCAST_IPS=()
 DHCP_V6=false
 KEA_BASIC_USER="kea"
 KEA_BASIC_PASSWORD=""
-# Override image references. Charts' defaults are wrong as of PR 71/72
-# (collector default points at a non-existent ghcr org; Kea images
-# point at internetsystemsconsortium which only publishes bind9).
+# Override image references. The dns-site chart's collector default is
+# wrong as of PR 71 (it points at a non-existent ghcr org).
 DNS_COLLECTOR_REPO=""
 DNS_COLLECTOR_TAG=""
 DNS_AUTH_REPO=""
 DNS_AUTH_TAG=""
 DNS_RECURSIVE_REPO=""
 DNS_RECURSIVE_TAG=""
-KEA_CTRL_AGENT_REPO=""
-KEA_CTRL_AGENT_TAG=""
-KEA_DHCP6_REPO=""
-KEA_DHCP6_TAG=""
+KEA_REPO=""
+KEA_TAG=""
 HELM_TIMEOUT="3m"
 WAIT=true
 SKIP_DNS=false
@@ -97,9 +94,13 @@ DNS:
 DHCP:
   --dhcp-server-name <name>  Helm release suffix.
   --dhcp-anycast-ip <ip>     Repeatable. At least one required.
-  --dhcp-v6                  Also expose UDP/547 (DHCPv6).
+  --dhcp-v6                  This DhcpServer is DHCPv6 (default: DHCPv4). A site with
+                             both runs the script again with --skip-dns and the other
+                             server's id, name and IP.
+  --kea-image-repo <repo>    Default: ISC's official image for the family.
+  --kea-image-tag <tag>
   --kea-basic-user <name>    Default: kea.
-  --kea-basic-password <pw>  Required if DHCP is being deployed; generated if omitted.
+  --kea-basic-password <pw>  If omitted: keeps the one in the cluster, or generates one.
 
 Helm:
   --chart-dir <path>         Override charts dir. Default: <repo>/deploy/helm.
@@ -189,10 +190,10 @@ kba = dhcp.get("keaBasicAuth", {}) or {}
 out("KEA_BASIC_USER",       kba.get("username"))
 out("KEA_BASIC_PASSWORD",   kba.get("password"))
 img = dhcp.get("image", {}) or {}
-for sub, prefix in (("ctrlAgent","KEA_CTRL_AGENT"), ("dhcp6","KEA_DHCP6")):
-    si = img.get(sub, {}) or {}
-    out(f"{prefix}_REPO", si.get("repository"))
-    out(f"{prefix}_TAG",  si.get("tag"))
+if img.get("ctrlAgent") or img.get("dhcp6"):
+    print("KEA_OLD_IMAGE_KEYS=true")
+out("KEA_REPO",             img.get("repository"))
+out("KEA_TAG",              img.get("tag"))
 h = d.get("helm", {}) or {}
 out("HELM_TIMEOUT",         h.get("timeout"))
 if h.get("wait") is False:
@@ -244,10 +245,8 @@ while [[ $# -gt 0 ]]; do
     --dns-auth-image-tag)       DNS_AUTH_TAG="$2";       shift 2;;
     --dns-recursive-image-repo) DNS_RECURSIVE_REPO="$2"; shift 2;;
     --dns-recursive-image-tag)  DNS_RECURSIVE_TAG="$2";  shift 2;;
-    --kea-ctrl-agent-image-repo) KEA_CTRL_AGENT_REPO="$2"; shift 2;;
-    --kea-ctrl-agent-image-tag)  KEA_CTRL_AGENT_TAG="$2";  shift 2;;
-    --kea-dhcp6-image-repo)      KEA_DHCP6_REPO="$2";      shift 2;;
-    --kea-dhcp6-image-tag)       KEA_DHCP6_TAG="$2";       shift 2;;
+    --kea-image-repo) KEA_REPO="$2"; shift 2;;
+    --kea-image-tag)  KEA_TAG="$2";  shift 2;;
     --chart-dir) CHART_DIR="$2"; shift 2;;
     --timeout) HELM_TIMEOUT="$2"; shift 2;;
     --no-wait) WAIT=false; shift;;
@@ -278,10 +277,7 @@ if ! $SKIP_DHCP; then
   [[ -n "$DHCP_SERVER_ID" ]]          || err "--dhcp-server-id is required when DHCP is enabled (or pass --skip-dhcp)"
   [[ -n "$DHCP_SERVER_NAME" ]]        || DHCP_SERVER_NAME="${SITE_CODE}-dhcp"
   (( ${#DHCP_ANYCAST_IPS[@]} >= 1 )) || err "at least one --dhcp-anycast-ip required (or --skip-dhcp)"
-  if [[ -z "$KEA_BASIC_PASSWORD" ]]; then
-    KEA_BASIC_PASSWORD="$(openssl rand -base64 24 | tr -d '/+=' | head -c 32)"
-    log "generated Kea ctrl-agent basic-auth password"
-  fi
+  [[ -z "${KEA_OLD_IMAGE_KEYS:-}" ]]  || err "dhcp.image.ctrlAgent / dhcp.image.dhcp6 were replaced by dhcp.image.repository / dhcp.image.tag"
 fi
 
 if ! command -v kubectl >/dev/null; then err "kubectl not on PATH"; fi
@@ -340,44 +336,23 @@ fi
 
 if ! $SKIP_DHCP; then
   log "=== DHCP ==="
-  # Minimal Kea ctrl-agent config so the chart can come up; operator
-  # replaces with site-specific subnets via `kubectl edit cm`.
-  cat <<KEA_CFG | kubectl -n "$NAMESPACE" apply -f -
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: kea-ctrl-agent-config
-data:
-  kea-ctrl-agent.conf: |
-    {
-      "Control-agent": {
-        "http-host": "0.0.0.0",
-        "http-port": 8000,
-        "control-sockets": {
-          "dhcp6": {
-            "socket-type": "unix",
-            "socket-name": "/tmp/kea-dhcp6-ctrl.sock"
-          }
-        },
-        "loggers": [
-          {
-            "name": "kea-ctrl-agent",
-            "severity": "INFO",
-            "output_options": [{ "output": "stdout" }]
-          }
-        ]
-      }
-    }
-KEA_CFG
-
-  # Kea basic-auth file format: user,bcrypt-hash
-  # Use stock httpasswd-equivalent via python3's crypt; fall back to
-  # bcrypt via openssl if crypt absent.
-  KEA_HASH=$(python3 -c "import crypt;print(crypt.crypt('$KEA_BASIC_PASSWORD', crypt.mksalt(crypt.METHOD_SHA512)))" 2>/dev/null \
-              || openssl passwd -6 "$KEA_BASIC_PASSWORD")
-  kubectl -n "$NAMESPACE" create secret generic kea-ctrl-agent-auth \
-    --from-literal=auth.csv="${KEA_BASIC_USER},${KEA_HASH}" \
+  # A new password on every run would lock DCIM out, so keep the old one.
+  KEA_OLD_AUTH="$(kubectl -n "$NAMESPACE" get secret kea-api-auth --ignore-not-found \
+    -o jsonpath='{.data.username} {.data.password}')"
+  if [[ -z "$KEA_BASIC_PASSWORD" && -n "$KEA_OLD_AUTH" ]]; then
+    KEA_BASIC_PASSWORD="$(echo "${KEA_OLD_AUTH#* }" | base64 -d)"
+  fi
+  if [[ -z "$KEA_BASIC_PASSWORD" ]]; then
+    KEA_BASIC_PASSWORD="$(openssl rand -base64 24 | tr -d '/+=' | head -c 32)"
+    log "generated a Kea API password; enter it on the DhcpServer in DCIM. To read it:"
+    log "  kubectl -n $NAMESPACE get secret kea-api-auth -o jsonpath='{.data.password}' | base64 -d"
+  fi
+  kubectl -n "$NAMESPACE" create secret generic kea-api-auth \
+    --from-literal=username="$KEA_BASIC_USER" \
+    --from-literal=password="$KEA_BASIC_PASSWORD" \
     --dry-run=client -o yaml | kubectl apply -f -
+  KEA_NEW_AUTH="$(kubectl -n "$NAMESPACE" get secret kea-api-auth \
+    -o jsonpath='{.data.username} {.data.password}')"
 
   DHCP_ANYCAST_SET=""
   for i in "${!DHCP_ANYCAST_IPS[@]}"; do
@@ -385,21 +360,26 @@ KEA_CFG
   done
 
   DHCP_IMG_SET=""
-  [[ -n "$KEA_CTRL_AGENT_REPO" ]] && DHCP_IMG_SET+=" --set image.ctrlAgent.repository=$KEA_CTRL_AGENT_REPO"
-  [[ -n "$KEA_CTRL_AGENT_TAG"  ]] && DHCP_IMG_SET+=" --set image.ctrlAgent.tag=$KEA_CTRL_AGENT_TAG"
-  [[ -n "$KEA_DHCP6_REPO"      ]] && DHCP_IMG_SET+=" --set image.dhcp6.repository=$KEA_DHCP6_REPO"
-  [[ -n "$KEA_DHCP6_TAG"       ]] && DHCP_IMG_SET+=" --set image.dhcp6.tag=$KEA_DHCP6_TAG"
+  [[ -n "$KEA_REPO" ]] && DHCP_IMG_SET+=" --set image.repository=$KEA_REPO"
+  [[ -n "$KEA_TAG"  ]] && DHCP_IMG_SET+=" --set image.tag=$KEA_TAG"
+  DHCP_FAMILY=4
+  if $DHCP_V6; then DHCP_FAMILY=6; fi
 
   helm upgrade --install "dhcp-${DHCP_SERVER_NAME}" "$CHART_DIR/dhcp-site" \
     -n "$NAMESPACE" \
     --set server.id="$DHCP_SERVER_ID" \
     --set server.name="$DHCP_SERVER_NAME" \
     --set server.fabricId="$DHCP_FABRIC_ID" \
-    --set server.dhcpv6="$DHCP_V6" \
+    --set server.family="$DHCP_FAMILY" \
     --set "service.labels.${LB_POOL_LABEL_KEY//./\\.}=$LB_POOL_LABEL_VALUE" \
     $DHCP_ANYCAST_SET \
     $DHCP_IMG_SET \
     --wait=$WAIT --timeout "$HELM_TIMEOUT"
+
+  # Kea reads the password at startup only.
+  if [[ -n "$KEA_OLD_AUTH" && "$KEA_OLD_AUTH" != "$KEA_NEW_AUTH" ]]; then
+    kubectl -n "$NAMESPACE" rollout restart statefulset -l app.kubernetes.io/name=dhcp-site
+  fi
 fi
 
 log "=== done ==="
