@@ -144,11 +144,12 @@ func main() {
 	jwtSecret := env.String("DCIM_JWT_SECRET", "")
 	jwtTTL := env.Int("DCIM_JWT_TTL_SECONDS", 900)
 	oidcCfg := auth.OIDCConfig{
-		Issuer:       env.String("DCIM_OIDC_ISSUER", ""),
-		ClientID:     env.String("DCIM_OIDC_CLIENT_ID", ""),
-		ClientSecret: env.String("DCIM_OIDC_CLIENT_SECRET", ""),
-		RedirectURI:  env.String("DCIM_OIDC_REDIRECT_URI", ""),
-		PublicURL:    env.String("DCIM_OIDC_PUBLIC_URL", ""),
+		Issuer:        env.String("DCIM_OIDC_ISSUER", ""),
+		ClientID:      env.String("DCIM_OIDC_CLIENT_ID", ""),
+		ClientSecret:  env.String("DCIM_OIDC_CLIENT_SECRET", ""),
+		RedirectURI:   env.String("DCIM_OIDC_REDIRECT_URI", ""),
+		PublicURL:     env.String("DCIM_OIDC_PUBLIC_URL", ""),
+		GroupsAsRoles: env.Bool("DCIM_OIDC_GROUPS_AS_ROLES", false),
 	}
 	if csv := env.String("DCIM_MFA_AMR_VALUES", "mfa,otp,hwk"); csv != "" {
 		for _, v := range strings.Split(csv, ",") {
@@ -176,11 +177,15 @@ func main() {
 		log.Warn("refresh_token_plaintext", "msg", "DCIM_DNS_DNSSEC_SECRET unset; IdP refresh_tokens stored in plaintext")
 	}
 	authHandler := &auth.Handler{
-		Q:      q,
-		OIDC:   oidcProvider,
-		Mint:   auth.MintConfig{Secret: []byte(jwtSecret), TTLSecond: jwtTTL},
-		Fernet: fernetCfg,
-		Audit:  q,
+		Q:                  q,
+		OIDC:               oidcProvider,
+		Mint:               auth.MintConfig{Secret: []byte(jwtSecret), TTLSecond: jwtTTL},
+		Fernet:             fernetCfg,
+		Audit:              q,
+		LocalLoginDisabled: env.Bool("DCIM_LOCAL_LOGIN_DISABLED", false),
+	}
+	if authHandler.LocalLoginDisabled && oidcProvider == nil {
+		log.Warn("no_standalone_login", "msg", "DCIM_LOCAL_LOGIN_DISABLED is set and OIDC is not configured")
 	}
 	var authMW func(http.Handler) http.Handler
 	if jwtSecret != "" {

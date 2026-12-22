@@ -7,6 +7,10 @@ package auth
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
+	"net/http"
+	"sync"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -64,4 +68,54 @@ func (h *Handler) auditAuth(
 		}
 	}
 	_ = h.Audit.InsertAuditLog(ctx, params)
+}
+
+// failAudit lazily builds the limiter that bounds failure rows; the zero
+// value is ready to use.
+type failAudit struct {
+	once    sync.Once
+	limiter *auditLimiter
+}
+
+// auditLoginFailure records a refused sign-in with a fixed reason and the
+// source address. uid is the account it was aimed at, not a proven actor.
+// Rows are bounded per source and overall; dropped ones are counted on the
+// next row. too_many_attempts is always written (at most once per account
+// and window).
+//
+// COMPLIANCE MAPPING:
+// - NIST 800-53: AU-2 / AU-3 (Event Logging / Content) — failed sign-in: reason, source, target account
+// - NIST 800-53: AU-4 (Audit Log Storage Capacity) — failure rows bounded per window
+func (h *Handler) auditLoginFailure(r *http.Request, action, reason string, uid *uuid.UUID, meta map[string]any) {
+	if h.Audit == nil {
+		return
+	}
+	h.failAudit.once.Do(func() { h.failAudit.limiter = newAuditLimiter(20, 200, 4096, time.Minute) })
+	ip := sourceIP(r)
+	ok, suppressed := h.failAudit.limiter.allow(ip, reason, time.Now())
+	if !ok {
+		if reason != "too_many_attempts" {
+			return
+		}
+		suppressed = h.failAudit.limiter.takeSuppressed()
+	}
+	meta["reason"] = reason
+	if len(suppressed) > 0 {
+		meta["suppressed"] = suppressed
+	}
+	label, tt := "anonymous", "auth"
+	p := dbq.InsertAuditLogParams{Action: action, ActorLabel: &label, TargetType: &tt, Success: false}
+	if uid != nil {
+		t := uid.String()
+		p.TargetID = &t
+	}
+	if ip != "" {
+		p.ActorIP = &ip
+	}
+	if b, err := json.Marshal(meta); err == nil {
+		p.MetadataJson = b
+	}
+	if err := h.Audit.InsertAuditLog(r.Context(), p); err != nil {
+		slog.Error("audit_write_failed", "action", action, "err", err.Error())
+	}
 }

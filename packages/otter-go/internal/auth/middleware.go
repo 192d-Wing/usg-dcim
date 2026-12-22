@@ -16,6 +16,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -23,6 +24,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
 	"github.com/usg-dcim/packages/otter-go/internal/httpx"
@@ -99,8 +101,9 @@ type Querier interface {
 //  2. Verify HS256 signature against primary or any rotated secret.
 //  3. Reject if exp passed (jwt lib enforces this for us).
 //  4. Reject if jti is in revoked_jtis and not yet pruned.
-//  5. Build capabilities = user_role caps ∪ oidc-mapped caps.
-//  6. Inject Principal into r.Context().
+//  5. Reject if the user is disabled or gone.
+//  6. Build capabilities = user_role caps ∪ oidc-mapped caps.
+//  7. Inject Principal into r.Context().
 func Verifying(log *slog.Logger, q Querier, cfg VerifierConfig) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -139,6 +142,18 @@ func Verifying(log *slog.Logger, q Querier, cfg VerifierConfig) func(http.Handle
 				httpx.Error(w, http.StatusUnauthorized, "session revoked")
 				return
 			}
+			// COMPLIANCE MAPPING:
+			// - NIST 800-53: AC-2(3) (Disable Accounts) — disabling a user ends their open sessions
+			user, err := q.GetUser(r.Context(), claims.Subject)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				log.Error("user_check_failed", "err", err.Error())
+				httpx.Error(w, http.StatusServiceUnavailable, "auth backend unavailable")
+				return
+			}
+			if err != nil || !user.IsActive {
+				httpx.Error(w, http.StatusUnauthorized, "account disabled or removed")
+				return
+			}
 			caps, err := resolveCaps(r.Context(), q, claims)
 			if err != nil {
 				log.Error("caps_resolve_failed", "err", err.Error())
@@ -174,8 +189,7 @@ func Verifying(log *slog.Logger, q Querier, cfg VerifierConfig) func(http.Handle
 }
 
 // resolveCaps unions user-assigned and IdP-mapped capability codes.
-// Empty IdP roles claim means we only resolve via user_roles; missing
-// user (race with delete) means we only resolve via IdP roles.
+// An empty IdP roles claim means we only resolve via user_roles.
 func resolveCaps(ctx context.Context, q Querier, c *SessionClaims) ([]string, error) {
 	seen := map[string]struct{}{}
 	add := func(codes []string) {

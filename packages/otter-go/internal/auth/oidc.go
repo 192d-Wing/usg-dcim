@@ -2,10 +2,11 @@
 // id_token verification, user upsert, session JWT minting.
 //
 // Mirrors packages/otter/src/dcim/api/auth.py:
-//   /oidc/login    → 302 to issuer's authorization_endpoint
-//   /oidc/callback → exchange code for tokens, verify id_token (incl.
-//                    nonce), upsert user, mint and return session JWT
-//   /oidc/logout   → 302 to issuer's end_session_endpoint
+//
+//	/oidc/login    → 302 to issuer's authorization_endpoint
+//	/oidc/callback → exchange code for tokens, verify id_token (incl.
+//	                 nonce), upsert user, mint and return session JWT
+//	/oidc/logout   → 302 to issuer's end_session_endpoint
 //
 // Refresh-token persistence and the /auth/refresh endpoint are deferred
 // to PR 37 — that flow needs the Fernet-equivalent encrypt path that
@@ -36,6 +37,10 @@ type OIDCConfig struct {
 	// MFAAMRValues lists which amr claim entries (RFC 8176) count as
 	// satisfying the deployment's MFA policy. "mfa", "otp", "hwk", ...
 	MFAAMRValues []string
+	// GroupsAsRoles also accepts the id_token's `groups` as role names.
+	// Off by default: whoever manages groups at the IdP could otherwise
+	// grant a mapped DCIM role by naming a group after it.
+	GroupsAsRoles bool
 }
 
 // OIDC bundles the discovery doc, verifier, and oauth2 client built
@@ -139,12 +144,14 @@ func (o *OIDC) EndSessionURL(idTokenHint, postLogoutRedirectURI string) string {
 // CallbackResult is what the /oidc/callback handler hands back to the
 // caller for JWT minting + user upsert.
 type CallbackResult struct {
-	Subject  string
-	Email    string
-	Name     string
-	IDToken  string
-	IdpRoles []string
-	MFA      bool
+	Subject string
+	Email   string
+	// EmailVerified is the IdP's email_verified claim for Email.
+	EmailVerified bool
+	Name          string
+	IDToken       string
+	IdpRoles      []string
+	MFA           bool
 }
 
 // HandleCode performs the code→tokens→id_token-verify chain. nonce
@@ -180,27 +187,40 @@ func (o *OIDC) HandleCode(ctx context.Context, code, nonce, callback string) (*C
 	}
 	sub, _ := claims["sub"].(string)
 	email, _ := claims["email"].(string)
+	emailVerified, _ := claims["email_verified"].(bool)
 	if email == "" {
+		// A username is not proof of owning an address.
 		email, _ = claims["preferred_username"].(string)
+		emailVerified = false
 	}
 	if sub == "" || email == "" {
 		return nil, errors.New("oidc claims missing sub/email")
 	}
 	name, _ := claims["name"].(string)
 	return &CallbackResult{
-		Subject:  sub,
-		Email:    email,
-		Name:     name,
-		IDToken:  rawIDToken,
-		IdpRoles: extractIdpRoles(claims),
-		MFA:      mfaSatisfied(claims, o.cfg.MFAAMRValues),
+		Subject:       sub,
+		Email:         email,
+		EmailVerified: emailVerified,
+		Name:          name,
+		IDToken:       rawIDToken,
+		IdpRoles:      o.idpRoles(claims),
+		MFA:           mfaSatisfied(claims, o.cfg.MFAAMRValues),
 	}, nil
 }
 
-// extractIdpRoles mirrors Python _extract_idp_roles. Covers Keycloak
-// (realm_access.roles + resource_access.<client>.roles), Okta/ADFS
-// (groups, roles). Returns deduped sorted slice for stable JWT shape.
-func extractIdpRoles(claims map[string]any) []string {
+func (o *OIDC) idpRoles(claims map[string]any) []string {
+	return extractIdpRoles(claims, o.cfg.ClientID, o.cfg.GroupsAsRoles)
+}
+
+// extractIdpRoles returns the role names an id_token asserts, deduped and
+// sorted: Keycloak realm_access.roles and resource_access.<clientID>.roles,
+// the top-level roles claim (e.g. Entra app roles), and groups when enabled.
+// Roles of other clients are ignored: their administrators must not be
+// able to grant DCIM access.
+//
+// COMPLIANCE MAPPING:
+// - NIST 800-53: AC-6 (Least Privilege) — only realm roles and this client's own roles are honored by default
+func extractIdpRoles(claims map[string]any, clientID string, groups bool) []string {
 	seen := map[string]struct{}{}
 	add := func(v any) {
 		if arr, ok := v.([]any); ok {
@@ -215,13 +235,13 @@ func extractIdpRoles(claims map[string]any) []string {
 		add(ra["roles"])
 	}
 	if rsa, ok := claims["resource_access"].(map[string]any); ok {
-		for _, v := range rsa {
-			if block, ok := v.(map[string]any); ok {
-				add(block["roles"])
-			}
+		if block, ok := rsa[clientID].(map[string]any); ok {
+			add(block["roles"])
 		}
 	}
-	add(claims["groups"])
+	if groups {
+		add(claims["groups"])
+	}
 	add(claims["roles"])
 	out := make([]string, 0, len(seen))
 	for s := range seen {

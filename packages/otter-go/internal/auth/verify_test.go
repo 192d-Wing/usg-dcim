@@ -41,8 +41,11 @@ func (f *fakeQ) IsJtiRevoked(_ context.Context, _ string) (bool, error) {
 	f.jtiCheckCalls++
 	return f.revoked, nil
 }
-func (f *fakeQ) GetUser(_ context.Context, _ uuid.UUID) (dbq.User, error) {
+func (f *fakeQ) GetUser(_ context.Context, id uuid.UUID) (dbq.User, error) {
 	f.getCalls++
+	if f.user.ID == uuid.Nil && f.userErr == nil {
+		return dbq.User{ID: id, IsActive: true}, nil // unset: an ordinary active user
+	}
 	return f.user, f.userErr
 }
 func (f *fakeQ) GetUserByEmail(_ context.Context, _ string) (dbq.User, error) {

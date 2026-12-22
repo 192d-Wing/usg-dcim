@@ -53,4 +53,23 @@ test.describe('login page', () => {
     await expect(page.locator('a[href="/sites"]').first()).toBeVisible();
     await expect(page).not.toHaveURL(/\/login/);
   });
+
+  for (const sso of [true, false]) {
+    test(`local login turned off (sso: ${sso}): no password form is offered`, async ({ page }) => {
+      await page.route('**/auth/methods', (r) =>
+        r.fulfill({ json: { local: false, sso, sso_login_url: '/x' } }));
+      await page.goto('/login');
+      await expect(page.getByRole('button', { name: /E-ICAM/i })).toHaveCount(sso ? 1 : 0);
+      await expect(page.getByText('No sign-in method is available')).toHaveCount(sso ? 0 : 1);
+      await expect(page.getByLabel('Password')).toHaveCount(0);
+      await expect(page.getByText('Use local credentials')).toHaveCount(0);
+    });
+  }
+
+  test('a refused SSO sign-in shows the reason', async ({ page }) => {
+    await page.route('**/auth/oidc/callback**', (r) =>
+      r.fulfill({ status: 403, json: { detail: 'account disabled' } }));
+    await page.goto('/login/callback?code=x');
+    await expect(page.getByText('account disabled').first()).toBeVisible();
+  });
 });
