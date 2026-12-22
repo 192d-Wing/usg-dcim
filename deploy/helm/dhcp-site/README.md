@@ -41,6 +41,44 @@ the LB-pinned endpoint.
   `Secret` containing Kea's basic-auth CSV.
 - Optional TLS Secret (`tls.crt` + `tls.key`) for HTTPS Kea REST.
 
+## Kea requirements for DCIM push and diff
+
+DCIM pushes scopes with Kea commands. Each DHCP daemon it pushes to
+needs two hook libraries in its own config (`Dhcp4` / `Dhcp6`, not the
+Control Agent's):
+
+```json
+"hooks-libraries": [
+  { "library": "/usr/lib/kea/hooks/libdhcp_subnet_cmds.so" },
+  { "library": "/usr/lib/kea/hooks/libdhcp_host_cmds.so" }
+]
+```
+
+| Library | Used for | Without it |
+|---|---|---|
+| `subnet_cmds` | Subnets, pools, options | Push fails with status `unsupported`. |
+| `host_cmds` | Reservations | A scope with reservations gets its subnet, but the push reports `unsupported` and sends no reservations. Diff cannot read them, so it never reports `in_sync`. |
+
+- **Version.** DCIM's reservation commands need Kea 2.4 or later. Both
+  libraries are part of the open source Kea 3.0 images; in older releases,
+  including the 2.6.1 images this chart defaults to, ISC shipped them
+  separately to subscribers. Tested with Kea 3.0.0. The library path
+  depends on the image.
+- **No hosts database is needed.** DCIM keeps reservations in Kea's
+  running configuration (`operation-target: memory`) and saves them with
+  `config-write`. It does not read or change reservations in a hosts
+  database.
+- **The config file must be writable by Kea.** Otherwise `config-write`
+  fails, the push reports an error, and a restart undoes the change. This
+  chart mounts `/etc/kea` read-only from a ConfigMap, so that is what
+  happens with it as it stands.
+- **One daemon per `kea_url`.** A push changes only the daemon that
+  answers it. With more than one replica behind the address, as with this
+  chart's default `replicaCount: 2`, the others do not get the change.
+- **DCIM owns every subnet it pushes.** Reservations added to such a
+  subnet outside DCIM show up as drift, and the next push removes them,
+  including ones DCIM cannot express (by client ID, circuit ID or flex ID).
+
 ## What this chart does NOT do
 
 - **Generate Kea config.** PR 72 mounts what the operator provides.

@@ -13,7 +13,7 @@ import (
 // sameItems reports whether the two lists describe the same items in any
 // order. Each DCIM item must pair with a Kea item of its own, and none
 // may be left over on either side. nil and an empty list are the same.
-func sameItems(dcim, kea any) bool {
+func sameItems(dcim, kea any, sameItem func(dcim, kea map[string]any) bool) bool {
 	want, okWant := itemsOf(dcim)
 	got, okGot := itemsOf(kea)
 	if !okWant || !okGot || len(want) != len(got) {
@@ -70,8 +70,8 @@ func itemsOf(v any) ([]map[string]any, bool) {
 	return nil, false
 }
 
-// sameItem compares only the keys DCIM set on the item.
-func sameItem(dcim, kea map[string]any) bool {
+// sameAuthoredKeys compares only the keys DCIM set on the item.
+func sameAuthoredKeys(dcim, kea map[string]any) bool {
 	for key, want := range dcim {
 		got := kea[key]
 		var same bool

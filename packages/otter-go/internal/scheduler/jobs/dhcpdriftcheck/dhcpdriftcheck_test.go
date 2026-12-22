@@ -262,6 +262,9 @@ func (f *driftedFake) GetDhcpServerForPush(_ context.Context, _ uuid.UUID) (dbq.
 
 type driftedKea struct{ resp []byte }
 
+func (driftedKea) ReservationGetAll(context.Context, int32, int64) ([]byte, error) {
+	return []byte(`[{"result":3,"text":"0 host(s) found.","arguments":{"hosts":[]}}]`), nil
+}
 func (k driftedKea) Subnet4Get(_ context.Context, _ int64) ([]byte, error) { return k.resp, nil }
 func (k driftedKea) Subnet6Get(_ context.Context, _ int64) ([]byte, error) { return k.resp, nil }
 

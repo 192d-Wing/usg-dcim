@@ -157,7 +157,20 @@ func (k *fakeKea) Subnet6Get(_ context.Context, _ int64) ([]byte, error) {
 	return k.get(k.get6Resp, k.get6Err)
 }
 func (k *fakeKea) ConfigWrite(_ context.Context, _ []string) ([]byte, error) {
+	if k.writeResp == nil && k.writeErr == nil {
+		return k.write([]byte(`[{"result":0}]`), nil)
+	}
 	return k.write(k.writeResp, k.writeErr)
+}
+
+func (k *fakeKea) ReservationGetAll(context.Context, int32, int64) ([]byte, error) {
+	return []byte(`[{"result":3,"text":"0 host(s) found.","arguments":{"hosts":[]}}]`), nil
+}
+func (k *fakeKea) ReservationAdd(context.Context, int32, map[string]any) ([]byte, error) {
+	panic("unexpected reservation-add")
+}
+func (k *fakeKea) ReservationDel(context.Context, int32, int64, string, string) ([]byte, error) {
+	panic("unexpected reservation-del")
 }
 
 // recordingAudit captures InsertAuditLog calls. The audit.Record

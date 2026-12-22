@@ -1,10 +1,10 @@
 // Package keatest is an in-memory stand-in for a Kea server with the
-// subnet_cmds hook loaded, for use in tests. Unlike a stub that replays
+// subnet_cmds and host_cmds hooks loaded, for use in tests. Unlike a stub that replays
 // a canned response, it keeps state, enforces the rules Kea enforces and
 // answers in the formats Kea answers in.
 //
 // The behaviour is taken from Kea 3.0.0 (subnet_cmds.cc, pool.cc,
-// cfg_option.cc, subnet.cc) and checked against a running server:
+// cfg_option.cc, subnet.cc, host.cc, host_cmds) and checked against a running server:
 // contract_test.go runs the same assertions against this fake and,
 // when KEA_TEST_URL4 / KEA_TEST_URL6 are set, against a real Kea.
 package keatest
@@ -30,8 +30,12 @@ const (
 // Server is an http.Handler that answers Kea's JSON commands. The zero
 // value is ready to use and holds no subnets.
 type Server struct {
+	NoHostCmds      bool // host_cmds is not loaded
+	FailConfigWrite bool // the config file cannot be written
+
 	mu       sync.Mutex
-	subnets  map[string][]map[string]any // "subnet4" / "subnet6" → stored subnets, in Kea's format
+	subnets  map[string][]map[string]any             // "subnet4" / "subnet6" → stored subnets, in Kea's format
+	hosts    map[string]map[float64][]map[string]any // "4" / "6" → subnet id → hosts, in Kea's format
 	commands []string
 }
 
@@ -45,6 +49,7 @@ func (s *Server) Commands() []string {
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Command   string         `json:"command"`
+		Service   []string       `json:"service"`
 		Arguments map[string]any `json:"arguments"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -53,7 +58,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	s.commands = append(s.commands, req.Command)
-	resp := s.handle(req.Command, req.Arguments)
+	var resp map[string]any
+	if op, ok := strings.CutPrefix(req.Command, "reservation-"); ok && !s.NoHostCmds && len(req.Service) == 1 {
+		resp = s.handleHost(strings.TrimPrefix(req.Service[0], "dhcp"), op, req.Arguments)
+	} else {
+		resp = s.handle(req.Command, req.Arguments)
+	}
 	s.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode([]any{resp})
@@ -62,6 +72,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handle(command string, args map[string]any) map[string]any {
 	if s.subnets == nil {
 		s.subnets = map[string][]map[string]any{}
+	}
+	if command == "config-write" && s.FailConfigWrite {
+		return answer(resultError, "Error during config-write: Unable to open file /etc/kea/kea.conf for writing", nil)
 	}
 	if command == "config-write" {
 		return answer(resultSuccess, "Configuration written successful", nil)
@@ -84,6 +97,7 @@ func (s *Server) handle(command string, args map[string]any) map[string]any {
 		id, _ := args["id"].(float64)
 		if i := s.indexByID(family, id); i >= 0 {
 			s.subnets[family] = slices.Delete(s.subnets[family], i, i+1)
+			delete(s.hosts[strings.TrimPrefix(family, "subnet")], id)
 			return answer(resultSuccess, "subnet deleted", nil)
 		}
 		return answer(resultEmpty, fmt.Sprintf("no subnet with id %v found", id), nil)

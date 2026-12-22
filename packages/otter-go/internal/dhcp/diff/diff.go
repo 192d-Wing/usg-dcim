@@ -7,7 +7,9 @@
 //   - missing_from_kea — DCIM has an id but Kea returns result=3
 //   - in_sync          — DCIM == Kea on every authored field
 //   - drifted          — delta dict says what changed
-//   - error            — transport failure or unexpected Kea response
+//   - error            — transport failure or unexpected Kea response,
+//     or everything that could be read matches but the reservations could
+//     not be read (host_cmds hook not loaded)
 //
 // `missing_from_kea` is the cue to call push.PushScope; `drifted`
 // surfaces a per-key delta the operator decides what to do with.
@@ -32,6 +34,7 @@ import (
 
 	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
 	"github.com/usg-dcim/packages/otter-go/internal/dhcp/bundle"
+	"github.com/usg-dcim/packages/otter-go/internal/dhcp/hosts"
 	"github.com/usg-dcim/packages/otter-go/internal/dhcp/kea"
 )
 
@@ -58,10 +61,9 @@ const unexpectedShapeFmt = "unexpected Kea response: %s"
 // listFields are the keys compared item by item, in any order; see
 // sameItems.
 var listFields = map[string]bool{
-	"pools":        true,
-	"pd-pools":     true,
-	"option-data":  true,
-	"reservations": true,
+	"pools":       true,
+	"pd-pools":    true,
+	"option-data": true,
 }
 
 // Querier is the slim DB surface diff needs. *dbq.Queries
@@ -75,11 +77,12 @@ type Querier interface {
 }
 
 // KeaClient is the slim view of *kea.Client diff uses — just the
-// two subnet-get methods. Defined here (not imported from push) so
+// read commands. Defined here (not imported from push) so
 // the diff package has no compile-time dependency on push.
 type KeaClient interface {
 	Subnet4Get(ctx context.Context, subnetID int64) ([]byte, error)
 	Subnet6Get(ctx context.Context, subnetID int64) ([]byte, error)
+	ReservationGetAll(ctx context.Context, ipFamily int32, subnetID int64) ([]byte, error)
 }
 
 // KeaClientBuilder mirrors push.KeaClientBuilder. Production wires
@@ -164,14 +167,31 @@ func DiffScope(ctx context.Context, q Querier, build KeaClientBuilder, scopeID u
 			Status: parseStatus, DCIMSubnet: dcimSubnet, Error: parseErr,
 		}, nil
 	}
+	// subnetN-get never includes reservations, so fetch them separately
+	// and show them where DCIM renders its own.
+	unchecked := ""
+	if reservations, err := fetchReservations(ctx, client, scope.IPFamily, int64(*scope.KeaSubnetID)); err != nil {
+		unchecked = fmt.Sprintf("reservations not compared: %s", err)
+	} else {
+		keaSubnet["reservations"] = reservations
+	}
 	delta := DiffSubnetObjects(dcimSubnet, keaSubnet)
+	if unchecked != "" {
+		delete(delta, "reservations") // unknown, which is not the same as different
+	} else if rendered, _ := dcimSubnet["reservations"].([]map[string]any); hosts.Skipped(scope.ReservationsJSON, len(rendered)) > 0 {
+		unchecked = "some reservations in DCIM have no address or identifier, so Kea cannot have them"
+	}
 	status := StatusInSync
-	if len(delta) > 0 {
+	switch {
+	case len(delta) > 0:
 		status = StatusDrifted
+	case unchecked != "":
+		status = StatusError
 	}
 	return Result{
 		ScopeID: scope.ID, KeaSubnetID: scope.KeaSubnetID,
 		Status: status, DCIMSubnet: dcimSubnet, KeaSubnet: keaSubnet, Delta: delta,
+		Error: unchecked,
 	}, nil
 }
 
@@ -195,6 +215,14 @@ func fetchKeaSubnet(ctx context.Context, client KeaClient, ipFamily int32, subne
 		return client.Subnet4Get(ctx, subnetID)
 	}
 	return client.Subnet6Get(ctx, subnetID)
+}
+
+func fetchReservations(ctx context.Context, client KeaClient, ipFamily int32, subnetID int64) ([]map[string]any, error) {
+	resp, err := client.ReservationGetAll(ctx, ipFamily, subnetID)
+	if err != nil {
+		return nil, fmt.Errorf("transport_error: %w", err)
+	}
+	return hosts.Parse(resp)
 }
 
 func loadTemplate(ctx context.Context, q Querier, templateID *uuid.UUID) (*dbq.DhcpScopeTemplate, error) {
@@ -258,16 +286,18 @@ func ExtractKeaSubnet(raw []byte, ipFamily int32) (map[string]any, Status, strin
 // present in DCIM but missing in Kea is reported as
 // {"dcim": X, "kea": nil}. Empty return = no drift.
 //
-// Kea never returns reservations from subnetN-get, so a scope that has
-// any always shows them here: DCIM cannot confirm that Kea has them.
+// Kea never returns reservations from subnetN-get; DiffScope adds them to
+// kea before calling this.
 func DiffSubnetObjects(dcim, kea map[string]any) map[string]any {
 	delta := map[string]any{}
 	for key, dcimVal := range dcim {
 		keaVal := kea[key]
 		var same bool
 		switch {
+		case key == "reservations":
+			same = sameItems(dcimVal, keaVal, hosts.Same)
 		case listFields[key]:
-			same = sameItems(dcimVal, keaVal)
+			same = sameItems(dcimVal, keaVal, sameAuthoredKeys)
 		case key == "subnet":
 			same = sameText(dcimVal, keaVal, parsePrefix)
 		default:

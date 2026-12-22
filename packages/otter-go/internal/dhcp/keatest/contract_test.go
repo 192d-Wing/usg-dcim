@@ -3,10 +3,10 @@ package keatest_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -63,6 +63,7 @@ type env struct {
 	t   *testing.T
 	db  *store
 	kea *kea.Client
+	srv *keatest.Server // nil on a real Kea
 }
 
 func (e *env) push() push.Result {
@@ -121,13 +122,18 @@ func (e *env) removeFromKea() {
 
 // forEachKea runs fn against the fake, and against a real server when
 // KEA_TEST_URL4 / KEA_TEST_URL6 name one. The real server must be
-// disposable, have the subnet_cmds hook loaded and have no subnets.
+// disposable, have the subnet_cmds and host_cmds hooks loaded and have no
+// subnets.
 func forEachKea(t *testing.T, scope dbq.GetDhcpScopeForPushRow, fn func(*testing.T, *env)) {
-	run := func(name, url string) {
+	forEachKeaLike(t, &keatest.Server{}, "KEA_TEST_URL", scope, fn)
+}
+
+func forEachKeaLike(t *testing.T, fake *keatest.Server, envVar string, scope dbq.GetDhcpScopeForPushRow, fn func(*testing.T, *env)) {
+	run := func(name, url string, fake *keatest.Server) {
 		t.Run(name, func(t *testing.T) {
 			s := scope
 			s.ID, s.DhcpServerID, s.Enabled = uuid.New(), uuid.New(), true
-			e := &env{t: t, kea: kea.New(url, "", ""), db: &store{
+			e := &env{t: t, srv: fake, kea: kea.New(url, "", ""), db: &store{
 				scope:  s,
 				server: dbq.GetDhcpServerForPushRow{ID: s.DhcpServerID, KeaURL: url, Enabled: true},
 			}}
@@ -139,16 +145,12 @@ func forEachKea(t *testing.T, scope dbq.GetDhcpScopeForPushRow, fn func(*testing
 			fn(t, e)
 		})
 	}
-	srv := httptest.NewServer(&keatest.Server{})
+	srv := httptest.NewServer(fake)
 	t.Cleanup(srv.Close)
-	run("fake", srv.URL)
+	run("fake", srv.URL, fake)
 
-	realURL := os.Getenv("KEA_TEST_URL4")
-	if scope.IPFamily == 6 {
-		realURL = os.Getenv("KEA_TEST_URL6")
-	}
-	if realURL != "" {
-		run("real", realURL)
+	if realURL := os.Getenv(fmt.Sprintf("%s%d", envVar, scope.IPFamily)); realURL != "" {
+		run("real", realURL, nil)
 	}
 }
 
@@ -231,28 +233,5 @@ func TestPush_SubnetMissingFromKea_IsAddedBackWithSameID(t *testing.T) {
 			t.Errorf("history operation = %q, want add", op)
 		}
 		e.wantDiff(diff.StatusInSync)
-	})
-}
-
-// A direct push cannot carry reservations. It must say so everywhere the
-// outcome is recorded, and the diff must keep showing them.
-func TestPush_ReservationsNotSentAreReported(t *testing.T) {
-	bothFamilies(t, func(t *testing.T, e *env) {
-		e.db.scope.ReservationsJSON = json.RawMessage(`[{"mac":"00:11:22:33:44:55","ip":"10.0.0.20"}]`)
-		if e.db.scope.IPFamily == 6 {
-			e.db.scope.ReservationsJSON = json.RawMessage(`[{"duid":"01:02:03","ip":"2001:db8::20"}]`)
-		}
-		r := e.mustPush()
-		const want = "1 reservation not sent"
-		if !strings.Contains(r.Error, want) {
-			t.Errorf("Result.Error = %q, want it to contain %q", r.Error, want)
-		}
-		if h := e.db.history[0]; h.Status != "ok" || h.Error == nil || !strings.Contains(*h.Error, want) {
-			t.Errorf("history row does not report the reservation: %+v", h)
-		}
-		if p := e.db.lastPush.LastPushError; p == nil || !strings.Contains(*p, want) {
-			t.Errorf("last_push_error does not report the reservation: %v", p)
-		}
-		e.wantDiff(diff.StatusDrifted, "reservations")
 	})
 }

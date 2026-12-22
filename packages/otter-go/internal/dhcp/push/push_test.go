@@ -118,6 +118,16 @@ func (f *fakeKea) ConfigWrite(_ context.Context, services []string) ([]byte, err
 	return []byte(`[{"result":0}]`), nil
 }
 
+func (f *fakeKea) ReservationGetAll(context.Context, int32, int64) ([]byte, error) {
+	return []byte(`[{"result":3,"text":"0 host(s) found.","arguments":{"hosts":[]}}]`), nil
+}
+func (f *fakeKea) ReservationAdd(context.Context, int32, map[string]any) ([]byte, error) {
+	panic("unexpected reservation-add")
+}
+func (f *fakeKea) ReservationDel(context.Context, int32, int64, string, string) ([]byte, error) {
+	panic("unexpected reservation-del")
+}
+
 func builderReturning(fk *fakeKea) KeaClientBuilder {
 	return func(_ dbq.GetDhcpServerForPushRow) KeaClient { return fk }
 }

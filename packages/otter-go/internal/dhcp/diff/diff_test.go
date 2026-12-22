@@ -62,6 +62,10 @@ func (f *fakeKea) Subnet6Get(_ context.Context, id int64) ([]byte, error) {
 	return f.resp, f.rpcErr
 }
 
+func (f *fakeKea) ReservationGetAll(context.Context, int32, int64) ([]byte, error) {
+	return []byte(`[{"result":3,"text":"0 host(s) found.","arguments":{"hosts":[]}}]`), nil
+}
+
 func builderReturning(fk *fakeKea) KeaClientBuilder {
 	return func(_ dbq.GetDhcpServerForPushRow) KeaClient { return fk }
 }
@@ -263,13 +267,13 @@ func TestSameItems_OrderDoesNotMatter(t *testing.T) {
 		map[string]any{"name": "b", "code": float64(2)},
 		map[string]any{"name": "a", "code": float64(1)},
 	}
-	if !sameItems(a, b) {
+	if !sameItems(a, b, sameAuthoredKeys) {
 		t.Errorf("reordered list with same contents should compare equal as multiset")
 	}
 }
 
 func TestSameItems_NilAndEmptyListEqual(t *testing.T) {
-	if !sameItems(nil, []any{}) {
+	if !sameItems(nil, []any{}, sameAuthoredKeys) {
 		t.Errorf("nil and empty list should compare equal (Kea may omit empty optional)")
 	}
 }
@@ -312,7 +316,7 @@ func TestSameItems(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if got := sameItems(c.dcim, c.kea); got != c.want {
+			if got := sameItems(c.dcim, c.kea, sameAuthoredKeys); got != c.want {
 				t.Errorf("sameItems(%v, %v) = %v, want %v", c.dcim, c.kea, got, c.want)
 			}
 		})
