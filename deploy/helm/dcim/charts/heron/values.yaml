@@ -6,6 +6,9 @@ resources:
 service:
   type: ClusterIP
   port: 8443
+  # "Local" keeps the client's address, which networkPolicy.heronAllowedCIDRs
+  # needs. Only for type LoadBalancer or NodePort.
+  externalTrafficPolicy: ""
   # Plain-HTTP admin port for /healthz and /metrics. Separate listener
   # inside heron so probes and Prometheus don't need a client cert.
   adminPort: 8090

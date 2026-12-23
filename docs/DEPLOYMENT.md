@@ -215,7 +215,8 @@ mtls:
 - `ca_bundle` lists the CAs that issued the **server** certificates. It replaces
   the system's CAs, so it must cover both `ingest_url` and `telemetry_url`. Leave
   it out if the system already trusts them.
-- The API token is still required; the certificate is checked in addition to it.
+- The collector still needs its token; the certificate is checked in addition to
+  it.
 - The collector user must be able to read the files. The container image runs as
   UID 65532.
 - To renew, replace the certificate and key files. The collector reads them
@@ -226,10 +227,21 @@ mtls:
   or the telemetry URL is not `https`. Older versions ignored this block, so check
   it before you upgrade.
 
-`heron` has only a cluster-internal Service by default. To reach it from sites,
-set `heron.service.type` to `LoadBalancer`, as in
-[Cilium BGP exposure](#cilium-bgp-exposure-optional). TLS must end at `heron`
-itself, not at a proxy in front of it.
+By default only pods in the cluster can reach `heron`. To let sites reach it,
+expose the Service and list the networks their collectors connect from:
+
+```yaml
+heron:
+  service:
+    type: LoadBalancer
+    externalTrafficPolicy: Local   # keeps the collector's address
+networkPolicy:
+  heronAllowedCIDRs: ["203.0.113.0/24"]
+```
+
+If the sites are behind NAT, list the translated addresses. To advertise the
+Service's address, see [Cilium BGP exposure](#cilium-bgp-exposure-optional). TLS
+must end at `heron` itself, not at a proxy in front of it.
 
 ## Production (Kubernetes)
 

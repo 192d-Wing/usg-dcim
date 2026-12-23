@@ -19,4 +19,25 @@ spec:
   egress:
     - to:
         - namespaceSelector: {}
+{{- with .Values.networkPolicy.heronAllowedCIDRs }}
+---
+# Policies add up, so this opens heron's ingest port on top of the one above.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "dcim.fullname" $ }}-heron-sites
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: heron
+      app.kubernetes.io/instance: {{ $.Release.Name }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        {{- range . }}
+        - ipBlock: { cidr: {{ . | quote }} }
+        {{- end }}
+      ports:
+        - { protocol: TCP, port: 8443 }
+{{- end }}
 {{- end }}
