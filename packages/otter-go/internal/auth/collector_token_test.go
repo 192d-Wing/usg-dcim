@@ -45,26 +45,33 @@ func TestCollectorToken(t *testing.T) {
 					collector:    &dbq.GetCollectorByEnrollmentTokenRow{ID: id, SiteID: site, Activated: true},
 					collectorFor: hashAPIToken(token),
 				}
-				reached := false
+				var got *Principal
 				h := mw(q)(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-					reached = true
 					p, _ := From(r.Context())
-					if p.Collector == nil || p.Collector.ID != id || p.Collector.SiteID != site {
-						t.Errorf("wrong collector: %+v", p.Collector)
-					}
-					if len(p.Capabilities) != 1 || p.Capabilities[0] != "collectors:ingest:write" {
-						t.Errorf("capabilities %v", p.Capabilities)
-					}
+					got = &p
 				}))
 				req := httptest.NewRequest(tc.method, tc.path, nil)
 				req.Header.Set("Authorization", "Bearer "+tc.token)
 				rec := httptest.NewRecorder()
 				h.ServeHTTP(rec, req)
-				if rec.Code != tc.want || reached != (tc.want == 200) {
-					t.Errorf("got %d (handler reached: %v), want %d", rec.Code, reached, tc.want)
+				if rec.Code != tc.want || (got != nil) != (tc.want == 200) {
+					t.Fatalf("got %d (handler reached: %v), want %d", rec.Code, got != nil, tc.want)
+				}
+				if got != nil {
+					checkCollectorPrincipal(t, *got, id, site)
 				}
 			})
 		}
+	}
+}
+
+func checkCollectorPrincipal(t *testing.T, p Principal, id, site uuid.UUID) {
+	t.Helper()
+	if p.Collector == nil || p.Collector.ID != id || p.Collector.SiteID != site {
+		t.Errorf("wrong collector: %+v", p.Collector)
+	}
+	if len(p.Capabilities) != 1 || p.Capabilities[0] != capCollectorIngest {
+		t.Errorf("capabilities %v", p.Capabilities)
 	}
 }
 
