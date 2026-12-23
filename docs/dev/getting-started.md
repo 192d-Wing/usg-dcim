@@ -87,7 +87,7 @@ installs them.
 
 - **The whole application:** use the Helm chart. See
   [Helm + k3d smoke](../DEPLOYMENT.md#helm--k3d-smoke).
-- **The Go services without the API:** the raw manifests. See
+- **Without Helm:** the raw manifests. See
   [deploy/k8s/README.md](../../deploy/k8s/README.md), which also covers building
   images.
 
@@ -96,7 +96,7 @@ installs them.
 This stops the stack and **deletes the local database**:
 
 ```bash
-podman compose -f deploy/docker/docker-compose.yml down -v
+podman compose -f deploy/docker/docker-compose.yml --profile app --profile collector --profile sso down -v
 ```
 
 ## Troubleshooting
@@ -114,10 +114,6 @@ Read its last log line:
 
 `curl http://localhost:8000/readyz` returns `db unavailable` when the API cannot
 reach Postgres. Check that the container is up with `podman ps`.
-
-### The `finch` container exits
-
-Expected in compose: its nginx needs a host named `api`. Use `make finch`.
 
 ### The collector stays `pending`
 

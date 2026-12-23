@@ -15,11 +15,11 @@ test('an enrolled collector can sign in with its token until it is decommissione
   await form.getByRole('button', { name: /^Site/ }).click();
   await page.getByRole('option', { name: new RegExp(FIXTURES.siteCode) }).click();
   await form.getByLabel('Collector name').fill(name);
-  await form.getByRole('button', { name: 'Enroll & issue token' }).click();
+  await form.getByRole('button', { name: 'Enroll', exact: true }).click();
 
   const boot = page.getByRole('dialog', { name: 'Bootstrap the collector' });
-  const script = await boot.locator('pre').filter({ hasText: 'docker run' }).innerText();
-  const token = /^enroll_\S+$/m.exec(script)![0];
+  const token = /enroll_[\w-]+/.exec(await boot.innerText())![0];
+  const script = await boot.locator('pre').filter({ hasText: 'collector_id:' }).first().innerText();
   const id = /collector_id: (\S+)/.exec(script)![1];
   expect(script).toContain(`site_id: ${siteId}`);
   expect(script).toContain('api_token_file: /etc/dcim/token');

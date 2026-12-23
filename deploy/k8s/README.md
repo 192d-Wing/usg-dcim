@@ -10,26 +10,22 @@ This directory is for working without Helm:
 
 | Path | Contents |
 |---|---|
-| [`central/`](./central/) | Postgres, Redis, Keycloak, finch, heron, magpie, beagle and an nginx proxy |
+| [`central/`](./central/) | Postgres, Redis, Keycloak, the API, finch, heron, magpie, beagle and an nginx proxy |
 | [`site42/`](./site42/) | Example site: badger, CoreDNS (auth), Hickory (recursive) and GoBGP in one pod |
 | [`site-base/`](./site-base/) | A namespace only; nothing uses it |
 | [`kind-config.yaml`](./kind-config.yaml) | kind cluster with ports 80, 443 and 5353 mapped to the host |
 | [`scripts/`](./scripts/) | Helper scripts |
 
 > [!IMPORTANT]
-> `central/` has **no API**, scheduler or migration Job, unlike the chart. Two of
-> its pods do not start as shipped:
->
-> - `finch` exits until a Service named `api` exists.
-> - `nginx-proxy` waits for the `nginx-proxy-tls` Secret, and then exits until
->   the `hickory` Service from `site42/` exists.
+> `central/` has no scheduler (`otter-go-scheduler`), unlike the chart, and its
+> `nginx-proxy` pod waits until you create the `nginx-proxy-tls` Secret.
 >
 > The two sets of files are maintained separately and nothing compares them. If
 > you change one, check the other.
 
 ## Central stack
 
-You need Podman, kubectl, [kind](https://kind.sigs.k8s.io/) and Go. Run the
+You need Podman, kubectl and [kind](https://kind.sigs.k8s.io/). Run the
 commands from the repository root.
 
 ### 1. Create a cluster
@@ -50,12 +46,12 @@ The Go images are based on Iron Bank's UBI, which needs a login even to pull:
 podman login registry1.dso.mil
 ```
 
-`heron`, `magpie` and `beagle` use `packages/shared-go`, so they build from the
-repository root:
+Images that use `packages/shared-go` build from the repository root:
 
 ```bash
 podman build -t dcim-finch:dev packages/finch
 podman build -t dcim-badger:dev packages/badger
+podman build -t dcim-otter-go:dev -f packages/otter-go/Containerfile .
 podman build -t dcim-heron:dev -f packages/heron/Containerfile .
 podman build -t dcim-magpie:dev -f packages/magpie/Containerfile .
 podman build -t dcim-beagle:dev -f packages/beagle/Containerfile .
@@ -64,16 +60,14 @@ podman build -t dcim-beagle:dev -f packages/beagle/Containerfile .
 Then load them into the cluster:
 
 ```bash
-for name in finch badger heron magpie beagle; do
+for name in finch badger otter-go heron magpie beagle; do
   podman save "localhost/dcim-${name}:dev" -o "/tmp/dcim-${name}.tar"
   KIND_EXPERIMENTAL_PROVIDER=podman kind load image-archive "/tmp/dcim-${name}.tar" --name kind-cluster
   rm "/tmp/dcim-${name}.tar"
 done
 ```
 
-> [!NOTE]
-> `scripts/build-images.ps1` is meant to do both steps, but it builds `heron`,
-> `magpie` and `beagle` from their own directories, which fails.
+With PowerShell 7, `scripts/build-images.ps1` does both steps.
 
 ### 3. Deploy
 
@@ -82,28 +76,29 @@ kubectl apply -k deploy/k8s/central/
 kubectl get pods -n dcim -w
 ```
 
-`postgres`, `redis`, `keycloak`, `heron`, `magpie` and `beagle` should reach
-`Running`. Keycloak takes a minute or two.
+All pods except `nginx-proxy` should reach `Running`. The API pod applies the
+migrations first and retries until Postgres is up. Keycloak takes a minute or two.
 
-### 4. Run the API and frontend from source
+### 4. Create the first administrator and sign in
 
-Forward the datastores, each in its own terminal:
-
-```bash
-kubectl port-forward svc/postgres 5432:5432 -n dcim
-```
+Read [First administrator](../../docs/DEPLOYMENT.md#first-administrator), then
+create a local account:
 
 ```bash
-kubectl port-forward svc/redis 6379:6379 -n dcim
+printf 'New admin password: '; read -rs PW; echo
+printf '%s' "$PW" | kubectl -n dcim exec -i deploy/api -c api -- /otter-go-migrate -cmd bootstrap-admin -local-email you@example.mil
+unset PW
 ```
 
-Then follow [Start the stack](../../docs/dev/getting-started.md#start-the-stack)
-from step 2: migrations, first administrator, API, frontend.
+Forward the frontend and open <http://localhost:8081>:
 
-Keycloak here identifies itself as `https://keycloak.prod.dev.mil`, behind the
-nginx proxy. To try SSO, the compose setup in
-[SSO smoke](../../docs/DEPLOYMENT.md#sso-smoke-keycloak) is simpler. For the admin
-console (`admin` / `admin`), forward `svc/keycloak` port 8080.
+```bash
+kubectl port-forward svc/finch 8081:80 -n dcim
+```
+
+SSO is not set up here: Keycloak identifies itself as
+`https://keycloak.prod.dev.mil`, behind the nginx proxy. To try SSO, use the
+compose setup in [SSO smoke](../../docs/DEPLOYMENT.md#sso-smoke-keycloak).
 
 ### After a code change
 
@@ -118,8 +113,8 @@ kubectl rollout restart deployment/heron -n dcim
 
 The pod uses `hostNetwork` and `hostPID`, so DNS binds port 53 on the node. The
 collector needs a DCIM API that the pod can reach. The config uses
-`http://api.dcim.svc.cluster.local:8000`, which exists when the Helm chart is
-installed in the `dcim` namespace; otherwise change `ingest_url`.
+`http://api.dcim.svc.cluster.local:8000`, the API that `central/` or the Helm
+chart runs in the `dcim` namespace.
 
 1. In DCIM, create the site, its two DNS servers (one `auth`, one `recursive`)
    and a collector (**Collectors → Enroll collector**).
@@ -163,10 +158,10 @@ These need PowerShell 7 (`pwsh`):
 
 - `scripts/setup-tls.ps1` creates `nginx-proxy-tls`, and the two Secrets above if
   their files exist.
-- `scripts/enroll-site.ps1 -SiteCode CONUS-001` enrolls a collector through the
-  `api` Service, so it needs the Helm chart. It asks for a local
-  administrator's email and password. Its token is for collectors
-  that only poll devices; `site42` needs the API token from step 3.
+- `scripts/enroll-site.ps1 -SiteCode CONUS-001` enrolls a collector at an existing
+  site and creates its API token, in place of the collector in step 1 and the token
+  in step 3. It asks for a local administrator's
+  email and password.
 - `scripts/port-forward.ps1` forwards the nginx proxy to ports 80, 443 and 53.
 
 ## Troubleshooting
@@ -175,6 +170,7 @@ These need PowerShell 7 (`pwsh`):
 kubectl get pods -n dcim
 kubectl describe pod <pod-name> -n dcim
 kubectl logs <pod-name> -n dcim
+kubectl logs deploy/api -c migrate -n dcim
 kubectl exec -n dcim deploy/postgres -- pg_isready -U dcim
 ```
 

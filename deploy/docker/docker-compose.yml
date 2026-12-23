@@ -77,32 +77,60 @@ services:
       interval: 10s
       retries: 12
 
-  # snmpsim — synthetic SNMP agent so the collector loop has something
-  # real to poll without needing actual rack hardware. lextudio is the
-  # actively maintained fork of the original snmpsim project; tandrup's
-  # image is unmaintained as of 2022.
-  snmpsim:
-    image: lextudio/snmpsim:latest
+  # A plain net-snmp agent, so the collector has something to poll
+  # without rack hardware. Community `public`.
+  snmp-agent:
+    image: docker.io/library/alpine:3
     profiles: ["collector"]
     ports: ["1161:1161/udp"]
     command:
-      - "--agent-udpv4-endpoint=0.0.0.0:1161"
-      - "--data-dir=/usr/local/snmpsim/data"
-    healthcheck:
-      test: ["CMD-SHELL", "ps -ef | grep -v grep | grep snmpsim-command-responder || exit 1"]
-      interval: 10s
-      retries: 6
+      - sh
+      - -c
+      - apk add -q net-snmp && echo "rocommunity public" > /tmp/snmpd.conf && exec snmpd -f -Lo -C -c /tmp/snmpd.conf udp:1161
+
+  # ---- API and frontend in containers ----
+  # Opt-in with `--profile app`. Day-to-day development runs both from
+  # source. The otter-go image needs `podman login registry1.dso.mil`.
+  migrate:
+    build:
+      context: ../..
+      dockerfile: packages/otter-go/Containerfile
+    profiles: ["app"]
+    entrypoint: ["/otter-go-migrate"]
+    command: ["-cmd", "up"]
+    environment:
+      DCIM_POSTGRES_DSN: postgres://dcim:dcim@postgres:5432/dcim
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  # finch's nginx proxies /api/ to a host named `api`.
+  api:
+    build:
+      context: ../..
+      dockerfile: packages/otter-go/Containerfile
+    profiles: ["app"]
+    environment:
+      DCIM_POSTGRES_DSN_RAW: postgres://dcim:dcim@postgres:5432/dcim
+      DCIM_REDIS_DSN: redis://redis:6379/0
+      DCIM_JWT_SECRET: local-dev-only
+    ports: ["8000:8000"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis:   { condition: service_healthy }
 
   finch:
     build:
       context: ../../packages/finch
       dockerfile: Containerfile
-    ports: ["80:80"]
+    profiles: ["app"]
+    # Rootless Podman cannot publish ports below 1024.
+    ports: ["8081:80"]
+    depends_on: [api]
 
   # ---- Go services (Tier 1 perf migrations) ----
   # All three default to off; bring them up with `--profile go-services`.
-  # When enabled, point collectors at go-ingest:8100 instead of api:8000
-  # for /v1/ingest/telemetry — same wire format, same auth model.
+  # When enabled, point collectors at heron:8100 instead of the API
+  # for /api/v1/ingest/telemetry — same wire format, same auth model.
   heron:
     build:
       context: ../..
@@ -148,29 +176,25 @@ services:
     depends_on:
       postgres: { condition: service_healthy }
 
-  # collector service uses packages/badger. The Python collector
-  # (../../collector) is deprecated and kept in tree as reference / for
-  # emergency rollback; flip the build context back to it and re-add
-  # PYTHONUNBUFFERED if you need to revert mid-cutover. CMD argument
-  # `-config` points at the same /etc/dcim/collector.yaml the Python
-  # binary read, and the YAML surface is byte-compatible per Phase 1–4.
+  # Site collector. Fill in collector-config.yaml (or point
+  # COLLECTOR_CONFIG at a copy) and save its enroll_ token in
+  # collector-token, which Git ignores.
   badger:
     build:
       context: ../../packages/badger
       dockerfile: Containerfile
-    profiles: ["collector"]   # opt-in: `docker compose --profile collector up`
+    profiles: ["collector"]
     command: ["-config", "/etc/dcim/collector.yaml"]
     volumes:
-      - ./collector-config.yaml:/etc/dcim/collector.yaml:ro
+      - ${COLLECTOR_CONFIG:-./collector-config.yaml}:/etc/dcim/collector.yaml:ro
+      - ${COLLECTOR_TOKEN:-./collector-token}:/etc/dcim/token:ro
       - collector-buffer:/var/lib/dcim-collector
     extra_hosts:
-      # Route the FQDN at host-gateway so the compose collector dials
-      # the same URL the out-of-compose site collectors use. Avoids
-      # depending on the host's upstream DNS being reachable from the
-      # docker network — same pattern as keycloak.prod.dev.mil on api.
-      - "go-ingest.infra.prod.dcim.mil:host-gateway"
+      # Reaches the API on the host's port 8000, whether it runs from
+      # source or in the `app` profile.
+      - "host.containers.internal:host-gateway"
     depends_on:
-      snmpsim: { condition: service_started }
+      snmp-agent: { condition: service_started }
 
 volumes:
   pgdata:
