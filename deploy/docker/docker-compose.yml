@@ -177,8 +177,8 @@ services:
       postgres: { condition: service_healthy }
 
   # Site collector. Fill in collector-config.yaml (or point
-  # COLLECTOR_CONFIG at a copy) and save a dcim_ API token with
-  # collectors:ingest:write in collector-token, which Git ignores.
+  # COLLECTOR_CONFIG at a copy) and save its enroll_ token in
+  # collector-token, which Git ignores.
   badger:
     build:
       context: ../../packages/badger

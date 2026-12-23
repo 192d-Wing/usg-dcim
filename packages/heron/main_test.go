@@ -125,3 +125,14 @@ func TestHypertableRows_BatchMetadataPropagates(t *testing.T) {
 		}
 	}
 }
+
+func TestKeepAssets_DropsOtherSites(t *testing.T) {
+	b := mkBatch([]sample{mkSample("a", 1, nil), mkSample("b", 2, nil), mkSample("c", 3, nil)})
+	own := map[uuid.UUID]bool{b.Samples[0].AssetID: true, b.Samples[2].AssetID: true}
+	if n := keepAssets(b, own); n != 1 {
+		t.Errorf("rejected %d, want 1", n)
+	}
+	if len(b.Samples) != 2 || b.Samples[0].Metric != "a" || b.Samples[1].Metric != "c" {
+		t.Errorf("wrong samples kept: %+v", b.Samples)
+	}
+}

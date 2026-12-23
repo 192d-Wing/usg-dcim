@@ -13,6 +13,16 @@ import (
 	"github.com/google/uuid"
 )
 
+const activateCollectorToken = `-- name: ActivateCollectorToken :exec
+UPDATE collectors SET enrollment_activated_at = NOW()
+WHERE id = $1 AND enrollment_activated_at IS NULL
+`
+
+func (q *Queries) ActivateCollectorToken(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, activateCollectorToken, id)
+	return err
+}
+
 const countCollectors = `-- name: CountCollectors :one
 SELECT count(*)::bigint FROM collectors
 WHERE ($1::uuid IS NULL OR site_id = $1)
@@ -77,6 +87,61 @@ func (q *Queries) GetCollector(ctx context.Context, id uuid.UUID) (GetCollectorR
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const getCollectorByEnrollmentToken = `-- name: GetCollectorByEnrollmentToken :one
+SELECT id, site_id, (enrollment_activated_at IS NOT NULL)::bool AS activated
+FROM collectors
+WHERE enrollment_token_hash = $1::text
+  AND enabled
+  AND status <> 'decommissioned'
+  AND (enrollment_activated_at IS NOT NULL OR created_at > NOW() - INTERVAL '1 hour')
+`
+
+type GetCollectorByEnrollmentTokenRow struct {
+	ID        uuid.UUID `json:"id"`
+	SiteID    uuid.UUID `json:"site_id"`
+	Activated bool      `json:"activated"`
+}
+
+// Resolves an enroll_ token to its collector. Disabled and decommissioned
+// collectors do not match, nor does a token that was not used within an
+// hour of enrollment. heron runs the same query; keep them in step.
+func (q *Queries) GetCollectorByEnrollmentToken(ctx context.Context, tokenHash string) (GetCollectorByEnrollmentTokenRow, error) {
+	row := q.db.QueryRow(ctx, getCollectorByEnrollmentToken, tokenHash)
+	var i GetCollectorByEnrollmentTokenRow
+	err := row.Scan(&i.ID, &i.SiteID, &i.Activated)
+	return i, err
+}
+
+const listAssetIDsInSite = `-- name: ListAssetIDsInSite :many
+SELECT id FROM assets
+WHERE site_id = $1 AND id = ANY($2::uuid[])
+`
+
+type ListAssetIDsInSiteParams struct {
+	SiteID   uuid.UUID   `json:"site_id"`
+	AssetIDs []uuid.UUID `json:"asset_ids"`
+}
+
+func (q *Queries) ListAssetIDsInSite(ctx context.Context, arg ListAssetIDsInSiteParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listAssetIDsInSite, arg.SiteID, arg.AssetIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listCollectors = `-- name: ListCollectors :many

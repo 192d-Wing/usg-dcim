@@ -23,6 +23,11 @@ type fakeQ struct {
 	failOnSample int
 	// failOnUpsert simulates a freshness write failure on first call.
 	failOnUpsert bool
+	siteAssets   []uuid.UUID
+}
+
+func (f *fakeQ) ListAssetIDsInSite(_ context.Context, _ dbq.ListAssetIDsInSiteParams) ([]uuid.UUID, error) {
+	return f.siteAssets, nil
 }
 
 func (f *fakeQ) UpsertTelemetrySource(_ context.Context, a dbq.UpsertTelemetrySourceParams) error {
@@ -291,5 +296,49 @@ func TestIngest_TagsDefaultEmptyObject(t *testing.T) {
 	}
 	if string(f.samples[0].Tags) != "{}" {
 		t.Errorf("tags JSON: got %q, want %q (Python default_factory=dict)", string(f.samples[0].Tags), "{}")
+	}
+}
+
+func postAsCollector(h http.Handler, body string, id, site uuid.UUID) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "/ingest/telemetry", strings.NewReader(body))
+	h.ServeHTTP(rec, req.WithContext(auth.WithPrincipal(req.Context(), auth.Principal{
+		Capabilities: []string{capIngestWrite},
+		Collector:    &auth.CollectorIdentity{ID: id, SiteID: site},
+	})))
+	return rec
+}
+
+func TestCollectorToken_OnlyOwnIdentity(t *testing.T) {
+	body, sid, cid, assets := validBody(t)
+	for name, who := range map[string][2]uuid.UUID{
+		"other collector": {uuid.New(), sid},
+		"other site":      {cid, uuid.New()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &fakeQ{siteAssets: assets}
+			if rec := postAsCollector(mount(f, true), body, who[0], who[1]); rec.Code != http.StatusForbidden {
+				t.Fatalf("got %d, want 403", rec.Code)
+			}
+			if len(f.upserts)+len(f.samples) != 0 {
+				t.Error("rejected batch was written")
+			}
+		})
+	}
+}
+
+func TestCollectorToken_DropsAssetsOfOtherSites(t *testing.T) {
+	body, sid, cid, assets := validBody(t)
+	f := &fakeQ{siteAssets: assets[:1]}
+	rec := postAsCollector(mount(f, true), body, cid, sid)
+	var out ingestOut
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || rec.Code != http.StatusOK {
+		t.Fatalf("got %d %s (%v)", rec.Code, rec.Body.String(), err)
+	}
+	if out.Accepted != 1 || out.Rejected != 1 {
+		t.Errorf("got accepted=%d rejected=%d, want 1 and 1", out.Accepted, out.Rejected)
+	}
+	if len(f.upserts) != 1 || len(f.samples) != 1 || f.samples[0].AssetID != assets[0] {
+		t.Errorf("wrong rows written: %+v %+v", f.upserts, f.samples)
 	}
 }

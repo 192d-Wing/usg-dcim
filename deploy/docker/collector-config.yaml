@@ -8,7 +8,7 @@ heartbeat_interval_seconds: 30
 buffer_path: /var/lib/dcim-collector/buffer.db
 mtls:
   enabled: false
-# A dcim_ API token with collectors:ingest:write.
+# The enroll_ token shown when the collector was enrolled.
 api_token_file: /etc/dcim/token
 devices:
   # Replace asset_id with a real asset's ID.

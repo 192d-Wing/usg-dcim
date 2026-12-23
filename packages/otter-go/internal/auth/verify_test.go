@@ -25,6 +25,22 @@ type fakeQ struct {
 	gotIdpRoles   []string
 	getCalls      int
 	jtiCheckCalls int
+
+	collector    *dbq.GetCollectorByEnrollmentTokenRow
+	collectorFor string // token hash that resolves to collector
+	activated    []uuid.UUID
+	activateErr  error
+}
+
+func (f *fakeQ) GetCollectorByEnrollmentToken(_ context.Context, hash string) (dbq.GetCollectorByEnrollmentTokenRow, error) {
+	if f.collector == nil || hash != f.collectorFor {
+		return dbq.GetCollectorByEnrollmentTokenRow{}, pgx.ErrNoRows
+	}
+	return *f.collector, nil
+}
+func (f *fakeQ) ActivateCollectorToken(_ context.Context, id uuid.UUID) error {
+	f.activated = append(f.activated, id)
+	return f.activateErr
 }
 
 func (f *fakeQ) GetUserCapabilities(_ context.Context, _ uuid.UUID) ([]string, error) {

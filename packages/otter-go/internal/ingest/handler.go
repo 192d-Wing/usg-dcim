@@ -26,7 +26,9 @@ package ingest
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -42,6 +44,7 @@ const capIngestWrite = "collectors:ingest:write"
 type Querier interface {
 	UpsertTelemetrySource(ctx context.Context, arg dbq.UpsertTelemetrySourceParams) error
 	InsertTelemetrySample(ctx context.Context, arg dbq.InsertTelemetrySampleParams) error
+	ListAssetIDsInSite(ctx context.Context, arg dbq.ListAssetIDsInSiteParams) ([]uuid.UUID, error)
 }
 
 type Handler struct {
@@ -80,6 +83,7 @@ type batch struct {
 
 type ingestOut struct {
 	Accepted   int    `json:"accepted"`
+	Rejected   int    `json:"rejected,omitempty"`
 	Errors     bool   `json:"errors"`
 	ReceivedAt string `json:"received_at"`
 }
@@ -101,6 +105,23 @@ func (h *Handler) postTelemetry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	rejected := 0
+	if p, ok := auth.From(r.Context()); ok && p.Collector != nil {
+		if b.CollectorID != p.Collector.ID || b.SiteID != p.Collector.SiteID {
+			httpx.Error(w, http.StatusForbidden, "collector_id and site_id must be this collector's own")
+			return
+		}
+		var err error
+		if rejected, err = h.dropForeignSamples(r.Context(), &b); err != nil {
+			status, msg := httpx.Mapped(err)
+			httpx.Error(w, status, msg)
+			return
+		}
+		if rejected > 0 {
+			slog.Warn("telemetry_samples_rejected", "collector_id", b.CollectorID, "count", rejected, "reason", "asset not at the collector's site")
+		}
+	}
+
 	receivedAt := time.Now().UTC()
 	if err := h.upsertFreshness(r, b, receivedAt); err != nil {
 		status, msg := httpx.Mapped(err)
@@ -110,12 +131,43 @@ func (h *Handler) postTelemetry(w http.ResponseWriter, r *http.Request) {
 	written := h.insertSamples(r, b, receivedAt)
 
 	httpx.JSON(w, http.StatusOK, ingestOut{
-		Accepted: len(b.Samples), Errors: !written,
+		Accepted: len(b.Samples), Rejected: rejected, Errors: !written,
 		// Python uses datetime.isoformat(); RFC3339Nano matches modulo
 		// the trailing 'Z'-vs-'+00:00' nit. Charts/dashboards key off
 		// the value-shape not the byte form.
 		ReceivedAt: receivedAt.Format(time.RFC3339Nano),
 	})
+}
+
+// dropForeignSamples removes samples for assets that are not at the batch's
+// site and returns how many it removed. They are dropped rather than failing
+// the batch: a collector resends a failed batch forever, so one asset moved
+// to another site would otherwise block all of its telemetry.
+//
+// COMPLIANCE MAPPING:
+// - NIST 800-53: AC-3 (Access Enforcement) — a collector cannot write readings for another site
+func (h *Handler) dropForeignSamples(ctx context.Context, b *batch) (int, error) {
+	seen := map[uuid.UUID]bool{}
+	ids := []uuid.UUID{}
+	for _, s := range b.Samples {
+		if !seen[s.AssetID] {
+			seen[s.AssetID] = true
+			ids = append(ids, s.AssetID)
+		}
+	}
+	own, err := h.Q.ListAssetIDsInSite(ctx, dbq.ListAssetIDsInSiteParams{SiteID: b.SiteID, AssetIDs: ids})
+	if err != nil {
+		return 0, err
+	}
+	kept := b.Samples[:0]
+	for _, s := range b.Samples {
+		if slices.Contains(own, s.AssetID) {
+			kept = append(kept, s)
+		}
+	}
+	rejected := len(b.Samples) - len(kept)
+	b.Samples = kept
+	return rejected, nil
 }
 
 func validateBatch(b *batch) string {

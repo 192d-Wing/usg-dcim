@@ -15,7 +15,9 @@ telemetry_url: http://go-ingest.infra.prod.dcim.mil:8100
 heartbeat_interval_seconds: 30
 buffer_path: /var/lib/dcim-collector/buffer.db
 
-# Mounted file containing a dcim_<token> with collectors:ingest:write.
+# Mounted file containing the token shown when you enrolled the collector.
+# A collector that also serves DNS bundles needs an API token instead; see
+# deploy/docker/site-dns/README.md.
 # Whitespace is trimmed so `echo $token > /run/secrets/dcim_token`
 # works without further ceremony.
 api_token_file: /run/secrets/dcim_token

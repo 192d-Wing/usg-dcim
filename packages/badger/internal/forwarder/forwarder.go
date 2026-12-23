@@ -3,7 +3,7 @@
 //
 //   - Batches are POST'd to telemetry_url (or ingest_url) + /api/v1/ingest/telemetry
 //   - Heartbeat goes to ingest_url + /api/v1/collectors/<id>/heartbeat
-//   - Auth via Bearer dcim_<token> loaded from api_token_file
+//   - Auth via Bearer <enrollment or API token> loaded from api_token_file
 //   - 5xx / network errors trigger exponential backoff; 4xx is logged
 //     and the batch stays buffered (operator action required)
 package forwarder
@@ -156,6 +156,12 @@ func (f *Forwarder) sendBatch(ctx context.Context, rows []buffer.Row) ([]int64, 
 	defer resp.Body.Close()
 	switch {
 	case resp.StatusCode >= 200 && resp.StatusCode < 300:
+		var out struct {
+			Rejected int `json:"rejected"`
+		}
+		if json.NewDecoder(resp.Body).Decode(&out) == nil && out.Rejected > 0 {
+			f.log.Warn("samples_rejected", "count", out.Rejected, "hint", "check that every asset_id is at this collector's site")
+		}
 		return ids, false, nil
 	case resp.StatusCode >= 500:
 		return nil, true, fmt.Errorf("ingest 5xx: %d", resp.StatusCode)

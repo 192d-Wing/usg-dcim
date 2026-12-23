@@ -553,8 +553,8 @@ type EnrollCollectorRow struct {
 
 // ===== Collectors =====
 // Creates a pending collector row with the hashed enrollment token.
-// The collector exchanges the plaintext token for an mTLS cert + API
-// token on first call. capabilities is the JSONB array of collector
+// The collector signs in with the plaintext token (see
+// GetCollectorByEnrollmentToken). capabilities is the JSONB array of collector
 // self-declared capability codes (kept as JSONB for parity with Python).
 func (q *Queries) EnrollCollector(ctx context.Context, arg EnrollCollectorParams) (EnrollCollectorRow, error) {
 	row := q.db.QueryRow(ctx, enrollCollector,

@@ -38,7 +38,10 @@ Through the UI or the API, with `inventory:write`:
 - Two **DnsServer** rows: one `auth`, one `recursive`. Bind the
   recursive one to the AnycastGroup + a BGP peer via the
   `Announced to peer` Multiselect on the DNS server Edit modal.
-- A **Collector** row (`Collectors`) → take the issued bearer token.
+- A **Collector** row (`Collectors → Enroll collector`). Its `enroll_...` token
+  cannot fetch DNS configuration, so it is not used here.
+- An **API token** (user menu → `API tokens`) with `collectors:ingest:write`,
+  `dns:servers:bundle` and `dns:servers:update`.
 
 Note the UUIDs of: the Collector, the Site, the auth `DnsServer`,
 and the recursive `DnsServer`.
@@ -48,7 +51,7 @@ and the recursive `DnsServer`.
 ```bash
 cp collector.yaml.example collector.yaml
 # fill in the four UUIDs in collector.yaml
-echo "$ISSUED_BEARER_TOKEN" > token
+echo "$API_TOKEN" > token
 chmod 0600 token
 ```
 
@@ -113,8 +116,7 @@ read from the pidfiles each container drops on the shared volume.
 
 ## Auth
 
-The collector uses the existing enrollment flow — it presents the
-bearer token from `/etc/dcim/token` on every request to
+The collector presents the API token from `/etc/dcim/token` on every request to
 `ingest_url` and `/api/v1/dns/...`. The CoreDNS / GoBGP containers
 don't talk to central directly; they only read the bundle the
 collector dropped on the shared volume. Single credential, single

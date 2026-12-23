@@ -122,7 +122,8 @@ chart runs in the `dcim` namespace.
    `collector_id`, `site_id` and the two server `id` values with yours.
 3. Create an API token (user menu → **API tokens**) with the capabilities
    `collectors:ingest:write`, `dns:servers:bundle` and `dns:servers:update`. Save
-   it as `deploy/docker/site-dns/token`, which Git ignores.
+   it as `deploy/docker/site-dns/token`, which Git ignores. The `enroll_...` token
+   from step 1 is not enough here: it cannot fetch DNS configuration.
 4. Create a certificate for Hickory. This one is self-signed, for a lab:
 
    ```bash

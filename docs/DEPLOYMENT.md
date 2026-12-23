@@ -124,13 +124,11 @@ the local API, polling a throwaway SNMP agent.
 
 **1. Create the records.** In the UI, create a site and an asset, then use
 **Collectors → Enroll collector**. Note the IDs of the site, the asset and the
-collector.
+collector, and copy the `enroll_...` token, which is shown once. The collector
+signs in with it. It must be used within an hour; after that it works until you
+disable or decommission the collector.
 
-**2. Create an API token** with the `collectors:ingest:write` capability (user
-menu → **API tokens**). The collector authenticates with this `dcim_...` token.
-The API does not accept the `enrollment_token` in the enroll response.
-
-**3. Write the config.** `data/` is ignored by Git:
+**2. Write the config.** `data/` is ignored by Git:
 
 ```bash
 cd packages/badger
@@ -150,14 +148,14 @@ api_token_file: data/token
 
 Under `snmp:`, change `host` to `localhost`.
 
-**4. Start an SNMP agent** on UDP 1161 with the community `public`, from the
+**3. Start an SNMP agent** on UDP 1161 with the community `public`, from the
 repository root:
 
 ```bash
 podman compose -f deploy/docker/docker-compose.yml --profile collector up -d snmp-agent
 ```
 
-**5. Run the collector**, in `packages/badger`:
+**4. Run the collector**, in `packages/badger`:
 
 ```bash
 go run . -config data/collector.yaml
@@ -189,7 +187,10 @@ Collectors deploy as either:
 - A **container** on a small Kubernetes/k3s cluster at the site.
 
 Each collector has:
-- Its own API token with `collectors:ingest:write`
+- Its own token from enrollment. It can only send that collector's heartbeat and
+  readings for assets at its site; readings for other assets are dropped. A
+  collector that also runs the site's DNS agent needs an
+  [API token](../deploy/docker/site-dns/README.md) instead
 - A persistent SQLite buffer at `/var/lib/dcim-collector/buffer.db`
 
 > [!WARNING]

@@ -57,8 +57,8 @@ try {
     $collectorId = $enroll.collector_id
     if (-not $collectorId) { throw "Enrollment response has no collector_id." }
 
-    # The API does not accept the enrollment token. Collectors sign in with
-    # an API token.
+    # This collector also runs the site's DNS agent. The enrollment token
+    # cannot fetch DNS configuration, so it needs an API token.
     Write-Host "Creating an API token for the collector..."
     $issued = Invoke-RestMethod -Method Post -Uri "$base/auth/tokens" `
         -Headers $headers -ContentType 'application/json' `

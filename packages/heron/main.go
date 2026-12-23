@@ -212,7 +212,8 @@ func (s *server) handleIngest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.authorize(r); err != nil {
+	coll, err := s.authorize(r)
+	if err != nil {
 		s.log.Warn("auth_rejected", "err", err)
 		ingestBatchesTotal.WithLabelValues("auth_error").Inc()
 		http.Error(w, err.Error(), http.StatusUnauthorized)
@@ -236,6 +237,23 @@ func (s *server) handleIngest(w http.ResponseWriter, r *http.Request) {
 		ingestBatchesTotal.WithLabelValues("parse_error").Inc()
 		http.Error(w, "batch_id must be 8..64 chars", http.StatusBadRequest)
 		return
+	}
+
+	rejected := 0
+	if coll != nil {
+		if b.CollectorID != coll.id || b.SiteID != coll.siteID {
+			ingestBatchesTotal.WithLabelValues("auth_error").Inc()
+			http.Error(w, "collector_id and site_id must be this collector's own", http.StatusForbidden)
+			return
+		}
+		if rejected, err = s.dropForeignSamples(r.Context(), &b); err != nil {
+			s.log.Error("asset_site_check_failed", "err", err, "batch", b.BatchID)
+			http.Error(w, "asset lookup failed", http.StatusBadGateway)
+			return
+		}
+		if rejected > 0 {
+			s.log.Warn("telemetry_samples_rejected", "collector_id", b.CollectorID, "count", rejected, "reason", "asset not at the collector's site")
+		}
 	}
 
 	receivedAt := time.Now().UTC()
@@ -281,25 +299,104 @@ func (s *server) handleIngest(w http.ResponseWriter, r *http.Request) {
 		"errors":      false,
 		"received_at": receivedAt.Format(time.RFC3339Nano),
 	}
+	if rejected > 0 {
+		resp["rejected"] = rejected
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
-// authorize: parses Authorization: Bearer dcim_<token>, looks the digest
-// up in api_tokens, and confirms the token's permission_codes column
-// includes `collectors:ingest:write`. JWT-bearing principals are
-// rejected — collectors are expected to use long-lived API tokens.
-func (s *server) authorize(r *http.Request) error {
+// collector is the identity behind an enroll_ token.
+type collector struct {
+	id, siteID uuid.UUID
+}
+
+// authorizeCollector resolves an enroll_ token. The first use makes it
+// permanent. Same rules as otter-go's GetCollectorByEnrollmentToken; keep
+// them in step.
+func (s *server) authorizeCollector(ctx context.Context, digest string) (*collector, error) {
+	var c collector
+	var activated bool
+	err := s.pg.QueryRow(ctx, `
+		SELECT id, site_id, enrollment_activated_at IS NOT NULL
+		FROM collectors
+		WHERE enrollment_token_hash = $1
+		  AND enabled
+		  AND status <> 'decommissioned'
+		  AND (enrollment_activated_at IS NOT NULL OR created_at > NOW() - INTERVAL '1 hour')`,
+		digest,
+	).Scan(&c.id, &c.siteID, &activated)
+	if err != nil {
+		return nil, fmt.Errorf("collector token not valid")
+	}
+	if !activated {
+		if _, err := s.pg.Exec(ctx, `
+			UPDATE collectors SET enrollment_activated_at = NOW()
+			WHERE id = $1 AND enrollment_activated_at IS NULL`, c.id); err != nil {
+			return nil, fmt.Errorf("collector token activation failed")
+		}
+	}
+	return &c, nil
+}
+
+// dropForeignSamples removes samples for assets that are not at the batch's
+// site and returns how many it removed. Failing the batch instead would make
+// the collector resend it forever.
+func (s *server) dropForeignSamples(ctx context.Context, b *batch) (int, error) {
+	ids := make([]uuid.UUID, 0, len(b.Samples))
+	for _, sm := range b.Samples {
+		ids = append(ids, sm.AssetID)
+	}
+	rows, err := s.pg.Query(ctx,
+		`SELECT id FROM assets WHERE site_id = $1 AND id = ANY($2::uuid[])`, b.SiteID, ids)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	own := map[uuid.UUID]bool{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return 0, err
+		}
+		own[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	return keepAssets(b, own), nil
+}
+
+func keepAssets(b *batch, own map[uuid.UUID]bool) int {
+	kept := b.Samples[:0]
+	for _, sm := range b.Samples {
+		if own[sm.AssetID] {
+			kept = append(kept, sm)
+		}
+	}
+	rejected := len(b.Samples) - len(kept)
+	b.Samples = kept
+	return rejected
+}
+
+// authorize accepts two bearer tokens: a collector's enroll_ token, which
+// returns that collector, and a dcim_ API token whose permission_codes
+// include `collectors:ingest:write`, which returns nil. Session JWTs are
+// rejected.
+func (s *server) authorize(r *http.Request) (*collector, error) {
 	h := r.Header.Get("Authorization")
 	if !strings.HasPrefix(h, "Bearer ") {
-		return fmt.Errorf("missing bearer")
+		return nil, fmt.Errorf("missing bearer")
 	}
 	raw := strings.TrimPrefix(h, "Bearer ")
-	if !strings.HasPrefix(raw, "dcim_") {
-		return fmt.Errorf("expected api token")
-	}
 	digestBytes := sha256.Sum256([]byte(raw))
 	digest := hex.EncodeToString(digestBytes[:])
+	if strings.HasPrefix(raw, "enroll_") {
+		return s.authorizeCollector(r.Context(), digest)
+	}
+	if !strings.HasPrefix(raw, "dcim_") {
+		return nil, fmt.Errorf("expected api token")
+	}
 
 	var permsJSON []byte
 	var revoked bool
@@ -308,21 +405,21 @@ func (s *server) authorize(r *http.Request) error {
 		digest,
 	).Scan(&permsJSON, &revoked)
 	if err != nil {
-		return fmt.Errorf("token not found")
+		return nil, fmt.Errorf("token not found")
 	}
 	if revoked {
-		return fmt.Errorf("token revoked")
+		return nil, fmt.Errorf("token revoked")
 	}
 	var codes []string
 	if err := json.Unmarshal(permsJSON, &codes); err != nil {
-		return fmt.Errorf("token perms malformed")
+		return nil, fmt.Errorf("token perms malformed")
 	}
 	for _, c := range codes {
 		if capabilityMatches(c, requiredCap) {
-			return nil
+			return nil, nil
 		}
 	}
-	return fmt.Errorf("missing capability %s", requiredCap)
+	return nil, fmt.Errorf("missing capability %s", requiredCap)
 }
 
 // Mirror of security.deps.find_matching_capability — wildcard glob
