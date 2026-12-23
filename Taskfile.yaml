@@ -23,7 +23,7 @@ tasks:
         echo "USG DCIM dev tasks"
         echo ""
         echo "Cross-cutting:"
-        echo "  task up / down    start / stop full stack via podman compose"
+        echo "  task up / down    start / stop Postgres and Redis"
         echo "  task logs         tail all service logs"
         echo "  task build        build container images via compose"
         echo "  task test         run all package test suites"
@@ -48,7 +48,7 @@ tasks:
 
   # ---- Compose orchestration ----
   up:
-    desc: Start full stack via podman compose
+    desc: Start Postgres and Redis via podman compose
     cmds:
       - podman compose -f {{.COMPOSE_FILE}} up -d --build
 

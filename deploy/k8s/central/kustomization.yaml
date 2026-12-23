@@ -11,6 +11,7 @@ resources:
   - postgres.yaml
   - redis.yaml
   - keycloak.yaml
+  - api.yaml
   - finch.yaml
   - heron.yaml
   - magpie.yaml

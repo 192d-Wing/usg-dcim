@@ -24,9 +24,13 @@ go run ./cmd/otter-go        # http://localhost:8000
 Run `make finch` from the repository root for the frontend.
 
 > [!NOTE]
-> `make up` also builds and starts the `finch` container. Its nginx needs a host
-> named `api`, which compose does not provide, so that container exits. Use
-> `make finch` instead.
+> To run the API and frontend in containers instead, use the `app` profile. It
+> applies the migrations and serves the frontend on <http://localhost:8081>. The API
+> image needs `podman login registry1.dso.mil` (Iron Bank).
+>
+> ```bash
+> podman compose -f deploy/docker/docker-compose.yml --profile app up -d --build
+> ```
 
 Access:
 - API: http://localhost:8000
@@ -124,7 +128,7 @@ collector.
 
 **2. Create an API token** with the `collectors:ingest:write` capability (user
 menu → **API tokens**). The collector authenticates with this `dcim_...` token.
-The `enroll_...` token shown at enrollment is not accepted by the API.
+The API does not accept the `enrollment_token` in the enroll response.
 
 **3. Write the config.** `data/` is ignored by Git:
 
@@ -146,14 +150,14 @@ api_token_file: data/token
 
 Under `snmp:`, change `host` to `localhost`.
 
-**4. Start an SNMP agent** on UDP 1161 with the community `public`:
+**4. Start an SNMP agent** on UDP 1161 with the community `public`, from the
+repository root:
 
 ```bash
-podman run -d --rm --name snmp-agent -p 1161:1161/udp docker.io/library/alpine:3 \
-  sh -c 'apk add -q net-snmp && echo "rocommunity public" > /tmp/snmpd.conf && exec snmpd -f -Lo -C -c /tmp/snmpd.conf udp:1161'
+podman compose -f deploy/docker/docker-compose.yml --profile collector up -d snmp-agent
 ```
 
-**5. Run the collector:**
+**5. Run the collector**, in `packages/badger`:
 
 ```bash
 go run . -config data/collector.yaml
@@ -168,13 +172,15 @@ podman compose -f deploy/docker/docker-compose.yml exec postgres \
   psql -U dcim -d dcim -c 'SELECT count(*), max(ts) FROM telemetry_samples'
 ```
 
-Stop the agent with `podman stop snmp-agent`.
+To run the collector in a container instead, fill in
+[`collector-config.yaml`](../deploy/docker/collector-config.yaml), save the token
+as `deploy/docker/collector-token` (ignored by Git, and readable by the
+container's user, so `chmod 644`), and start the whole profile. It also needs the
+Iron Bank login.
 
-> [!NOTE]
-> The compose file has a `collector` profile with `snmpsim` and `badger`, but the
-> `lextudio/snmpsim` image can no longer be pulled, and the profile's
-> `collector-config.yaml` sets no token and points at a host that compose does
-> not provide.
+```bash
+podman compose -f deploy/docker/docker-compose.yml --profile collector up -d --build
+```
 
 ### In production
 

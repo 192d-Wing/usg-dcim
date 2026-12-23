@@ -14,6 +14,7 @@ import Form from '@cloudscape-design/components/form';
 import FormField from '@cloudscape-design/components/form-field';
 import Header from '@cloudscape-design/components/header';
 import Input from '@cloudscape-design/components/input';
+import Link from '@cloudscape-design/components/link';
 import Modal from '@cloudscape-design/components/modal';
 import Select, { SelectProps } from '@cloudscape-design/components/select';
 import SpaceBetween from '@cloudscape-design/components/space-between';
@@ -40,8 +41,6 @@ type Collector = {
 };
 type Enrollment = {
   collector_id: string;
-  enrollment_token: string;
-  expires_in_seconds: number;
 };
 
 type FreshnessType = 'success' | 'warning' | 'error' | 'pending';
@@ -67,7 +66,7 @@ export function CollectorsPage() {
   const data = result.data ?? [];
 
   const [enrollOpen, setEnrollOpen] = useState(false);
-  const [enrolled, setEnrolled] = useState<{ enrollment: Enrollment; siteCode: string; name: string } | null>(null);
+  const [enrolled, setEnrolled] = useState<{ enrollment: Enrollment; siteId: string; siteCode: string; name: string } | null>(null);
   const [editingOverrides, setEditingOverrides] = useState<Collector | null>(null);
   const [selected, setSelected] = useState<Collector[]>([]);
   const [actionLoading, setActionLoading] = useState(false);
@@ -249,9 +248,9 @@ export function CollectorsPage() {
         >
           <EnrollForm
             sites={sites}
-            onEnrolled={(enrollment, siteCode, name) => {
+            onEnrolled={(enrollment, siteId, siteCode, name) => {
               setEnrollOpen(false);
-              setEnrolled({ enrollment, siteCode, name });
+              setEnrolled({ enrollment, siteId, siteCode, name });
               tableQuery.refetch();
             }}
           />
@@ -266,9 +265,8 @@ export function CollectorsPage() {
       >
         {enrolled && (
           <Bootstrap
-            token={enrolled.enrollment.enrollment_token}
             collectorId={enrolled.enrollment.collector_id}
-            expiresInSeconds={enrolled.enrollment.expires_in_seconds}
+            siteId={enrolled.siteId}
             siteCode={enrolled.siteCode}
             name={enrolled.name}
           />
@@ -408,7 +406,7 @@ function EnrollForm({
   sites, onEnrolled,
 }: Readonly<{
   sites: Site[];
-  onEnrolled: (enrollment: Enrollment, siteCode: string, name: string) => void;
+  onEnrolled: (enrollment: Enrollment, siteId: string, siteCode: string, name: string) => void;
 }>) {
   const siteOptions: SelectProps.Option[] = sites.map((s) => ({ value: s.id, label: `${s.code} · ${s.name}` }));
   const [siteOpt, setSiteOpt] = useState<SelectProps.Option | null>(null);
@@ -435,8 +433,8 @@ function EnrollForm({
         site_id: siteOpt!.value, name, capabilities: selected,
       });
       const site = sites.find((s) => s.id === siteOpt!.value);
-      toast.success('Collector enrolled — bootstrap token issued');
-      onEnrolled(r.data, site?.code ?? 'site', name);
+      toast.success('Collector enrolled');
+      onEnrolled(r.data, siteOpt!.value!, site?.code ?? 'site', name);
     } catch (err: any) {
       toast.error(err?.message ?? 'enrollment failed');
     } finally {
@@ -449,7 +447,7 @@ function EnrollForm({
       <Form
         actions={
           <Button variant="primary" formAction="submit" loading={submitting}>
-            {submitting ? 'Enrolling…' : 'Enroll & issue token'}
+            {submitting ? 'Enrolling…' : 'Enroll'}
           </Button>
         }
       >
@@ -485,62 +483,44 @@ function EnrollForm({
   );
 }
 
-function formatExpiry(seconds: number): string {
-  if (seconds < 3600) return Math.round(seconds / 60) + ' minutes';
-  const hours = Math.round(seconds / 3600);
-  return hours + ' hour' + (hours === 1 ? '' : 's');
-}
-
 function Bootstrap({
-  token, collectorId, expiresInSeconds, siteCode, name,
+  collectorId, siteId, siteCode, name,
 }: Readonly<{
-  token: string; collectorId: string; expiresInSeconds: number;
-  siteCode: string; name: string;
+  collectorId: string; siteId: string; siteCode: string; name: string;
 }>) {
   const apiBase =
     typeof window !== 'undefined' && window.location.origin
       ? window.location.origin
       : 'https://your-dcim';
-  // The collector container reads a YAML config at /etc/dcim/collector.yaml
-  // (see collector/Dockerfile entrypoint) and a token file referenced
-  // by `api_token_file:` in that YAML. Earlier env-var snippets here
-  // were fictional — none of those env vars are read by the collector,
-  // and pasting them got operators a container that started and
-  // immediately failed config validation.
-  //
-  // The snippets below build a real `/etc/dcim-collector/collector.yaml`
-  // + token file on the site host first, then mount both into the
-  // container.
-  const containerName = 'dcim-collector-' + siteCode.toLowerCase();
-  // We don't know the site_id from the enrollment response (the API
-  // only echoes back collector_id + token), so the operator has to
-  // paste it in. Leaving a placeholder is honest; pretending we have
-  // it would silently put the wrong value in the yaml.
-  const collectorYaml = `# /etc/dcim-collector/collector.yaml
-collector_id: ${collectorId}
-site_id: <FILL-IN-FROM-DCIM-SITE-PAGE>
+  // The collector signs in with a dcim_ API token read from
+  // api_token_file. The enrollment token in the enroll response is not
+  // accepted by the API, so it is not shown.
+  const collectorYaml = (tokenPath: string) => `collector_id: ${collectorId}
+site_id: ${siteId}
 ingest_url: ${apiBase}
-api_token_file: /etc/dcim-collector/token
+api_token_file: ${tokenPath}
 heartbeat_interval_seconds: 30
 buffer_path: /var/lib/dcim-collector/buffer.db
 devices: []  # add SNMP / Redfish / Modbus / REST / IPMI entries here
 `;
-  const dockerCmd = `# Run on the site host. Writes config + token to disk, then starts
-# the collector. The token file is the credential the API recognises;
-# protect it with 0600 — anyone who reads it can heartbeat as this
-# collector until you revoke the enrollment.
-sudo mkdir -p /etc/dcim-collector /var/lib/dcim-collector
-sudo install -m 0600 /dev/stdin /etc/dcim-collector/token <<'EOF'
-${token}
-EOF
-sudo install -m 0644 /dev/stdin /etc/dcim-collector/collector.yaml <<'EOF'
-${collectorYaml}EOF
-
-docker run -d --name ${containerName} --restart unless-stopped \\
-  -v /etc/dcim-collector:/etc/dcim:ro \\
-  -v /var/lib/dcim-collector:/var/lib/dcim-collector \\
-  ghcr.io/192d-wing/usg-dcim-collector:latest`;
-  const systemdYaml = collectorYaml;
+  const writeConfig = (tokenPath: string) =>
+    `sudo install -m 0644 /dev/stdin /etc/dcim-collector/collector.yaml <<'EOF'
+${collectorYaml(tokenPath)}EOF`;
+  // One line, and its own copy block: `read` would otherwise take the
+  // next pasted line as the token. Prompting keeps it out of the history.
+  const writeToken = (owner: string) =>
+    `read -rsp 'API token: ' T && printf '%s' "$T" | sudo install -m 0400 -o ${owner} /dev/stdin /etc/dcim-collector/token; unset T`;
+  // 65532 is the user the image runs as (packages/badger/Containerfile).
+  const containerFiles = `sudo mkdir -p /etc/dcim-collector
+sudo install -d -o 65532 /var/lib/dcim-collector
+${writeConfig('/etc/dcim/token')}`;
+  const containerRun = String.raw`sudo podman run -d --name dcim-collector-${siteCode.toLowerCase()} --restart unless-stopped \
+  -v /etc/dcim-collector:/etc/dcim:ro \
+  -v /var/lib/dcim-collector:/var/lib/dcim-collector \
+  ghcr.io/192d-wing/dcim-badger:latest -config /etc/dcim/collector.yaml`;
+  const systemdFiles = `sudo useradd --system --shell /sbin/nologin dcim-collector
+sudo mkdir -p /etc/dcim-collector
+${writeConfig('/etc/dcim-collector/token')}`;
   const systemdUnit = `# /etc/systemd/system/dcim-collector.service
 [Unit]
 Description=DCIM site collector
@@ -550,8 +530,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=dcim-collector
-Group=dcim-collector
-ExecStart=/usr/local/bin/dcim-collector --config /etc/dcim-collector/collector.yaml
+ExecStart=/usr/local/bin/badger -config /etc/dcim-collector/collector.yaml
 Restart=on-failure
 RestartSec=10
 StateDirectory=dcim-collector
@@ -559,59 +538,80 @@ StateDirectoryMode=0750
 
 [Install]
 WantedBy=multi-user.target`;
-  const expiresIn = formatExpiry(expiresInSeconds);
 
   return (
     <SpaceBetween size="m">
       <Box>
         Collector <code style={{ fontFamily: 'ui-monospace, monospace' }}>{name}</code> registered for{' '}
-        <code style={{ fontFamily: 'ui-monospace, monospace' }}>{siteCode}</code>. Run one of the
-        snippets below on the site jump host. The token expires in <strong>{expiresIn}</strong>.
+        <code style={{ fontFamily: 'ui-monospace, monospace' }}>{siteCode}</code>.
       </Box>
-      <Container header={<Header variant="h3">Enrollment token (one-time)</Header>}>
-        <CopyBlock value={token} />
-      </Container>
-
-      <Tabs
-        tabs={[
-          {
-            id: 'docker',
-            label: 'Docker',
-            content: <CopyBlock value={dockerCmd} multiline />,
-          },
-          {
-            id: 'systemd',
-            label: 'systemd',
-            content: (
-              <SpaceBetween size="s">
-                <Box>
-                  <Box variant="awsui-key-label">1. Write the config file</Box>
-                  <CopyBlock value={systemdYaml} multiline />
-                </Box>
-                <Box>
-                  <Box variant="awsui-key-label">2. Write the token file (chmod 0600)</Box>
-                  <CopyBlock value={`sudo install -m 0600 /dev/stdin /etc/dcim-collector/token <<'EOF'\n${token}\nEOF`} multiline />
-                </Box>
-                <Box>
-                  <Box variant="awsui-key-label">3. Install the unit file</Box>
-                  <CopyBlock value={systemdUnit} multiline />
-                </Box>
-                <Box>
-                  <Box variant="awsui-key-label">4. Enable + start the service</Box>
-                  <CopyBlock value="sudo systemctl daemon-reload && sudo systemctl enable --now dcim-collector" />
-                </Box>
-              </SpaceBetween>
-            ),
-          },
-        ]}
-      />
-
-      <Container header={<Header variant="h3">After bootstrap</Header>}>
-        <Box color="text-status-inactive" fontSize="body-s">
-          The collector exchanges this token for an mTLS cert + service token on first contact.
-          It will appear in the table as <strong>healthy</strong> once heartbeats start arriving.
+      <Container header={<Header variant="h3">1. Create an API token</Header>}>
+        <Box>
+          On the <Link href={`${import.meta.env.BASE_URL}settings/tokens`} external>API tokens</Link> page, issue a token with{' '}
+          <code>collectors:ingest:write</code>. If this collector also serves DNS, add{' '}
+          <code>dns:servers:bundle</code> and <code>dns:servers:update</code>. The commands
+          below ask for it.
         </Box>
       </Container>
+
+      <Container header={<Header variant="h3">2. Start the collector on the site host</Header>}>
+        <Tabs
+          tabs={[
+            {
+              id: 'container',
+              label: 'Container',
+              content: (
+                <SpaceBetween size="s">
+                  <Box>
+                    <Box variant="awsui-key-label">Write the config</Box>
+                    <CopyBlock value={containerFiles} multiline />
+                  </Box>
+                  <Box>
+                    <Box variant="awsui-key-label">Save the API token</Box>
+                    <CopyBlock value={writeToken('65532')} />
+                  </Box>
+                  <Box>
+                    <Box variant="awsui-key-label">Start the container</Box>
+                    <CopyBlock value={containerRun} multiline />
+                  </Box>
+                </SpaceBetween>
+              ),
+            },
+            {
+              id: 'systemd',
+              label: 'systemd',
+              content: (
+                <SpaceBetween size="s">
+                  <Box>
+                    Build the binary from <code>packages/badger</code> and install it as{' '}
+                    <code>/usr/local/bin/badger</code>.
+                  </Box>
+                  <Box>
+                    <Box variant="awsui-key-label">Write the config</Box>
+                    <CopyBlock value={systemdFiles} multiline />
+                  </Box>
+                  <Box>
+                    <Box variant="awsui-key-label">Save the API token</Box>
+                    <CopyBlock value={writeToken('dcim-collector')} />
+                  </Box>
+                  <Box>
+                    <Box variant="awsui-key-label">Install the unit file</Box>
+                    <CopyBlock value={systemdUnit} multiline />
+                  </Box>
+                  <Box>
+                    <Box variant="awsui-key-label">Enable and start the service</Box>
+                    <CopyBlock value="sudo systemctl daemon-reload && sudo systemctl enable --now dcim-collector" />
+                  </Box>
+                </SpaceBetween>
+              ),
+            },
+          ]}
+        />
+      </Container>
+
+      <Box color="text-status-inactive" fontSize="body-s">
+        The collector appears as <strong>healthy</strong> after its first heartbeat.
+      </Box>
     </SpaceBetween>
   );
 }

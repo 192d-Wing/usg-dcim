@@ -8,19 +8,21 @@ $ErrorActionPreference = 'Stop'
 $root = Resolve-Path (Join-Path $PSScriptRoot '../../..')
 Push-Location $root
 
+# Images that use packages/shared-go build from the repository root.
 $images = @(
-    @{ Name = 'dcim-finch';     Context = 'packages/finch' },
-    @{ Name = 'dcim-badger'; Context = 'packages/badger' },
-    @{ Name = 'dcim-heron';    Context = 'packages/heron' },
-    @{ Name = 'dcim-magpie';    Context = 'packages/magpie' },
-    @{ Name = 'dcim-beagle'; Context = 'packages/beagle' }
+    @{ Name = 'dcim-finch';   Context = 'packages/finch';  File = 'packages/finch/Containerfile' },
+    @{ Name = 'dcim-badger';  Context = 'packages/badger'; File = 'packages/badger/Containerfile' },
+    @{ Name = 'dcim-otter-go'; Context = '.'; File = 'packages/otter-go/Containerfile' },
+    @{ Name = 'dcim-heron';   Context = '.'; File = 'packages/heron/Containerfile' },
+    @{ Name = 'dcim-magpie';  Context = '.'; File = 'packages/magpie/Containerfile' },
+    @{ Name = 'dcim-beagle';  Context = '.'; File = 'packages/beagle/Containerfile' }
 )
 
 try {
     foreach ($img in $images) {
         $tag = "$($img.Name):dev"
-        Write-Host "Building $tag from $($img.Context)..."
-        podman build -t $tag $img.Context
+        Write-Host "Building $tag from $($img.File)..."
+        podman build -t $tag -f $img.File $img.Context
         if (-not $?) { throw "Failed to build $tag" }
     }
 
