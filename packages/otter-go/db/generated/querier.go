@@ -15,6 +15,7 @@ import (
 type Querier interface {
 	// ===== Alerts =====
 	AckAlert(ctx context.Context, arg AckAlertParams) (Alert, error)
+	ActivateCollectorToken(ctx context.Context, id uuid.UUID) error
 	// The atomic CTE: insert tenant Supernet → insert LirAllocation →
 	// flip request to approved. Single statement = atomic by Postgres
 	// semantics; partial state cannot escape the network round-trip.
@@ -501,8 +502,8 @@ type Querier interface {
 	DetachSupernetFromPool(ctx context.Context, arg DetachSupernetFromPoolParams) error
 	// ===== Collectors =====
 	// Creates a pending collector row with the hashed enrollment token.
-	// The collector exchanges the plaintext token for an mTLS cert + API
-	// token on first call. capabilities is the JSONB array of collector
+	// The collector signs in with the plaintext token (see
+	// GetCollectorByEnrollmentToken). capabilities is the JSONB array of collector
 	// self-declared capability codes (kept as JSONB for parity with Python).
 	EnrollCollector(ctx context.Context, arg EnrollCollectorParams) (EnrollCollectorRow, error)
 	// PR 69 — bulk upsert keys on (manufacturer, serial). NULL on either
@@ -564,6 +565,10 @@ type Querier interface {
 	// treats every matched cap as global.
 	GetCapabilitiesForIdpRoles(ctx context.Context, dollar_1 []string) ([]string, error)
 	GetCollector(ctx context.Context, id uuid.UUID) (GetCollectorRow, error)
+	// Resolves an enroll_ token to its collector. Disabled and decommissioned
+	// collectors do not match, nor does a token that was not used within an
+	// hour of enrollment. heron runs the same query; keep them in step.
+	GetCollectorByEnrollmentToken(ctx context.Context, tokenHash string) (GetCollectorByEnrollmentTokenRow, error)
 	// Includes soft-deleted rows so the restore endpoint can fetch the
 	// target. The CRUD handlers check deleted_at and 404 if a non-
 	// restore caller tries to read a tombstoned row.
@@ -978,6 +983,7 @@ type Querier interface {
 	// Per-asset telemetry freshness counts. Caller pivots into the
 	// {asset_id: {freshness: count}} nested map the response shape uses.
 	ListAssetFreshnessByIDs(ctx context.Context, dollar_1 []uuid.UUID) ([]ListAssetFreshnessByIDsRow, error)
+	ListAssetIDsInSite(ctx context.Context, arg ListAssetIDsInSiteParams) ([]uuid.UUID, error)
 	// ORDER BY role asc, address asc matches Python. host(address)
 	// strips the prefix length so finch gets the bare host string
 	// (same trick the search handler uses).

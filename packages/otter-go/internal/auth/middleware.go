@@ -56,19 +56,24 @@ type Principal struct {
 	// "user:<uuid>"; once API tokens land it'll be "token:<id>".
 	Label string
 	// Method records how the request authenticated: MethodConsole for a
-	// gateway assertion, MethodAPIToken for dcim_ tokens, "" for session
+	// gateway assertion, MethodAPIToken for dcim_ tokens,
+	// MethodCollector for enroll_ tokens, "" for session
 	// JWTs (/auth/me then reports local vs oidc from the user row).
 	Method string
 	// SessionID / AssertionID are the console sid and assertion jti
 	// (console method only), carried into audit metadata.
 	SessionID   string
 	AssertionID string
+	// Collector is non-nil only for MethodCollector. Handlers a collector
+	// can reach must limit it to its own site and ID.
+	Collector *CollectorIdentity
 }
 
 // Principal.Method values.
 const (
-	MethodConsole  = "console"
-	MethodAPIToken = "api_token"
+	MethodConsole   = "console"
+	MethodAPIToken  = "api_token"
+	MethodCollector = "collector"
 )
 
 // Querier is the slice of sqlc methods the verify path needs. Lets
@@ -93,6 +98,8 @@ type Querier interface {
 	CreateApiToken(ctx context.Context, arg dbq.CreateApiTokenParams) (dbq.ApiToken, error)
 	RevokeApiToken(ctx context.Context, id uuid.UUID) error
 	TouchApiTokenLastUsed(ctx context.Context, id uuid.UUID) error
+	GetCollectorByEnrollmentToken(ctx context.Context, tokenHash string) (dbq.GetCollectorByEnrollmentTokenRow, error)
+	ActivateCollectorToken(ctx context.Context, id uuid.UUID) error
 }
 
 // Verifying returns the production JWT middleware. Every request must
@@ -112,18 +119,10 @@ func Verifying(log *slog.Logger, q Querier, cfg VerifierConfig) func(http.Handle
 				httpx.Error(w, http.StatusUnauthorized, "missing bearer token")
 				return
 			}
-			// API tokens start with "dcim_" (matches Python's
-			// generate_api_token). Look up by sha256 hash; on hit,
-			// build the principal directly from token.permission_codes
-			// and skip the JWT path entirely.
-			if strings.HasPrefix(raw, "dcim_") {
-				p, ok := apiTokenPrincipal(r.Context(), q, raw)
-				if !ok {
-					httpx.Error(w, http.StatusUnauthorized, "invalid api token")
-					return
-				}
-				ctx := WithScopeFilterCache(context.WithValue(r.Context(), principalKey, p))
-				next.ServeHTTP(w, r.WithContext(ctx))
+			// API and collector tokens are looked up by sha256 hash and
+			// skip the JWT path entirely.
+			if isMachineToken(raw) {
+				serveMachineToken(q, raw, next, w, r)
 				return
 			}
 			claims, err := Verify(raw, cfg)

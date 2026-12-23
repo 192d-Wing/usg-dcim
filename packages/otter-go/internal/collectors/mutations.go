@@ -107,11 +107,10 @@ type enrollOut struct {
 	ExpiresInSeconds int    `json:"expires_in_seconds"`
 }
 
-// enrollTokenExpirySeconds matches Python's hard-coded 3600 in
-// api/collectors.py::enroll_collector. The collector must exchange
-// the plaintext for an mTLS cert + API token before this window
-// elapses (no DB-side TTL on enrollment_token_hash today; enforced
-// at the exchange step).
+// enrollTokenExpirySeconds is how long the collector has to use its token
+// for the first time. After that the token works until the collector is
+// disabled or decommissioned. The limit itself is enforced by the
+// GetCollectorByEnrollmentToken query; keep the two in step.
 const enrollTokenExpirySeconds = 3600
 
 // generateEnrollmentToken mirrors Python's

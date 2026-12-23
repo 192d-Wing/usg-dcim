@@ -41,6 +41,8 @@ type Collector = {
 };
 type Enrollment = {
   collector_id: string;
+  enrollment_token: string;
+  expires_in_seconds: number;
 };
 
 type FreshnessType = 'success' | 'warning' | 'error' | 'pending';
@@ -265,6 +267,8 @@ export function CollectorsPage() {
       >
         {enrolled && (
           <Bootstrap
+            token={enrolled.enrollment.enrollment_token}
+            expiresInSeconds={enrolled.enrollment.expires_in_seconds}
             collectorId={enrolled.enrollment.collector_id}
             siteId={enrolled.siteId}
             siteCode={enrolled.siteCode}
@@ -483,18 +487,24 @@ function EnrollForm({
   );
 }
 
+function formatExpiry(seconds: number): string {
+  if (seconds < 3600) return Math.round(seconds / 60) + ' minutes';
+  const hours = Math.round(seconds / 3600);
+  return hours + ' hour' + (hours === 1 ? '' : 's');
+}
+
 function Bootstrap({
-  collectorId, siteId, siteCode, name,
+  token, expiresInSeconds, collectorId, siteId, siteCode, name,
 }: Readonly<{
+  token: string; expiresInSeconds: number;
   collectorId: string; siteId: string; siteCode: string; name: string;
 }>) {
   const apiBase =
     typeof window !== 'undefined' && window.location.origin
       ? window.location.origin
       : 'https://your-dcim';
-  // The collector signs in with a dcim_ API token read from
-  // api_token_file. The enrollment token in the enroll response is not
-  // accepted by the API, so it is not shown.
+  // The collector signs in with its enrollment token, read from
+  // api_token_file.
   const collectorYaml = (tokenPath: string) => `collector_id: ${collectorId}
 site_id: ${siteId}
 ingest_url: ${apiBase}
@@ -509,7 +519,7 @@ ${collectorYaml(tokenPath)}EOF`;
   // One line, and its own copy block: `read` would otherwise take the
   // next pasted line as the token. Prompting keeps it out of the history.
   const writeToken = (owner: string) =>
-    `read -rsp 'API token: ' T && printf '%s' "$T" | sudo install -m 0400 -o ${owner} /dev/stdin /etc/dcim-collector/token; unset T`;
+    `read -rsp 'Token: ' T && printf '%s' "$T" | sudo install -m 0400 -o ${owner} /dev/stdin /etc/dcim-collector/token; unset T`;
   // 65532 is the user the image runs as (packages/badger/Containerfile).
   const containerFiles = `sudo mkdir -p /etc/dcim-collector
 sudo install -d -o 65532 /var/lib/dcim-collector
@@ -545,13 +555,21 @@ WantedBy=multi-user.target`;
         Collector <code style={{ fontFamily: 'ui-monospace, monospace' }}>{name}</code> registered for{' '}
         <code style={{ fontFamily: 'ui-monospace, monospace' }}>{siteCode}</code>.
       </Box>
-      <Container header={<Header variant="h3">1. Create an API token</Header>}>
-        <Box>
-          On the <Link href={`${import.meta.env.BASE_URL}settings/tokens`} external>API tokens</Link> page, issue a token with{' '}
-          <code>collectors:ingest:write</code>. If this collector also serves DNS, add{' '}
-          <code>dns:servers:bundle</code> and <code>dns:servers:update</code>. The commands
-          below ask for it.
-        </Box>
+      <Container header={<Header variant="h3">1. Copy the collector token (shown once)</Header>}>
+        <SpaceBetween size="s">
+          <CopyBlock value={token} />
+          <Box>
+            The commands below ask for it. Start the collector within{' '}
+            <strong>{formatExpiry(expiresInSeconds)}</strong>, or the token expires and you have
+            to enroll again. Once used, it works until you disable or decommission the collector.
+          </Box>
+          <Box>
+            If this collector also serves DNS, use an API token from the{' '}
+            <Link href={`${import.meta.env.BASE_URL}settings/tokens`} external>API tokens</Link> page
+            instead, with <code>collectors:ingest:write</code>, <code>dns:servers:bundle</code>{' '}
+            and <code>dns:servers:update</code>.
+          </Box>
+        </SpaceBetween>
       </Container>
 
       <Container header={<Header variant="h3">2. Start the collector on the site host</Header>}>
@@ -567,7 +585,7 @@ WantedBy=multi-user.target`;
                     <CopyBlock value={containerFiles} multiline />
                   </Box>
                   <Box>
-                    <Box variant="awsui-key-label">Save the API token</Box>
+                    <Box variant="awsui-key-label">Save the token</Box>
                     <CopyBlock value={writeToken('65532')} />
                   </Box>
                   <Box>
@@ -591,7 +609,7 @@ WantedBy=multi-user.target`;
                     <CopyBlock value={systemdFiles} multiline />
                   </Box>
                   <Box>
-                    <Box variant="awsui-key-label">Save the API token</Box>
+                    <Box variant="awsui-key-label">Save the token</Box>
                     <CopyBlock value={writeToken('dcim-collector')} />
                   </Box>
                   <Box>

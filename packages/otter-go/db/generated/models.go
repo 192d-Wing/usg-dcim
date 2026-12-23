@@ -1957,21 +1957,22 @@ type Circuit struct {
 }
 
 type Collector struct {
-	SiteID              uuid.UUID       `json:"site_id"`
-	Name                string          `json:"name"`
-	Version             *string         `json:"version"`
-	MtlsFingerprint     *string         `json:"mtls_fingerprint"`
-	EnrollmentTokenHash *string         `json:"enrollment_token_hash"`
-	Status              string          `json:"status"`
-	Capabilities        json.RawMessage `json:"capabilities"`
-	LastSeenAt          *time.Time      `json:"last_seen_at"`
-	LastIngestAt        *time.Time      `json:"last_ingest_at"`
-	BufferedSamples     int32           `json:"buffered_samples"`
-	Enabled             bool            `json:"enabled"`
-	ID                  uuid.UUID       `json:"id"`
-	CreatedAt           time.Time       `json:"created_at"`
-	UpdatedAt           time.Time       `json:"updated_at"`
-	ConfigOverrides     json.RawMessage `json:"config_overrides"`
+	SiteID                uuid.UUID       `json:"site_id"`
+	Name                  string          `json:"name"`
+	Version               *string         `json:"version"`
+	MtlsFingerprint       *string         `json:"mtls_fingerprint"`
+	EnrollmentTokenHash   *string         `json:"enrollment_token_hash"`
+	Status                string          `json:"status"`
+	Capabilities          json.RawMessage `json:"capabilities"`
+	LastSeenAt            *time.Time      `json:"last_seen_at"`
+	LastIngestAt          *time.Time      `json:"last_ingest_at"`
+	BufferedSamples       int32           `json:"buffered_samples"`
+	Enabled               bool            `json:"enabled"`
+	ID                    uuid.UUID       `json:"id"`
+	CreatedAt             time.Time       `json:"created_at"`
+	UpdatedAt             time.Time       `json:"updated_at"`
+	ConfigOverrides       json.RawMessage `json:"config_overrides"`
+	EnrollmentActivatedAt *time.Time      `json:"enrollment_activated_at"`
 }
 
 type CollectorHeartbeat struct {
