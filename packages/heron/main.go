@@ -398,28 +398,54 @@ func (s *server) authorize(r *http.Request) (*collector, error) {
 		return nil, fmt.Errorf("expected api token")
 	}
 
-	var permsJSON []byte
-	var revoked bool
-	err := s.pg.QueryRow(r.Context(),
-		`SELECT permission_codes, revoked FROM api_tokens WHERE token_hash = $1`,
+	var t apiToken
+	err := s.pg.QueryRow(r.Context(), `
+		SELECT t.permission_codes, t.revoked, t.expires_at, u.is_active
+		FROM api_tokens t
+		JOIN users u ON u.id = t.owner_user_id
+		WHERE t.token_hash = $1`,
 		digest,
-	).Scan(&permsJSON, &revoked)
+	).Scan(&t.permsJSON, &t.revoked, &t.expiresAt, &t.ownerActive)
 	if err != nil {
 		return nil, fmt.Errorf("token not found")
 	}
-	if revoked {
-		return nil, fmt.Errorf("token revoked")
+	return nil, t.check(time.Now())
+}
+
+// apiToken is a stored dcim_ token with its owner's account state.
+type apiToken struct {
+	permsJSON   []byte
+	revoked     bool
+	expiresAt   *time.Time
+	ownerActive bool
+}
+
+// check reports why the token may not ingest, or nil if it may. The validity
+// rules match otter-go's apiTokenPrincipal; keep them in step.
+//
+// COMPLIANCE MAPPING:
+// - NIST 800-53: AC-2 (Account Management) — disabling an account stops its tokens
+// - NIST 800-53: IA-5 (Authenticator Management) — expired and revoked tokens are refused
+func (t apiToken) check(now time.Time) error {
+	if t.revoked {
+		return fmt.Errorf("token revoked")
+	}
+	if t.expiresAt != nil && t.expiresAt.Before(now) {
+		return fmt.Errorf("token expired")
+	}
+	if !t.ownerActive {
+		return fmt.Errorf("token owner disabled")
 	}
 	var codes []string
-	if err := json.Unmarshal(permsJSON, &codes); err != nil {
-		return nil, fmt.Errorf("token perms malformed")
+	if err := json.Unmarshal(t.permsJSON, &codes); err != nil {
+		return fmt.Errorf("token perms malformed")
 	}
 	for _, c := range codes {
 		if capabilityMatches(c, requiredCap) {
-			return nil, nil
+			return nil
 		}
 	}
-	return nil, fmt.Errorf("missing capability %s", requiredCap)
+	return fmt.Errorf("missing capability %s", requiredCap)
 }
 
 // Mirror of security.deps.find_matching_capability — wildcard glob

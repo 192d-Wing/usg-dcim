@@ -152,7 +152,7 @@ heron:
     loadBalancerClass: ""
   mtls:
     enabled: true
-    caBundleSecret: dcim-collector-ca
+    clientCABundleSecret: dcim-collector-ca
 
 magpie:
   enabled: true
