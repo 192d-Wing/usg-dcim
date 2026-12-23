@@ -381,6 +381,11 @@ migrations:
 
 networkPolicy:
   enabled: true
+  # Networks outside the cluster that may reach heron on 8443, such as the
+  # sites' collectors: ["203.0.113.0/24", "2001:db8:2::/48"]. Empty allows
+  # in-cluster traffic only. Also set heron.service.externalTrafficPolicy to
+  # Local, or heron may see a node's address instead of the collector's.
+  heronAllowedCIDRs: []
 
 # (Per-instance monitoring settings live under `global.monitoring` above
 # so subcharts can read them via Helm's global-merge.)

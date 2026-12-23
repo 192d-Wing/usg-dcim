@@ -78,6 +78,9 @@ spec:
   {{- with .Values.service.loadBalancerClass }}
   loadBalancerClass: {{ . }}
   {{- end }}
+  {{- with .Values.service.externalTrafficPolicy }}
+  externalTrafficPolicy: {{ . }}
+  {{- end }}
   ports:
     - { name: https, port: {{ .Values.service.port }},      targetPort: https }
     - { name: admin, port: {{ .Values.service.adminPort }}, targetPort: admin }

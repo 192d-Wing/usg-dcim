@@ -23,8 +23,8 @@ api_token_file: /etc/dcim/token
 heartbeat_interval_seconds: 30
 buffer_path: /var/lib/dcim-collector/buffer.db
 
-# No mTLS for the local dev path. Production deployments toggle this on
-# and mount the leaf cert + CA bundle.
+# No mTLS for the local dev path. See "Client certificates (mTLS)" in
+# docs/DEPLOYMENT.md for the client_cert, client_key and ca_bundle keys.
 mtls:
   enabled: false
 

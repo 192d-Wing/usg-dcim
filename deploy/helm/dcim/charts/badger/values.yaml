@@ -9,3 +9,7 @@ resources:
 # for site PV/PVC compatibility — do not rename without a data migration.
 bufferPath: /var/lib/dcim-collector
 configMap: dcim-badger-config
+# Secret with the collector's client certificate (tls.crt, tls.key and
+# ca.crt, as cert-manager writes them), mounted at /etc/dcim-mtls. Point the
+# `mtls:` block of collector.yaml at those files. Empty mounts nothing.
+mtlsSecret: ""
