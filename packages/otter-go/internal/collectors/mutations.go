@@ -41,6 +41,29 @@ func mapErr(w http.ResponseWriter, err error) {
 	httpx.Error(w, status, msg)
 }
 
+// mayManage loads the collector and writes an error, returning false, when it
+// does not exist or its site is outside the caller's scope for capCode.
+//
+// COMPLIANCE MAPPING:
+// - NIST 800-53: AC-3 (Access Enforcement) — collector changes bounded by the caller's ABAC scope
+func (h *Handler) mayManage(w http.ResponseWriter, r *http.Request, id uuid.UUID, capCode string) bool {
+	p, ok := auth.From(r.Context())
+	if !ok {
+		httpx.Error(w, http.StatusInternalServerError, "missing principal")
+		return false
+	}
+	coll, err := h.Q.GetCollector(r.Context(), id)
+	if err != nil {
+		mapErr(w, err)
+		return false
+	}
+	if err := auth.EnforceSiteScope(r.Context(), h.Q, p, coll.SiteID, capCode); err != nil {
+		httpx.Error(w, http.StatusForbidden, err.Error())
+		return false
+	}
+	return true
+}
+
 // patchConfig: full-replace of config_overrides. Python's PATCH
 // model_dump w/ all-null fields produces {} effectively, so the wire
 // shape is "post the whole overrides dict and we store it verbatim".
@@ -56,6 +79,9 @@ func (h *Handler) patchConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(raw) == 0 {
 		raw = []byte("{}")
+	}
+	if !h.mayManage(w, r, id, capCollectorsUpdate) {
+		return
 	}
 	out, err := h.Q.SetCollectorConfigOverrides(r.Context(), dbq.SetCollectorConfigOverridesParams{
 		ID: id, ConfigOverrides: raw,
@@ -80,6 +106,9 @@ func (h *Handler) patchEnabled(w http.ResponseWriter, r *http.Request) {
 	var req enabledReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		httpx.Error(w, http.StatusBadRequest, msgBadBody)
+		return
+	}
+	if !h.mayManage(w, r, id, capCollectorsUpdate) {
 		return
 	}
 	out, err := h.Q.SetCollectorEnabled(r.Context(), dbq.SetCollectorEnabledParams{
@@ -314,6 +343,9 @@ func (h *Handler) heartbeat(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) decommission(w http.ResponseWriter, r *http.Request) {
 	id, ok := idFromURL(w, r)
 	if !ok {
+		return
+	}
+	if !h.mayManage(w, r, id, capCollectorsUpdate) {
 		return
 	}
 	out, err := h.Q.DecommissionCollector(r.Context(), id)

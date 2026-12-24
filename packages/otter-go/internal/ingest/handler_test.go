@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
 	"github.com/usg-dcim/packages/otter-go/internal/auth"
@@ -24,6 +25,25 @@ type fakeQ struct {
 	// failOnUpsert simulates a freshness write failure on first call.
 	failOnUpsert bool
 	siteAssets   []uuid.UUID
+	// coll is what GetCollector returns; nil means an enabled collector.
+	coll    *dbq.GetCollectorRow
+	collErr error
+}
+
+func (f *fakeQ) GetCollector(_ context.Context, id uuid.UUID) (dbq.GetCollectorRow, error) {
+	if f.coll == nil {
+		return dbq.GetCollectorRow{ID: id, Status: "healthy", Enabled: true}, f.collErr
+	}
+	return *f.coll, f.collErr
+}
+func (f *fakeQ) GetSiteRegionID(context.Context, uuid.UUID) (uuid.UUID, error) {
+	return uuid.Nil, pgx.ErrNoRows
+}
+func (f *fakeQ) GetSiteOrganizationID(context.Context, uuid.UUID) (*uuid.UUID, error) {
+	return nil, nil
+}
+func (f *fakeQ) ListSiteGroupIDsForSite(context.Context, uuid.UUID) ([]uuid.UUID, error) {
+	return nil, nil
 }
 
 func (f *fakeQ) ListAssetIDsInSite(_ context.Context, _ dbq.ListAssetIDsInSiteParams) ([]uuid.UUID, error) {
@@ -340,5 +360,51 @@ func TestCollectorToken_DropsAssetsOfOtherSites(t *testing.T) {
 	}
 	if len(f.upserts) != 1 || len(f.samples) != 1 || f.samples[0].AssetID != assets[0] {
 		t.Errorf("wrong rows written: %+v %+v", f.upserts, f.samples)
+	}
+}
+
+func TestAPIToken_CollectorAndSiteLimits(t *testing.T) {
+	body, sid, cid, assets := validBody(t)
+	other := uuid.New()
+	row := func(site uuid.UUID, status string, enabled bool) *dbq.GetCollectorRow {
+		return &dbq.GetCollectorRow{ID: cid, SiteID: site, Status: status, Enabled: enabled}
+	}
+	global := auth.Principal{Subject: uuid.New(), Capabilities: []string{capIngestWrite}}
+	limitedTo := func(id uuid.UUID) auth.Principal {
+		p := global
+		p.Scopes = map[string]auth.Scope{capIngestWrite: {SiteIDs: map[uuid.UUID]struct{}{id: {}}}}
+		return p
+	}
+	cases := []struct {
+		name    string
+		p       auth.Principal
+		coll    *dbq.GetCollectorRow
+		collErr error
+		want    int
+		written int
+	}{
+		{"no limit", global, row(sid, "healthy", true), nil, http.StatusOK, 2},
+		{"no limit, pending collector", global, row(sid, "pending", true), nil, http.StatusOK, 2},
+		{"disabled", global, row(sid, "healthy", false), nil, http.StatusForbidden, 0},
+		{"decommissioned", global, row(sid, "decommissioned", true), nil, http.StatusForbidden, 0},
+		{"unknown collector", global, nil, pgx.ErrNoRows, http.StatusForbidden, 0},
+		{"lookup failed", global, nil, testErr("db down"), http.StatusInternalServerError, 0},
+		{"own site, one foreign asset", limitedTo(sid), row(sid, "healthy", true), nil, http.StatusOK, 1},
+		{"other site", limitedTo(other), row(sid, "healthy", true), nil, http.StatusForbidden, 0},
+		{"collector of another site", limitedTo(sid), row(other, "healthy", true), nil, http.StatusForbidden, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeQ{coll: tc.coll, collErr: tc.collErr, siteAssets: assets[:1]}
+			req := httptest.NewRequest("POST", "/ingest/telemetry", strings.NewReader(body))
+			rec := httptest.NewRecorder()
+			mount(f, true).ServeHTTP(rec, req.WithContext(auth.WithPrincipal(req.Context(), tc.p)))
+			if rec.Code != tc.want {
+				t.Errorf("got %d %s, want %d", rec.Code, rec.Body.String(), tc.want)
+			}
+			if len(f.samples) != tc.written {
+				t.Errorf("wrote %d samples, want %d", len(f.samples), tc.written)
+			}
+		})
 	}
 }

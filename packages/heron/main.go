@@ -302,12 +302,11 @@ func (s *server) handleIngest(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
-// limitBatch holds the batch to the caller's own site or sites. It returns the
-// number of samples dropped; ok is false when it has already written an error.
+// limitBatch holds the batch to the caller's own site or sites, and to a
+// collector that is in service. It returns the number of samples dropped; ok
+// is false when it has already written an error. otter-go's ingest handler
+// applies the same rules; keep them in step.
 func (s *server) limitBatch(w http.ResponseWriter, r *http.Request, who *caller, b *batch) (rejected int, ok bool) {
-	if who.coll == nil && who.scope.global {
-		return 0, true
-	}
 	if who.coll != nil {
 		if b.CollectorID != who.coll.id || b.SiteID != who.coll.siteID {
 			ingestBatchesTotal.WithLabelValues("auth_error").Inc()
@@ -315,18 +314,21 @@ func (s *server) limitBatch(w http.ResponseWriter, r *http.Request, who *caller,
 			return 0, false
 		}
 	} else {
-		allowed, err := s.scopeAllows(r.Context(), who.scope, b)
+		refusal, err := s.refuseBatch(r.Context(), who.scope, b)
 		if err != nil {
 			s.log.Error("scope_check_failed", "err", err, "batch", b.BatchID)
 			ingestBatchesTotal.WithLabelValues("auth_lookup_error").Inc()
 			http.Error(w, errAuthLookup.Error(), http.StatusServiceUnavailable)
 			return 0, false
 		}
-		if !allowed {
-			s.log.Warn("auth_rejected", "err", "outside token owner's scope", "site_id", b.SiteID, "collector_id", b.CollectorID)
+		if refusal != "" {
+			s.log.Warn("auth_rejected", "err", refusal, "site_id", b.SiteID, "collector_id", b.CollectorID)
 			ingestBatchesTotal.WithLabelValues("auth_error").Inc()
-			http.Error(w, "site_id is outside the token owner's scope, or collector_id is not at that site", http.StatusForbidden)
+			http.Error(w, refusal, http.StatusForbidden)
 			return 0, false
+		}
+		if who.scope.global {
+			return 0, true
 		}
 	}
 	rejected, err := s.dropForeignSamples(r.Context(), b)

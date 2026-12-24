@@ -386,6 +386,31 @@ func TestHeartbeat_SiteScope(t *testing.T) {
 	}
 }
 
+func TestManage_SiteScope(t *testing.T) {
+	site, other := uuid.New(), uuid.New()
+	routes := []struct{ method, suffix, body string }{
+		{"PATCH", "/config", `{}`},
+		{"PATCH", "/enabled", `{"enabled":false}`},
+		{"DELETE", "", ""},
+	}
+	for _, rt := range routes {
+		for allowed, want := range map[uuid.UUID]int{site: http.StatusOK, other: http.StatusForbidden} {
+			f, a := &fakeQ{getSite: site}, &fakeAudit{}
+			p := auth.Principal{Subject: uuid.New(), Capabilities: []string{capCollectorsUpdate},
+				Scopes: map[string]auth.Scope{capCollectorsUpdate: {SiteIDs: map[uuid.UUID]struct{}{allowed: {}}}}}
+			req := httptest.NewRequest(rt.method, "/collectors/"+uuid.New().String()+rt.suffix, strings.NewReader(rt.body))
+			rec := httptest.NewRecorder()
+			mountWithAudit(f, a).ServeHTTP(rec, req.WithContext(auth.WithPrincipal(req.Context(), p)))
+			if rec.Code != want {
+				t.Errorf("%s %s: got %d %s, want %d", rt.method, rt.suffix, rec.Code, rec.Body.String(), want)
+			}
+			if changed := len(a.calls) > 0; changed != (want == http.StatusOK) {
+				t.Errorf("%s %s: change recorded = %v", rt.method, rt.suffix, changed)
+			}
+		}
+	}
+}
+
 func TestGet_BadUUID(t *testing.T) {
 	rec := do(t, mount(&fakeQ{}), "/collectors/not-a-uuid")
 	if rec.Code != http.StatusBadRequest {

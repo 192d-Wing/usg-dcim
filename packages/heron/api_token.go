@@ -190,23 +190,32 @@ func (s *siteScope) add(g ownerGrant) {
 	}
 }
 
-// scopeAllows reports whether the batch's site is in scope and its collector
-// belongs to that site. Without the collector check a token limited to one
-// site could write under another site's collector.
-func (s *server) scopeAllows(ctx context.Context, sc *siteScope, b *batch) (bool, error) {
-	var ok bool
+// refuseBatch reports why an API token may not send the batch, or "" if it
+// may. A site-limited token must name a collector at its own site; otherwise
+// it could write under another site's collector.
+func (s *server) refuseBatch(ctx context.Context, sc *siteScope, b *batch) (string, error) {
+	var inService, inScope bool
 	err := s.pg.QueryRow(ctx, `
-		SELECT EXISTS (
-			SELECT 1
-			FROM sites s
-			JOIN collectors c ON c.site_id = s.id AND c.id = $2
+		SELECT c.enabled AND c.status <> 'decommissioned',
+		       $3::bool OR (c.site_id = $1 AND EXISTS (
+			SELECT 1 FROM sites s
 			WHERE s.id = $1
-			  AND (s.id = ANY($3::uuid[])
-			    OR s.region_id = ANY($4::uuid[])
-			    OR s.organization_id = ANY($5::uuid[])
+			  AND (s.id = ANY($4::uuid[])
+			    OR s.region_id = ANY($5::uuid[])
+			    OR s.organization_id = ANY($6::uuid[])
 			    OR EXISTS (SELECT 1 FROM site_group_memberships m
-			               WHERE m.site_id = s.id AND m.group_id = ANY($6::uuid[]))))`,
-		b.SiteID, b.CollectorID, sc.sites, sc.regions, sc.orgs, sc.groups,
-	).Scan(&ok)
-	return ok, err
+			               WHERE m.site_id = s.id AND m.group_id = ANY($7::uuid[])))))
+		FROM collectors c
+		WHERE c.id = $2`,
+		b.SiteID, b.CollectorID, sc.global, sc.sites, sc.regions, sc.orgs, sc.groups,
+	).Scan(&inService, &inScope)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows), err == nil && !inScope:
+		return "site_id is outside the token owner's scope, or collector_id is not at that site", nil
+	case err != nil:
+		return "", err
+	case !inService:
+		return "collector is disabled or decommissioned", nil
+	}
+	return "", nil
 }
