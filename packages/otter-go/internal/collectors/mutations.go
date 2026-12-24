@@ -211,6 +211,34 @@ type heartbeatOut struct {
 	ConfigOverrides configOverrides `json:"config_overrides"`
 }
 
+const msgDecommissioned = "collector is decommissioned"
+
+// mayHeartbeat writes an error and returns false when the caller may not
+// report for coll. An enroll_ token is already held to its own collector by
+// the auth middleware.
+//
+// COMPLIANCE MAPPING:
+// - NIST 800-53: AC-3 (Access Enforcement) — API tokens bounded by the owner's ABAC scope
+// - NIST 800-53: AC-2 (Account Management) — a heartbeat cannot reinstate a decommissioned collector
+func (h *Handler) mayHeartbeat(w http.ResponseWriter, r *http.Request, coll dbq.GetCollectorRow) bool {
+	p, ok := auth.From(r.Context())
+	if !ok {
+		httpx.Error(w, http.StatusInternalServerError, "missing principal")
+		return false
+	}
+	if p.Collector == nil {
+		if err := auth.EnforceSiteScope(r.Context(), h.Q, p, coll.SiteID, capIngestWrite); err != nil {
+			httpx.Error(w, http.StatusForbidden, err.Error())
+			return false
+		}
+	}
+	if coll.Status == "decommissioned" {
+		httpx.Error(w, http.StatusConflict, msgDecommissioned)
+		return false
+	}
+	return true
+}
+
 func (h *Handler) heartbeat(w http.ResponseWriter, r *http.Request) {
 	id, ok := idFromURL(w, r)
 	if !ok {
@@ -221,13 +249,12 @@ func (h *Handler) heartbeat(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusBadRequest, msgBadBody)
 		return
 	}
-	// 404-vs-update parity: Python pre-flights with db.get(Collector, id)
-	// and raises NotFoundError if missing. The UPDATE alone returns
-	// ErrNoRows from QueryRow.Scan when no row matched, which we map to
-	// the same 404 — but pre-checking avoids the misleading "udpate-but-
-	// no-match" semantic and lets us mirror Python's flow.
-	if _, err := h.Q.GetCollector(r.Context(), id); err != nil {
+	coll, err := h.Q.GetCollector(r.Context(), id)
+	if err != nil {
 		mapErr(w, err)
+		return
+	}
+	if !h.mayHeartbeat(w, r, coll) {
 		return
 	}
 	now := time.Now().UTC()
@@ -247,6 +274,11 @@ func (h *Handler) heartbeat(w http.ResponseWriter, r *http.Request) {
 		ID: id, LastSeenAt: now,
 		Version: version, Status: status, BufferedSamples: req.BufferedSamples,
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		// It existed a moment ago, so it was decommissioned in between.
+		httpx.Error(w, http.StatusConflict, msgDecommissioned)
+		return
+	}
 	if err != nil {
 		mapErr(w, err)
 		return
