@@ -1,0 +1,212 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+)
+
+// errAuthLookup marks a failed credential lookup, as opposed to a bad
+// credential. It becomes a 503, so the collector retries.
+var errAuthLookup = errors.New("authorization lookup failed")
+
+// lookupError separates "no such row" from a database failure.
+func lookupError(err error, notFound string) error {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errors.New(notFound)
+	}
+	return fmt.Errorf("%w: %w", errAuthLookup, err)
+}
+
+// apiToken is a stored dcim_ token with its owner's account state.
+type apiToken struct {
+	permsJSON   []byte
+	revoked     bool
+	expiresAt   *time.Time
+	ownerActive bool
+}
+
+// ownerGrant is one capability from one of the owner's roles, with one of the
+// limits on that role assignment. A nil scopeType means no limit.
+type ownerGrant struct {
+	code      string
+	scopeType *string
+	targetID  *string
+}
+
+// authorizeAPIToken resolves a dcim_ token to the sites it may write for.
+func (s *server) authorizeAPIToken(ctx context.Context, digest string) (*siteScope, error) {
+	var t apiToken
+	var ownerID uuid.UUID
+	err := s.pg.QueryRow(ctx, `
+		SELECT t.permission_codes, t.revoked, t.expires_at, u.is_active, u.id
+		FROM api_tokens t
+		JOIN users u ON u.id = t.owner_user_id
+		WHERE t.token_hash = $1`,
+		digest,
+	).Scan(&t.permsJSON, &t.revoked, &t.expiresAt, &t.ownerActive, &ownerID)
+	if err != nil {
+		return nil, lookupError(err, "token not found")
+	}
+	if err := t.checkValid(time.Now()); err != nil {
+		return nil, err
+	}
+	grants, err := s.ownerGrants(ctx, ownerID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errAuthLookup, err)
+	}
+	if err := t.checkCapability(grants); err != nil {
+		return nil, err
+	}
+	scope := ingestScope(grants)
+	return &scope, nil
+}
+
+// ownerGrants is otter-go's GetUserScopedCapabilities.
+func (s *server) ownerGrants(ctx context.Context, ownerID uuid.UUID) ([]ownerGrant, error) {
+	rows, err := s.pg.Query(ctx, `
+		SELECT jsonb_array_elements_text(r.permission_codes::jsonb), rs.scope_type::text, rs.target_id
+		FROM user_roles ur
+		JOIN roles r ON r.id = ur.role_id
+		LEFT JOIN role_scopes rs ON rs.assignment_id = ur.id
+		WHERE ur.user_id = $1`, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (ownerGrant, error) {
+		var g ownerGrant
+		err := row.Scan(&g.code, &g.scopeType, &g.targetID)
+		return g, err
+	})
+}
+
+// checkValid reports why the token is unusable, or nil. The rules here and in
+// checkCapability match otter-go's apiTokenPrincipal; keep them in step.
+//
+// COMPLIANCE MAPPING:
+// - NIST 800-53: AC-2 (Account Management) — disabling an account stops its tokens
+// - NIST 800-53: IA-5 (Authenticator Management) — expired and revoked tokens are refused
+func (t apiToken) checkValid(now time.Time) error {
+	if t.revoked {
+		return fmt.Errorf("token revoked")
+	}
+	if t.expiresAt != nil && t.expiresAt.Before(now) {
+		return fmt.Errorf("token expired")
+	}
+	if !t.ownerActive {
+		return fmt.Errorf("token owner disabled")
+	}
+	return nil
+}
+
+// checkCapability requires the ingest capability on the token, through a code
+// the owner's current roles still grant.
+//
+// COMPLIANCE MAPPING:
+// - NIST 800-53: AC-6 (Least Privilege) — a token never exceeds its owner's current roles
+func (t apiToken) checkCapability(grants []ownerGrant) error {
+	var codes []string
+	if err := json.Unmarshal(t.permsJSON, &codes); err != nil {
+		return fmt.Errorf("token perms malformed")
+	}
+	onToken := false
+	for _, code := range codes {
+		if !capabilityMatches(code, requiredCap) {
+			continue
+		}
+		onToken = true
+		for _, g := range grants {
+			if capabilityMatches(g.code, code) {
+				return nil
+			}
+		}
+	}
+	if onToken {
+		return fmt.Errorf("token owner no longer holds %s", requiredCap)
+	}
+	return fmt.Errorf("missing capability %s", requiredCap)
+}
+
+// siteScope is the set of sites a token may write for. The zero value
+// reaches no site.
+type siteScope struct {
+	global                       bool
+	sites, regions, groups, orgs []uuid.UUID
+}
+
+// ingestScope is otter-go's FindScope for the ingest capability: an exact
+// grant wins, then "*", then the union of the other matching wildcards.
+//
+// COMPLIANCE MAPPING:
+// - NIST 800-53: AC-3 (Access Enforcement) — API tokens bounded by the owner's ABAC scope
+func ingestScope(grants []ownerGrant) siteScope {
+	for _, code := range []string{requiredCap, "*"} {
+		if s, ok := scopeFor(grants, func(held string) bool { return held == code }); ok {
+			return s
+		}
+	}
+	s, _ := scopeFor(grants, func(held string) bool { return capabilityMatches(held, requiredCap) })
+	return s
+}
+
+// scopeFor unions the limits of the grants whose code matches. ok is false
+// when none does.
+func scopeFor(grants []ownerGrant, match func(string) bool) (s siteScope, ok bool) {
+	for _, g := range grants {
+		if match(g.code) {
+			s.add(g)
+			ok = true
+		}
+	}
+	return s, ok
+}
+
+// add applies otter-go's scopeRowToDimension. Limits that cannot select a
+// site (enclave, classification, fabric, or an unparsable ID) add nothing.
+func (s *siteScope) add(g ownerGrant) {
+	if g.scopeType == nil || *g.scopeType == "" || *g.scopeType == "global" ||
+		g.targetID == nil || *g.targetID == "" {
+		s.global = true
+		return
+	}
+	id, err := uuid.Parse(*g.targetID)
+	if err != nil {
+		return
+	}
+	switch *g.scopeType {
+	case "site":
+		s.sites = append(s.sites, id)
+	case "region":
+		s.regions = append(s.regions, id)
+	case "site_group":
+		s.groups = append(s.groups, id)
+	case "organization":
+		s.orgs = append(s.orgs, id)
+	}
+}
+
+// scopeAllows reports whether the batch's site is in scope and its collector
+// belongs to that site. Without the collector check a token limited to one
+// site could write under another site's collector.
+func (s *server) scopeAllows(ctx context.Context, sc *siteScope, b *batch) (bool, error) {
+	var ok bool
+	err := s.pg.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			FROM sites s
+			JOIN collectors c ON c.site_id = s.id AND c.id = $2
+			WHERE s.id = $1
+			  AND (s.id = ANY($3::uuid[])
+			    OR s.region_id = ANY($4::uuid[])
+			    OR s.organization_id = ANY($5::uuid[])
+			    OR EXISTS (SELECT 1 FROM site_group_memberships m
+			               WHERE m.site_id = s.id AND m.group_id = ANY($6::uuid[]))))`,
+		b.SiteID, b.CollectorID, sc.sites, sc.regions, sc.orgs, sc.groups,
+	).Scan(&ok)
+	return ok, err
+}

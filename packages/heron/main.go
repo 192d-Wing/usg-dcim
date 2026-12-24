@@ -2,8 +2,9 @@
 //
 // Wire-compatible replacement for POST /v1/ingest/telemetry. Authentication
 // uses the same `dcim_*` API tokens stored in api_tokens; the token must
-// carry the `collectors:ingest:write` permission code (same rule the
-// FastAPI deps enforce).
+// carry the `collectors:ingest:write` permission code, and its owner must
+// still hold it for the batch's site (same rules as otter-go; see
+// api_token.go). A collector may also use its own `enroll_*` token.
 //
 // Differences from the Python pipeline:
 //   - Freshness upsert is a single INSERT … ON CONFLICT statement per
@@ -26,6 +27,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -52,7 +54,7 @@ import (
 var (
 	ingestBatchesTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "dcim_heron_ingest_batches_total",
-		Help: "Ingest batches processed by outcome (ok, hyper_error, fresh_error, auth_error, parse_error).",
+		Help: "Ingest batches processed by outcome (ok, hyper_error, fresh_error, auth_error, auth_lookup_error, parse_error).",
 	}, []string{"outcome"})
 
 	ingestSamplesTotal = promauto.NewCounter(prometheus.CounterOpts{
@@ -212,7 +214,13 @@ func (s *server) handleIngest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	coll, err := s.authorize(r)
+	who, err := s.authorize(r)
+	if errors.Is(err, errAuthLookup) {
+		s.log.Error("auth_lookup_failed", "err", err)
+		ingestBatchesTotal.WithLabelValues("auth_lookup_error").Inc()
+		http.Error(w, errAuthLookup.Error(), http.StatusServiceUnavailable)
+		return
+	}
 	if err != nil {
 		s.log.Warn("auth_rejected", "err", err)
 		ingestBatchesTotal.WithLabelValues("auth_error").Inc()
@@ -239,21 +247,9 @@ func (s *server) handleIngest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rejected := 0
-	if coll != nil {
-		if b.CollectorID != coll.id || b.SiteID != coll.siteID {
-			ingestBatchesTotal.WithLabelValues("auth_error").Inc()
-			http.Error(w, "collector_id and site_id must be this collector's own", http.StatusForbidden)
-			return
-		}
-		if rejected, err = s.dropForeignSamples(r.Context(), &b); err != nil {
-			s.log.Error("asset_site_check_failed", "err", err, "batch", b.BatchID)
-			http.Error(w, "asset lookup failed", http.StatusBadGateway)
-			return
-		}
-		if rejected > 0 {
-			s.log.Warn("telemetry_samples_rejected", "collector_id", b.CollectorID, "count", rejected, "reason", "asset not at the collector's site")
-		}
+	rejected, ok := s.limitBatch(w, r, who, &b)
+	if !ok {
+		return
 	}
 
 	receivedAt := time.Now().UTC()
@@ -306,6 +302,51 @@ func (s *server) handleIngest(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
+// limitBatch holds the batch to the caller's own site or sites. It returns the
+// number of samples dropped; ok is false when it has already written an error.
+func (s *server) limitBatch(w http.ResponseWriter, r *http.Request, who *caller, b *batch) (rejected int, ok bool) {
+	if who.coll == nil && who.scope.global {
+		return 0, true
+	}
+	if who.coll != nil {
+		if b.CollectorID != who.coll.id || b.SiteID != who.coll.siteID {
+			ingestBatchesTotal.WithLabelValues("auth_error").Inc()
+			http.Error(w, "collector_id and site_id must be this collector's own", http.StatusForbidden)
+			return 0, false
+		}
+	} else {
+		allowed, err := s.scopeAllows(r.Context(), who.scope, b)
+		if err != nil {
+			s.log.Error("scope_check_failed", "err", err, "batch", b.BatchID)
+			ingestBatchesTotal.WithLabelValues("auth_lookup_error").Inc()
+			http.Error(w, errAuthLookup.Error(), http.StatusServiceUnavailable)
+			return 0, false
+		}
+		if !allowed {
+			s.log.Warn("auth_rejected", "err", "outside token owner's scope", "site_id", b.SiteID, "collector_id", b.CollectorID)
+			ingestBatchesTotal.WithLabelValues("auth_error").Inc()
+			http.Error(w, "site_id is outside the token owner's scope, or collector_id is not at that site", http.StatusForbidden)
+			return 0, false
+		}
+	}
+	rejected, err := s.dropForeignSamples(r.Context(), b)
+	if err != nil {
+		s.log.Error("asset_site_check_failed", "err", err, "batch", b.BatchID)
+		http.Error(w, "asset lookup failed", http.StatusBadGateway)
+		return 0, false
+	}
+	if rejected > 0 {
+		s.log.Warn("telemetry_samples_rejected", "collector_id", b.CollectorID, "count", rejected, "reason", "asset not at the collector's site")
+	}
+	return rejected, true
+}
+
+// caller is who sent the batch: exactly one field is set.
+type caller struct {
+	coll  *collector // enroll_ token
+	scope *siteScope // dcim_ API token
+}
+
 // collector is the identity behind an enroll_ token.
 type collector struct {
 	id, siteID uuid.UUID
@@ -327,13 +368,13 @@ func (s *server) authorizeCollector(ctx context.Context, digest string) (*collec
 		digest,
 	).Scan(&c.id, &c.siteID, &activated)
 	if err != nil {
-		return nil, fmt.Errorf("collector token not valid")
+		return nil, lookupError(err, "collector token not valid")
 	}
 	if !activated {
 		if _, err := s.pg.Exec(ctx, `
 			UPDATE collectors SET enrollment_activated_at = NOW()
 			WHERE id = $1 AND enrollment_activated_at IS NULL`, c.id); err != nil {
-			return nil, fmt.Errorf("collector token activation failed")
+			return nil, fmt.Errorf("%w: collector token activation: %w", errAuthLookup, err)
 		}
 	}
 	return &c, nil
@@ -379,11 +420,10 @@ func keepAssets(b *batch, own map[uuid.UUID]bool) int {
 	return rejected
 }
 
-// authorize accepts two bearer tokens: a collector's enroll_ token, which
-// returns that collector, and a dcim_ API token whose permission_codes
-// include `collectors:ingest:write`, which returns nil. Session JWTs are
-// rejected.
-func (s *server) authorize(r *http.Request) (*collector, error) {
+// authorize accepts two bearer tokens: a collector's enroll_ token and a
+// dcim_ API token that may ingest. Session JWTs are rejected. The error is
+// errAuthLookup when the database could not answer.
+func (s *server) authorize(r *http.Request) (*caller, error) {
 	h := r.Header.Get("Authorization")
 	if !strings.HasPrefix(h, "Bearer ") {
 		return nil, fmt.Errorf("missing bearer")
@@ -391,61 +431,15 @@ func (s *server) authorize(r *http.Request) (*collector, error) {
 	raw := strings.TrimPrefix(h, "Bearer ")
 	digestBytes := sha256.Sum256([]byte(raw))
 	digest := hex.EncodeToString(digestBytes[:])
-	if strings.HasPrefix(raw, "enroll_") {
-		return s.authorizeCollector(r.Context(), digest)
+	switch {
+	case strings.HasPrefix(raw, "enroll_"):
+		coll, err := s.authorizeCollector(r.Context(), digest)
+		return &caller{coll: coll}, err
+	case strings.HasPrefix(raw, "dcim_"):
+		scope, err := s.authorizeAPIToken(r.Context(), digest)
+		return &caller{scope: scope}, err
 	}
-	if !strings.HasPrefix(raw, "dcim_") {
-		return nil, fmt.Errorf("expected api token")
-	}
-
-	var t apiToken
-	err := s.pg.QueryRow(r.Context(), `
-		SELECT t.permission_codes, t.revoked, t.expires_at, u.is_active
-		FROM api_tokens t
-		JOIN users u ON u.id = t.owner_user_id
-		WHERE t.token_hash = $1`,
-		digest,
-	).Scan(&t.permsJSON, &t.revoked, &t.expiresAt, &t.ownerActive)
-	if err != nil {
-		return nil, fmt.Errorf("token not found")
-	}
-	return nil, t.check(time.Now())
-}
-
-// apiToken is a stored dcim_ token with its owner's account state.
-type apiToken struct {
-	permsJSON   []byte
-	revoked     bool
-	expiresAt   *time.Time
-	ownerActive bool
-}
-
-// check reports why the token may not ingest, or nil if it may. The validity
-// rules match otter-go's apiTokenPrincipal; keep them in step.
-//
-// COMPLIANCE MAPPING:
-// - NIST 800-53: AC-2 (Account Management) — disabling an account stops its tokens
-// - NIST 800-53: IA-5 (Authenticator Management) — expired and revoked tokens are refused
-func (t apiToken) check(now time.Time) error {
-	if t.revoked {
-		return fmt.Errorf("token revoked")
-	}
-	if t.expiresAt != nil && t.expiresAt.Before(now) {
-		return fmt.Errorf("token expired")
-	}
-	if !t.ownerActive {
-		return fmt.Errorf("token owner disabled")
-	}
-	var codes []string
-	if err := json.Unmarshal(t.permsJSON, &codes); err != nil {
-		return fmt.Errorf("token perms malformed")
-	}
-	for _, c := range codes {
-		if capabilityMatches(c, requiredCap) {
-			return nil
-		}
-	}
-	return fmt.Errorf("missing capability %s", requiredCap)
+	return nil, fmt.Errorf("expected api token")
 }
 
 // Mirror of security.deps.find_matching_capability — wildcard glob
