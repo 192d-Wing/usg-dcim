@@ -20,6 +20,9 @@ type fakeQ struct {
 	last       dbq.ListCollectorsParams
 	getCalls   int
 	getMissing bool
+	getSite    uuid.UUID
+	getStatus  string
+	hbErr      error
 	enroll     dbq.EnrollCollectorParams
 	heartbeat  dbq.HeartbeatCollectorParams
 	hbRow      dbq.InsertCollectorHeartbeatParams
@@ -48,7 +51,7 @@ func (f *fakeQ) GetCollector(_ context.Context, id uuid.UUID) (dbq.GetCollectorR
 	if f.getMissing {
 		return dbq.GetCollectorRow{}, pgx.ErrNoRows
 	}
-	return dbq.GetCollectorRow{ID: id}, nil
+	return dbq.GetCollectorRow{ID: id, SiteID: f.getSite, Status: f.getStatus}, nil
 }
 func (f *fakeQ) EnrollCollector(_ context.Context, a dbq.EnrollCollectorParams) (dbq.EnrollCollectorRow, error) {
 	f.enroll = a
@@ -56,6 +59,9 @@ func (f *fakeQ) EnrollCollector(_ context.Context, a dbq.EnrollCollectorParams) 
 }
 func (f *fakeQ) HeartbeatCollector(_ context.Context, a dbq.HeartbeatCollectorParams) (json.RawMessage, error) {
 	f.heartbeat = a
+	if f.hbErr != nil {
+		return nil, f.hbErr
+	}
 	if f.hbOverride == nil {
 		return json.RawMessage("{}"), nil
 	}
@@ -326,6 +332,57 @@ func TestHeartbeat_NotFound(t *testing.T) {
 	rec := doBody(t, mount(&fakeQ{getMissing: true}), "POST", "/collectors/"+uuid.New().String()+"/heartbeat", `{}`)
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("got %d, want 404", rec.Code)
+	}
+}
+
+func TestHeartbeat_Decommissioned(t *testing.T) {
+	cases := map[string]*fakeQ{
+		"already":            {getStatus: "decommissioned"},
+		"during the request": {getStatus: "healthy", hbErr: pgx.ErrNoRows},
+	}
+	for name, f := range cases {
+		t.Run(name, func(t *testing.T) {
+			rec := doBody(t, mount(f), "POST", "/collectors/"+uuid.New().String()+"/heartbeat", `{}`)
+			if rec.Code != http.StatusConflict {
+				t.Errorf("got %d %s, want 409", rec.Code, rec.Body.String())
+			}
+			if f.hbRow.CollectorID != uuid.Nil {
+				t.Error("heartbeat row written")
+			}
+		})
+	}
+}
+
+func TestHeartbeat_SiteScope(t *testing.T) {
+	site, other := uuid.New(), uuid.New()
+	limitedTo := func(id uuid.UUID) auth.Principal {
+		return auth.Principal{Subject: uuid.New(), Capabilities: []string{capIngestWrite},
+			Scopes: map[string]auth.Scope{capIngestWrite: {SiteIDs: map[uuid.UUID]struct{}{id: {}}}}}
+	}
+	cid := uuid.New()
+	cases := []struct {
+		name string
+		p    auth.Principal
+		want int
+	}{
+		{"own site", limitedTo(site), http.StatusOK},
+		{"other site", limitedTo(other), http.StatusForbidden},
+		{"enrollment token", auth.Principal{Capabilities: []string{capIngestWrite}, Method: auth.MethodCollector,
+			Collector: &auth.CollectorIdentity{ID: cid, SiteID: site}}, http.StatusOK},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeQ{getSite: site, getStatus: "healthy"}
+			req := httptest.NewRequest("POST", "/collectors/"+cid.String()+"/heartbeat", strings.NewReader(`{}`))
+			rec := httptest.NewRecorder()
+			mount(f).ServeHTTP(rec, req.WithContext(auth.WithPrincipal(req.Context(), tc.p)))
+			if rec.Code != tc.want {
+				t.Errorf("got %d %s, want %d", rec.Code, rec.Body.String(), tc.want)
+			}
+			if wrote := f.hbRow.CollectorID != uuid.Nil; wrote != (tc.want == http.StatusOK) {
+				t.Errorf("heartbeat row written = %v", wrote)
+			}
+		})
 	}
 }
 

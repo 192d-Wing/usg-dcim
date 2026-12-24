@@ -384,10 +384,13 @@ func (e *engine) sweepCollectors(ctx context.Context) {
 	now := time.Now().UTC()
 	threshold := now.Add(-time.Duration(e.cfg.collectorStaleSecs) * time.Second)
 
+	// Marking a decommissioned collector stale would undo the decommission
+	// and make its enrollment token valid again.
 	rows, err := e.pg.Query(ctx, `
 		SELECT id, site_id, name, last_seen_at
 		FROM collectors
 		WHERE enabled = TRUE
+		  AND status <> 'decommissioned'
 		  AND last_seen_at IS NOT NULL
 		  AND last_seen_at < $1
 	`, threshold)
@@ -416,14 +419,19 @@ func (e *engine) sweepCollectors(ctx context.Context) {
 
 	firedIDs := []uuid.UUID{}
 	for _, s := range ss {
-		if _, err := e.pg.Exec(ctx,
-			`UPDATE collectors SET status='stale', updated_at=NOW() WHERE id=$1`, s.id); err != nil {
+		tag, err := e.pg.Exec(ctx,
+			`UPDATE collectors SET status='stale', updated_at=NOW()
+			 WHERE id=$1 AND status <> 'decommissioned'`, s.id)
+		if err != nil {
 			e.log.Warn("collector_status_update_failed", "id", s.id, "err", err)
 			continue
 		}
+		if tag.RowsAffected() == 0 {
+			continue // decommissioned since the query above
+		}
 		dedupe := fmt.Sprintf("collector-down|%s", s.id)
 		var existingID uuid.UUID
-		err := e.pg.QueryRow(ctx,
+		err = e.pg.QueryRow(ctx,
 			`SELECT id FROM alerts WHERE dedupe_key=$1 AND state='firing' LIMIT 1`,
 			dedupe,
 		).Scan(&existingID)

@@ -237,7 +237,8 @@ RETURNING id, site_id;
 -- config_overrides so the response can echo them back to the agent.
 -- version is non-null only when the agent advertised one; null
 -- preserves the existing value via COALESCE. status flips between
--- 'healthy' and 'degraded' based on whether last_error was set.
+-- 'healthy' and 'degraded' based on whether last_error was set. A
+-- decommissioned collector does not match, so it stays decommissioned.
 UPDATE collectors
 SET last_seen_at      = sqlc.arg(last_seen_at)::timestamptz,
     buffered_samples  = sqlc.arg(buffered_samples)::int,
@@ -245,6 +246,7 @@ SET last_seen_at      = sqlc.arg(last_seen_at)::timestamptz,
     status            = sqlc.arg(status)::collector_status,
     updated_at        = NOW()
 WHERE id = $1
+  AND status <> 'decommissioned'
 RETURNING config_overrides;
 
 -- name: InsertCollectorHeartbeat :exec
