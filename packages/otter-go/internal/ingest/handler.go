@@ -26,6 +26,7 @@ package ingest
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -33,6 +34,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
 	"github.com/usg-dcim/packages/otter-go/internal/auth"
@@ -45,6 +47,12 @@ type Querier interface {
 	UpsertTelemetrySource(ctx context.Context, arg dbq.UpsertTelemetrySourceParams) error
 	InsertTelemetrySample(ctx context.Context, arg dbq.InsertTelemetrySampleParams) error
 	ListAssetIDsInSite(ctx context.Context, arg dbq.ListAssetIDsInSiteParams) ([]uuid.UUID, error)
+	GetCollector(ctx context.Context, id uuid.UUID) (dbq.GetCollectorRow, error)
+
+	// EnforceSiteScope dependencies.
+	GetSiteRegionID(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
+	GetSiteOrganizationID(ctx context.Context, id uuid.UUID) (*uuid.UUID, error)
+	ListSiteGroupIDsForSite(ctx context.Context, siteID uuid.UUID) ([]uuid.UUID, error)
 }
 
 type Handler struct {
@@ -105,21 +113,18 @@ func (h *Handler) postTelemetry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rejected := 0
-	if p, ok := auth.From(r.Context()); ok && p.Collector != nil {
-		if b.CollectorID != p.Collector.ID || b.SiteID != p.Collector.SiteID {
-			httpx.Error(w, http.StatusForbidden, "collector_id and site_id must be this collector's own")
-			return
-		}
-		var err error
-		if rejected, err = h.dropForeignSamples(r.Context(), &b); err != nil {
-			status, msg := httpx.Mapped(err)
-			httpx.Error(w, status, msg)
-			return
-		}
-		if rejected > 0 {
-			slog.Warn("telemetry_samples_rejected", "collector_id", b.CollectorID, "count", rejected, "reason", "asset not at the collector's site")
-		}
+	rejected, err := h.limitBatch(r.Context(), &b)
+	if errors.Is(err, errForbidden) || errors.Is(err, auth.ErrOutsideScope) {
+		httpx.Error(w, http.StatusForbidden, err.Error())
+		return
+	}
+	if err != nil {
+		status, msg := httpx.Mapped(err)
+		httpx.Error(w, status, msg)
+		return
+	}
+	if rejected > 0 {
+		slog.Warn("telemetry_samples_rejected", "collector_id", b.CollectorID, "count", rejected, "reason", "asset not at the collector's site")
 	}
 
 	receivedAt := time.Now().UTC()
@@ -137,6 +142,53 @@ func (h *Handler) postTelemetry(w http.ResponseWriter, r *http.Request) {
 		// the value-shape not the byte form.
 		ReceivedAt: receivedAt.Format(time.RFC3339Nano),
 	})
+}
+
+// forbidden is a refusal the caller may read; it matches errForbidden.
+type forbidden string
+
+var errForbidden = errors.New("forbidden")
+
+func (f forbidden) Error() string        { return string(f) }
+func (f forbidden) Is(target error) bool { return target == errForbidden }
+
+// limitBatch holds the batch to the sites its sender may write for, and to a
+// collector that is in service. It returns the number of samples dropped.
+// heron applies the same rules in its limitBatch; keep them in step.
+//
+// COMPLIANCE MAPPING:
+// - NIST 800-53: AC-3 (Access Enforcement) — telemetry bounded by the sender's site scope
+func (h *Handler) limitBatch(ctx context.Context, b *batch) (int, error) {
+	p, ok := auth.From(ctx)
+	if !ok {
+		return 0, forbidden("missing principal")
+	}
+	if p.Collector != nil {
+		// The enroll_ token lookup already refused collectors out of service.
+		if b.CollectorID != p.Collector.ID || b.SiteID != p.Collector.SiteID {
+			return 0, forbidden("collector_id and site_id must be this collector's own")
+		}
+		return h.dropForeignSamples(ctx, b)
+	}
+	if err := auth.EnforceSiteScope(ctx, h.Q, p, b.SiteID, capIngestWrite); err != nil {
+		return 0, err
+	}
+	s := auth.FindScope(p, capIngestWrite)
+	scoped := s == nil || !s.IsGlobal
+	coll, err := h.Q.GetCollector(ctx, b.CollectorID)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && scoped && coll.SiteID != b.SiteID) {
+		return 0, forbidden("collector_id is not a collector at this site")
+	}
+	if err != nil {
+		return 0, err
+	}
+	if !coll.Enabled || coll.Status == "decommissioned" {
+		return 0, forbidden("collector is disabled or decommissioned")
+	}
+	if !scoped {
+		return 0, nil
+	}
+	return h.dropForeignSamples(ctx, b)
 }
 
 // dropForeignSamples removes samples for assets that are not at the batch's
