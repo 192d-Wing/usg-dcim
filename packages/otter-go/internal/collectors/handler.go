@@ -8,12 +8,10 @@ package collectors
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
 	"github.com/usg-dcim/packages/otter-go/internal/audit"
@@ -22,6 +20,7 @@ import (
 )
 
 const (
+	capCollectorsRead   = "collectors:collectors:read"
 	capCollectorsUpdate = "collectors:collectors:update"
 	capCollectorsEnroll = "collectors:collectors:enroll"
 	capIngestWrite      = "collectors:ingest:write"
@@ -38,8 +37,9 @@ type Querier interface {
 	SetCollectorEnabled(ctx context.Context, arg dbq.SetCollectorEnabledParams) (dbq.SetCollectorEnabledRow, error)
 	DecommissionCollector(ctx context.Context, id uuid.UUID) (dbq.DecommissionCollectorRow, error)
 
-	// EnforceSiteScope dependencies — required so enroll can refuse a
-	// site outside the operator's scope.
+	// Site-scope dependencies: ScopedSiteFilter for list, EnforceSiteScope
+	// for everything that names one collector or site.
+	ListSiteIDsForExpansion(ctx context.Context, arg dbq.ListSiteIDsForExpansionParams) ([]uuid.UUID, error)
 	GetSiteRegionID(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
 	GetSiteOrganizationID(ctx context.Context, id uuid.UUID) (*uuid.UUID, error)
 	ListSiteGroupIDsForSite(ctx context.Context, siteID uuid.UUID) ([]uuid.UUID, error)
@@ -52,8 +52,8 @@ type Handler struct {
 
 func (h *Handler) Mount(r chi.Router) {
 	r.Route("/collectors", func(r chi.Router) {
-		r.Get("/", h.list)
-		r.Get("/{id}", h.get)
+		r.With(auth.RequireCapability(capCollectorsRead)).Get("/", h.list)
+		r.With(auth.RequireCapability(capCollectorsRead)).Get("/{id}", h.get)
 		r.With(auth.RequireCapability(capCollectorsEnroll)).Post("/enroll", h.enroll)
 		r.With(auth.RequireCapability(capIngestWrite)).Post("/{id}/heartbeat", h.heartbeat)
 		r.With(auth.RequireCapability(capCollectorsUpdate)).Patch("/{id}/config", h.patchConfig)
@@ -69,14 +69,31 @@ type listResponse struct {
 	Offset int32           `json:"offset"`
 }
 
+// list returns the collectors at sites in the caller's scope.
+//
+// COMPLIANCE MAPPING:
+// - NIST 800-53: AC-3 (Access Enforcement) — collector views bounded by the caller's ABAC scope
 func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	limit, offset := httpx.PageBounds(q)
 
+	p, _ := auth.From(r.Context())
+	scopeSiteIDs, scoped, err := auth.ScopedSiteFilter(r.Context(), h.Q, p, capCollectorsRead)
+	if err != nil {
+		status, msg := httpx.Mapped(err)
+		httpx.Error(w, status, msg)
+		return
+	}
+	if scoped && len(scopeSiteIDs) == 0 {
+		httpx.JSON(w, http.StatusOK, listResponse{Items: []dbq.ListCollectorsRow{}, Limit: limit, Offset: offset})
+		return
+	}
+
 	params := dbq.ListCollectorsParams{
-		Limit:  limit,
-		Offset: offset,
-		Status: strPtr(q.Get("status")),
+		Limit:        limit,
+		Offset:       offset,
+		Status:       strPtr(q.Get("status")),
+		ScopeSiteIds: scopeSiteIDs,
 	}
 	if v := q.Get("site_id"); v != "" {
 		id, err := uuid.Parse(v)
@@ -94,7 +111,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	total, err := h.Q.CountCollectors(r.Context(), dbq.CountCollectorsParams{
-		SiteID: params.SiteID, Status: params.Status,
+		SiteID: params.SiteID, Status: params.Status, ScopeSiteIds: scopeSiteIDs,
 	})
 	if err != nil {
 		status, msg := httpx.Mapped(err)
@@ -110,14 +127,8 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusBadRequest, "id is not a uuid")
 		return
 	}
-	obj, err := h.Q.GetCollector(r.Context(), id)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			httpx.Error(w, http.StatusNotFound, "collector not found")
-			return
-		}
-		status, msg := httpx.Mapped(err)
-		httpx.Error(w, status, msg)
+	obj, ok := h.collectorInScope(w, r, id, capCollectorsRead)
+	if !ok {
 		return
 	}
 	httpx.JSON(w, http.StatusOK, obj)

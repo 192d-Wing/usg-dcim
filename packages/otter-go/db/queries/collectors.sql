@@ -6,13 +6,15 @@ SELECT id, site_id, name, version, mtls_fingerprint,
 FROM collectors
 WHERE (sqlc.narg(site_id)::uuid IS NULL OR site_id = sqlc.narg(site_id))
   AND (sqlc.narg(status)::text  IS NULL OR status::text = sqlc.narg(status))
+  AND (sqlc.narg(scope_site_ids)::uuid[] IS NULL OR site_id = ANY(sqlc.narg(scope_site_ids)::uuid[]))
 ORDER BY created_at DESC
 LIMIT $1 OFFSET $2;
 
 -- name: CountCollectors :one
 SELECT count(*)::bigint FROM collectors
 WHERE (sqlc.narg(site_id)::uuid IS NULL OR site_id = sqlc.narg(site_id))
-  AND (sqlc.narg(status)::text  IS NULL OR status::text = sqlc.narg(status));
+  AND (sqlc.narg(status)::text  IS NULL OR status::text = sqlc.narg(status))
+  AND (sqlc.narg(scope_site_ids)::uuid[] IS NULL OR site_id = ANY(sqlc.narg(scope_site_ids)::uuid[]));
 
 -- name: GetCollector :one
 SELECT id, site_id, name, version, mtls_fingerprint,

@@ -27,15 +27,17 @@ const countCollectors = `-- name: CountCollectors :one
 SELECT count(*)::bigint FROM collectors
 WHERE ($1::uuid IS NULL OR site_id = $1)
   AND ($2::text  IS NULL OR status::text = $2)
+  AND ($3::uuid[] IS NULL OR site_id = ANY($3::uuid[]))
 `
 
 type CountCollectorsParams struct {
-	SiteID *uuid.UUID `json:"site_id"`
-	Status *string    `json:"status"`
+	SiteID       *uuid.UUID  `json:"site_id"`
+	Status       *string     `json:"status"`
+	ScopeSiteIds []uuid.UUID `json:"scope_site_ids"`
 }
 
 func (q *Queries) CountCollectors(ctx context.Context, arg CountCollectorsParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countCollectors, arg.SiteID, arg.Status)
+	row := q.db.QueryRow(ctx, countCollectors, arg.SiteID, arg.Status, arg.ScopeSiteIds)
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
@@ -152,15 +154,17 @@ SELECT id, site_id, name, version, mtls_fingerprint,
 FROM collectors
 WHERE ($3::uuid IS NULL OR site_id = $3)
   AND ($4::text  IS NULL OR status::text = $4)
+  AND ($5::uuid[] IS NULL OR site_id = ANY($5::uuid[]))
 ORDER BY created_at DESC
 LIMIT $1 OFFSET $2
 `
 
 type ListCollectorsParams struct {
-	Limit  int32      `json:"limit"`
-	Offset int32      `json:"offset"`
-	SiteID *uuid.UUID `json:"site_id"`
-	Status *string    `json:"status"`
+	Limit        int32       `json:"limit"`
+	Offset       int32       `json:"offset"`
+	SiteID       *uuid.UUID  `json:"site_id"`
+	Status       *string     `json:"status"`
+	ScopeSiteIds []uuid.UUID `json:"scope_site_ids"`
 }
 
 type ListCollectorsRow struct {
@@ -186,6 +190,7 @@ func (q *Queries) ListCollectors(ctx context.Context, arg ListCollectorsParams) 
 		arg.Offset,
 		arg.SiteID,
 		arg.Status,
+		arg.ScopeSiteIds,
 	)
 	if err != nil {
 		return nil, err
