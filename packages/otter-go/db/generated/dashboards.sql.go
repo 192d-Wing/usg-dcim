@@ -13,11 +13,13 @@ import (
 )
 
 const countHealthyCollectors = `-- name: CountHealthyCollectors :one
-SELECT COUNT(id) FROM collectors WHERE status = 'healthy'
+SELECT COUNT(id) FROM collectors
+WHERE status = 'healthy'
+  AND ($1::uuid[] IS NULL OR site_id = ANY($1::uuid[]))
 `
 
-func (q *Queries) CountHealthyCollectors(ctx context.Context) (int64, error) {
-	row := q.db.QueryRow(ctx, countHealthyCollectors)
+func (q *Queries) CountHealthyCollectors(ctx context.Context, scopeSiteIds []uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countHealthyCollectors, scopeSiteIds)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -28,6 +30,7 @@ const countSitesWithCriticalAlerts = `-- name: CountSitesWithCriticalAlerts :one
 SELECT COUNT(DISTINCT site_id)
 FROM alerts
 WHERE state = 'firing' AND severity = 'critical'
+  AND ($1::uuid[] IS NULL OR site_id = ANY($1::uuid[]))
 `
 
 // Enterprise dashboard rollup queries — Phase 1 of the dashboards
@@ -41,11 +44,14 @@ WHERE state = 'firing' AND severity = 'critical'
 // queries (zero-value params struct → global unscoped count;
 // LifecycleState=&"active" → active-only). Only the dashboard-
 // specific aggregates are declared here.
+//
+// scope_site_ids is the caller's ABAC site filter: NULL means no limit,
+// an empty array matches nothing.
 // Distinct site_id with at least one firing critical alert. Mirrors
 // Python's COUNT(DISTINCT Alert.site_id) WHERE state='firing' AND
 // severity='critical'.
-func (q *Queries) CountSitesWithCriticalAlerts(ctx context.Context) (int64, error) {
-	row := q.db.QueryRow(ctx, countSitesWithCriticalAlerts)
+func (q *Queries) CountSitesWithCriticalAlerts(ctx context.Context, scopeSiteIds []uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countSitesWithCriticalAlerts, scopeSiteIds)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -56,28 +62,36 @@ SELECT COUNT(id)
 FROM collectors
 WHERE enabled = TRUE
   AND (last_seen_at IS NULL OR last_seen_at < $1::timestamptz)
+  AND ($2::uuid[] IS NULL OR site_id = ANY($2::uuid[]))
 `
+
+type CountStaleCollectorsParams struct {
+	LastSeenAt   time.Time   `json:"last_seen_at"`
+	ScopeSiteIds []uuid.UUID `json:"scope_site_ids"`
+}
 
 // A collector is stale when enabled and either never reported or hasn't
 // been seen since the stale threshold (now - collector_stale_seconds).
 // Threshold passed in by the handler so the query stays deterministic
 // and the env-backed setting is read once per request.
-func (q *Queries) CountStaleCollectors(ctx context.Context, lastSeenAt time.Time) (int64, error) {
-	row := q.db.QueryRow(ctx, countStaleCollectors, lastSeenAt)
+func (q *Queries) CountStaleCollectors(ctx context.Context, arg CountStaleCollectorsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countStaleCollectors, arg.LastSeenAt, arg.ScopeSiteIds)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
 }
 
 const countStaleTelemetrySources = `-- name: CountStaleTelemetrySources :one
-SELECT COUNT(id) FROM telemetry_sources WHERE freshness = 'stale'
+SELECT COUNT(id) FROM telemetry_sources
+WHERE freshness = 'stale'
+  AND ($1::uuid[] IS NULL OR site_id = ANY($1::uuid[]))
 `
 
 // Telemetry sources whose freshness state is 'stale'. The freshness
 // column is a Postgres ENUM; an explicit text comparison works without
 // the ::text cast because we're comparing to a literal, not scanning.
-func (q *Queries) CountStaleTelemetrySources(ctx context.Context) (int64, error) {
-	row := q.db.QueryRow(ctx, countStaleTelemetrySources)
+func (q *Queries) CountStaleTelemetrySources(ctx context.Context, scopeSiteIds []uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countStaleTelemetrySources, scopeSiteIds)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -712,12 +726,14 @@ const listRacksForForecast = `-- name: ListRacksForForecast :many
 SELECT site_id, row_id, name, code, u_height, max_kw, max_weight_lbs, serial, id, created_at, updated_at, grid_x, grid_y, grid_rotation
 FROM racks
 WHERE ($1::uuid IS NULL OR site_id = $1::uuid)
-LIMIT $2
+  AND ($2::uuid[] IS NULL OR site_id = ANY($2::uuid[]))
+LIMIT $3
 `
 
 type ListRacksForForecastParams struct {
-	SiteID *uuid.UUID `json:"site_id"`
-	Limit  int32      `json:"result_limit"`
+	SiteID       *uuid.UUID  `json:"site_id"`
+	ScopeSiteIds []uuid.UUID `json:"scope_site_ids"`
+	Limit        int32       `json:"result_limit"`
 }
 
 // ---- /dashboards/forecast/* (Phase 3) — capacity forecasting ----
@@ -727,7 +743,7 @@ type ListRacksForForecastParams struct {
 // Optional site_id filter; limit caps result count. Caller iterates
 // the batch with compute_rack_forecast (no DB calls beyond this).
 func (q *Queries) ListRacksForForecast(ctx context.Context, arg ListRacksForForecastParams) ([]Rack, error) {
-	rows, err := q.db.Query(ctx, listRacksForForecast, arg.SiteID, arg.Limit)
+	rows, err := q.db.Query(ctx, listRacksForForecast, arg.SiteID, arg.ScopeSiteIds, arg.Limit)
 	if err != nil {
 		return nil, err
 	}
@@ -768,11 +784,13 @@ FROM racks
 WHERE ($1::uuid IS NULL OR site_id = $1::uuid)
   AND ($2::uuid IS NULL
        OR site_id IN (SELECT id FROM sites WHERE region_id = $2::uuid))
+  AND ($3::uuid[] IS NULL OR site_id = ANY($3::uuid[]))
 `
 
 type ListRacksForFreeSpaceParams struct {
-	SiteID   *uuid.UUID `json:"site_id"`
-	RegionID *uuid.UUID `json:"region_id"`
+	SiteID       *uuid.UUID  `json:"site_id"`
+	RegionID     *uuid.UUID  `json:"region_id"`
+	ScopeSiteIds []uuid.UUID `json:"scope_site_ids"`
 }
 
 // ---- /dashboards/free-space (Phase 2) — rack capacity rollup ----
@@ -784,7 +802,7 @@ type ListRacksForFreeSpaceParams struct {
 // Filter parameters can be NULL (don't filter). When both are set
 // Python ANDs them — match that.
 func (q *Queries) ListRacksForFreeSpace(ctx context.Context, arg ListRacksForFreeSpaceParams) ([]Rack, error) {
-	rows, err := q.db.Query(ctx, listRacksForFreeSpace, arg.SiteID, arg.RegionID)
+	rows, err := q.db.Query(ctx, listRacksForFreeSpace, arg.SiteID, arg.RegionID, arg.ScopeSiteIds)
 	if err != nil {
 		return nil, err
 	}
@@ -1040,10 +1058,17 @@ SELECT site_id, COUNT(id)::bigint AS alert_count
 FROM alerts
 WHERE state = 'firing'
   AND severity >= $1::alert_severity
+  AND site_id IS NOT NULL
+  AND ($2::uuid[] IS NULL OR site_id = ANY($2::uuid[]))
 GROUP BY site_id
 ORDER BY COUNT(id) DESC
 LIMIT 50
 `
+
+type ListSitesAtRiskParams struct {
+	MinSeverity  string      `json:"min_severity"`
+	ScopeSiteIds []uuid.UUID `json:"scope_site_ids"`
+}
 
 type ListSitesAtRiskRow struct {
 	SiteID     *uuid.UUID `json:"site_id"`
@@ -1055,8 +1080,9 @@ type ListSitesAtRiskRow struct {
 // caller-supplied severity. The alert_severity ENUM has intrinsic
 // ordering (info, warning, minor, major, critical) so the >= compare
 // works in PG once the parameter is cast.
-func (q *Queries) ListSitesAtRisk(ctx context.Context, dollar_1 string) ([]ListSitesAtRiskRow, error) {
-	rows, err := q.db.Query(ctx, listSitesAtRisk, dollar_1)
+// Alerts without a site are left out: the response is keyed on site.
+func (q *Queries) ListSitesAtRisk(ctx context.Context, arg ListSitesAtRiskParams) ([]ListSitesAtRiskRow, error) {
+	rows, err := q.db.Query(ctx, listSitesAtRisk, arg.MinSeverity, arg.ScopeSiteIds)
 	if err != nil {
 		return nil, err
 	}

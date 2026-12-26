@@ -114,6 +114,9 @@ func (h *Handler) assetDetail(w http.ResponseWriter, r *http.Request) {
 		mapErr(w, err)
 		return
 	}
+	if !h.siteInScope(w, r, asset.SiteID) {
+		return
+	}
 
 	sources, err := q.ListAssetTelemetrySources(ctx, id)
 	if err != nil {

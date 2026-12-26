@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 
 	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
 	"github.com/usg-dcim/packages/otter-go/internal/auth/authtest"
@@ -25,6 +26,10 @@ type fakeQ struct {
 	gotStaleBefore  time.Time
 	siteErr         error
 	staleCollectErr error
+
+	gotScopes  [][]uuid.UUID // scope filter of each scoped aggregate
+	siteRegion uuid.UUID
+	expandErr  error
 }
 
 func (f *fakeQ) CountSites(_ context.Context, a dbq.CountSitesParams) (int64, error) {
@@ -42,18 +47,34 @@ func (f *fakeQ) CountRacks(_ context.Context, a dbq.CountRacksParams) (int64, er
 	f.rackParams = append(f.rackParams, a)
 	return f.rackTotal, nil
 }
-func (f *fakeQ) CountSitesWithCriticalAlerts(_ context.Context) (int64, error) {
+func (f *fakeQ) CountSitesWithCriticalAlerts(_ context.Context, scope []uuid.UUID) (int64, error) {
+	f.gotScopes = append(f.gotScopes, scope)
 	return f.critSites, nil
 }
-func (f *fakeQ) CountHealthyCollectors(_ context.Context) (int64, error) {
+func (f *fakeQ) CountHealthyCollectors(_ context.Context, scope []uuid.UUID) (int64, error) {
+	f.gotScopes = append(f.gotScopes, scope)
 	return f.healthyColl, nil
 }
-func (f *fakeQ) CountStaleCollectors(_ context.Context, before time.Time) (int64, error) {
-	f.gotStaleBefore = before
+func (f *fakeQ) CountStaleCollectors(_ context.Context, a dbq.CountStaleCollectorsParams) (int64, error) {
+	f.gotScopes = append(f.gotScopes, a.ScopeSiteIds)
+	f.gotStaleBefore = a.LastSeenAt
 	return f.staleColl, f.staleCollectErr
 }
-func (f *fakeQ) CountStaleTelemetrySources(_ context.Context) (int64, error) {
+func (f *fakeQ) CountStaleTelemetrySources(_ context.Context, scope []uuid.UUID) (int64, error) {
+	f.gotScopes = append(f.gotScopes, scope)
 	return f.staleSources, nil
+}
+func (f *fakeQ) GetSiteRegionID(context.Context, uuid.UUID) (uuid.UUID, error) {
+	return f.siteRegion, nil
+}
+func (f *fakeQ) GetSiteOrganizationID(context.Context, uuid.UUID) (*uuid.UUID, error) {
+	return nil, nil
+}
+func (f *fakeQ) ListSiteGroupIDsForSite(context.Context, uuid.UUID) ([]uuid.UUID, error) {
+	return nil, nil
+}
+func (f *fakeQ) ListSiteIDsForExpansion(_ context.Context, a dbq.ListSiteIDsForExpansionParams) ([]uuid.UUID, error) {
+	return a.DirectSiteIds, f.expandErr
 }
 
 func mount(f *fakeQ, staleSeconds int) http.Handler {

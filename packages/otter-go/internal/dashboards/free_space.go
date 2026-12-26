@@ -77,10 +77,15 @@ func (h *Handler) freeSpace(w http.ResponseWriter, r *http.Request) {
 	regionFilter := parseUUIDPtr(qs.Get("region_id"))
 	minKwHeadroom := parseFloatPtr(qs.Get("min_kw_headroom"))
 
+	scopeIDs, ok := h.scopeSiteIDs(w, r)
+	if !ok {
+		return
+	}
 	ctx := r.Context()
 	racks, err := q.ListRacksForFreeSpace(ctx, dbq.ListRacksForFreeSpaceParams{
-		SiteID:   siteFilter,
-		RegionID: regionFilter,
+		SiteID:       siteFilter,
+		RegionID:     regionFilter,
+		ScopeSiteIds: scopeIDs,
 	})
 	if err != nil {
 		mapErr(w, err)

@@ -149,6 +149,9 @@ func (h *Handler) siteDetail(w http.ResponseWriter, r *http.Request) {
 		mapErr(w, err)
 		return
 	}
+	if !h.siteInScope(w, r, id) {
+		return
+	}
 
 	region, found, err := loadOptionalRegion(ctx, q, site.RegionID)
 	if err != nil {

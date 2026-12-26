@@ -22,11 +22,13 @@ type fakeArQ struct {
 	fakeQ
 	rows        []dbq.ListSitesAtRiskRow
 	gotSeverity string
+	gotScope    []uuid.UUID
 	listErr     error
 }
 
-func (f *fakeArQ) ListSitesAtRisk(_ context.Context, sev string) ([]dbq.ListSitesAtRiskRow, error) {
-	f.gotSeverity = sev
+func (f *fakeArQ) ListSitesAtRisk(_ context.Context, a dbq.ListSitesAtRiskParams) ([]dbq.ListSitesAtRiskRow, error) {
+	f.gotSeverity = a.MinSeverity
+	f.gotScope = a.ScopeSiteIds
 	return f.rows, f.listErr
 }
 

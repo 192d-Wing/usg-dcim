@@ -144,7 +144,7 @@ type Querier interface {
 	CountDnsViews(ctx context.Context, arg CountDnsViewsParams) (int64, error)
 	CountDnsZones(ctx context.Context, arg CountDnsZonesParams) (int64, error)
 	CountFabrics(ctx context.Context, arg CountFabricsParams) (int64, error)
-	CountHealthyCollectors(ctx context.Context) (int64, error)
+	CountHealthyCollectors(ctx context.Context, scopeSiteIds []uuid.UUID) (int64, error)
 	// Pre-count for the response shape (Python returns removed count).
 	CountIPAMRecordsInZones(ctx context.Context, zoneIds []uuid.UUID) (int64, error)
 	CountIPAddresses(ctx context.Context, arg CountIPAddressesParams) (int64, error)
@@ -183,19 +183,22 @@ type Querier interface {
 	// queries (zero-value params struct → global unscoped count;
 	// LifecycleState=&"active" → active-only). Only the dashboard-
 	// specific aggregates are declared here.
+	//
+	// scope_site_ids is the caller's ABAC site filter: NULL means no limit,
+	// an empty array matches nothing.
 	// Distinct site_id with at least one firing critical alert. Mirrors
 	// Python's COUNT(DISTINCT Alert.site_id) WHERE state='firing' AND
 	// severity='critical'.
-	CountSitesWithCriticalAlerts(ctx context.Context) (int64, error)
+	CountSitesWithCriticalAlerts(ctx context.Context, scopeSiteIds []uuid.UUID) (int64, error)
 	// A collector is stale when enabled and either never reported or hasn't
 	// been seen since the stale threshold (now - collector_stale_seconds).
 	// Threshold passed in by the handler so the query stays deterministic
 	// and the env-backed setting is read once per request.
-	CountStaleCollectors(ctx context.Context, lastSeenAt time.Time) (int64, error)
+	CountStaleCollectors(ctx context.Context, arg CountStaleCollectorsParams) (int64, error)
 	// Telemetry sources whose freshness state is 'stale'. The freshness
 	// column is a Postgres ENUM; an explicit text comparison works without
 	// the ::text cast because we're comparing to a literal, not scanning.
-	CountStaleTelemetrySources(ctx context.Context) (int64, error)
+	CountStaleTelemetrySources(ctx context.Context, scopeSiteIds []uuid.UUID) (int64, error)
 	CountSubnets(ctx context.Context, arg CountSubnetsParams) (int64, error)
 	CountSubnetsInSupernet(ctx context.Context, supernetID uuid.UUID) (int64, error)
 	CountSupernets(ctx context.Context, arg CountSupernetsParams) (int64, error)
@@ -1446,7 +1449,8 @@ type Querier interface {
 	// caller-supplied severity. The alert_severity ENUM has intrinsic
 	// ordering (info, warning, minor, major, critical) so the >= compare
 	// works in PG once the parameter is cast.
-	ListSitesAtRisk(ctx context.Context, dollar_1 string) ([]ListSitesAtRiskRow, error)
+	// Alerts without a site are left out: the response is keyed on site.
+	ListSitesAtRisk(ctx context.Context, arg ListSitesAtRiskParams) ([]ListSitesAtRiskRow, error)
 	// PR 63 — utilization endpoint reads only the prefix column (no need
 	// to hydrate the full Subnet row). One-column projection keeps the
 	// supernet utilization read fast even when the supernet has many
