@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -22,6 +23,10 @@ type fakeQ struct {
 	getMissing bool
 	getSite    uuid.UUID
 	getStatus  string
+	disabled   bool
+	expanded   []uuid.UUID
+	counted    dbq.CountCollectorsParams
+	listCalls  int
 	hbErr      error
 	enroll     dbq.EnrollCollectorParams
 	heartbeat  dbq.HeartbeatCollectorParams
@@ -41,9 +46,11 @@ func (a *fakeAudit) InsertAuditLog(_ context.Context, p dbq.InsertAuditLogParams
 
 func (f *fakeQ) ListCollectors(_ context.Context, a dbq.ListCollectorsParams) ([]dbq.ListCollectorsRow, error) {
 	f.last = a
+	f.listCalls++
 	return nil, nil
 }
-func (f *fakeQ) CountCollectors(_ context.Context, _ dbq.CountCollectorsParams) (int64, error) {
+func (f *fakeQ) CountCollectors(_ context.Context, a dbq.CountCollectorsParams) (int64, error) {
+	f.counted = a
 	return 0, nil
 }
 func (f *fakeQ) GetCollector(_ context.Context, id uuid.UUID) (dbq.GetCollectorRow, error) {
@@ -51,7 +58,7 @@ func (f *fakeQ) GetCollector(_ context.Context, id uuid.UUID) (dbq.GetCollectorR
 	if f.getMissing {
 		return dbq.GetCollectorRow{}, pgx.ErrNoRows
 	}
-	return dbq.GetCollectorRow{ID: id, SiteID: f.getSite, Status: f.getStatus}, nil
+	return dbq.GetCollectorRow{ID: id, SiteID: f.getSite, Status: f.getStatus, Enabled: !f.disabled}, nil
 }
 func (f *fakeQ) EnrollCollector(_ context.Context, a dbq.EnrollCollectorParams) (dbq.EnrollCollectorRow, error) {
 	f.enroll = a
@@ -79,6 +86,10 @@ func (f *fakeQ) SetCollectorEnabled(_ context.Context, a dbq.SetCollectorEnabled
 }
 func (f *fakeQ) DecommissionCollector(_ context.Context, id uuid.UUID) (dbq.DecommissionCollectorRow, error) {
 	return dbq.DecommissionCollectorRow{ID: id, Status: "decommissioned"}, nil
+}
+
+func (f *fakeQ) ListSiteIDsForExpansion(_ context.Context, _ dbq.ListSiteIDsForExpansionParams) ([]uuid.UUID, error) {
+	return f.expanded, nil
 }
 
 // site-scope dependency stubs — global scope, no DB lookups.
@@ -159,6 +170,8 @@ func TestRouteCapabilityCodes(t *testing.T) {
 	sid := uuid.New().String()
 	cid := uuid.New().String()
 	cases := []struct{ method, path, required string }{
+		{"GET", "/collectors/", "collectors:collectors:read"},
+		{"GET", "/collectors/" + cid, "collectors:collectors:read"},
 		{"POST", "/collectors/enroll", "collectors:collectors:enroll"},
 		{"POST", "/collectors/" + cid + "/heartbeat", "collectors:ingest:write"},
 		{"PATCH", "/collectors/" + cid + "/config", "collectors:collectors:update"},
@@ -335,9 +348,10 @@ func TestHeartbeat_NotFound(t *testing.T) {
 	}
 }
 
-func TestHeartbeat_Decommissioned(t *testing.T) {
+func TestHeartbeat_OutOfService(t *testing.T) {
 	cases := map[string]*fakeQ{
-		"already":            {getStatus: "decommissioned"},
+		"decommissioned":     {getStatus: "decommissioned"},
+		"disabled":           {getStatus: "healthy", disabled: true},
 		"during the request": {getStatus: "healthy", hbErr: pgx.ErrNoRows},
 	}
 	for name, f := range cases {
@@ -386,28 +400,62 @@ func TestHeartbeat_SiteScope(t *testing.T) {
 	}
 }
 
-func TestManage_SiteScope(t *testing.T) {
+func TestOneCollector_SiteScope(t *testing.T) {
 	site, other := uuid.New(), uuid.New()
 	routes := []struct{ method, suffix, body string }{
 		{"PATCH", "/config", `{}`},
 		{"PATCH", "/enabled", `{"enabled":false}`},
 		{"DELETE", "", ""},
+		{"GET", "", ""},
 	}
 	for _, rt := range routes {
 		for allowed, want := range map[uuid.UUID]int{site: http.StatusOK, other: http.StatusForbidden} {
 			f, a := &fakeQ{getSite: site}, &fakeAudit{}
-			p := auth.Principal{Subject: uuid.New(), Capabilities: []string{capCollectorsUpdate},
-				Scopes: map[string]auth.Scope{capCollectorsUpdate: {SiteIDs: map[uuid.UUID]struct{}{allowed: {}}}}}
+			p := auth.Principal{Subject: uuid.New(), Capabilities: []string{"collectors:collectors:*"},
+				Scopes: map[string]auth.Scope{"collectors:collectors:*": {SiteIDs: map[uuid.UUID]struct{}{allowed: {}}}}}
 			req := httptest.NewRequest(rt.method, "/collectors/"+uuid.New().String()+rt.suffix, strings.NewReader(rt.body))
 			rec := httptest.NewRecorder()
 			mountWithAudit(f, a).ServeHTTP(rec, req.WithContext(auth.WithPrincipal(req.Context(), p)))
 			if rec.Code != want {
 				t.Errorf("%s %s: got %d %s, want %d", rt.method, rt.suffix, rec.Code, rec.Body.String(), want)
 			}
-			if changed := len(a.calls) > 0; changed != (want == http.StatusOK) {
+			if changed := len(a.calls) > 0; changed != (want == http.StatusOK && rt.method != "GET") {
 				t.Errorf("%s %s: change recorded = %v", rt.method, rt.suffix, changed)
 			}
 		}
+	}
+}
+
+func TestList_SiteScope(t *testing.T) {
+	site := uuid.New()
+	cases := []struct {
+		name     string
+		scope    auth.Scope
+		expanded []uuid.UUID
+		lists    int
+	}{
+		{"no limit", auth.GlobalScope(), nil, 1},
+		{"one site", auth.Scope{SiteIDs: map[uuid.UUID]struct{}{site: {}}}, []uuid.UUID{site}, 1},
+		{"no reachable site", auth.Scope{Enclaves: map[string]struct{}{"x": {}}}, nil, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeQ{expanded: tc.expanded}
+			p := auth.Principal{Subject: uuid.New(), Capabilities: []string{capCollectorsRead},
+				Scopes: map[string]auth.Scope{capCollectorsRead: tc.scope}}
+			req := httptest.NewRequest("GET", "/collectors/", nil)
+			rec := httptest.NewRecorder()
+			mount(f).ServeHTTP(rec, req.WithContext(auth.WithPrincipal(req.Context(), p)))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("got %d %s", rec.Code, rec.Body.String())
+			}
+			if f.listCalls != tc.lists {
+				t.Errorf("list queries = %d, want %d", f.listCalls, tc.lists)
+			}
+			if !slices.Equal(f.last.ScopeSiteIds, tc.expanded) || !slices.Equal(f.counted.ScopeSiteIds, tc.expanded) {
+				t.Errorf("filter: list %v, count %v, want %v", f.last.ScopeSiteIds, f.counted.ScopeSiteIds, tc.expanded)
+			}
+		})
 	}
 }
 

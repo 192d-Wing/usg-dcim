@@ -855,7 +855,8 @@ type Querier interface {
 	// version is non-null only when the agent advertised one; null
 	// preserves the existing value via COALESCE. status flips between
 	// 'healthy' and 'degraded' based on whether last_error was set. A
-	// decommissioned collector does not match, so it stays decommissioned.
+	// disabled or decommissioned collector does not match, so its status
+	// stays as it was.
 	HeartbeatCollector(ctx context.Context, arg HeartbeatCollectorParams) (json.RawMessage, error)
 	// Append-only audit row. actor_user_id comes from a JWT bearer; for
 	// API tokens it stays NULL and actor_token_id carries the token UUID

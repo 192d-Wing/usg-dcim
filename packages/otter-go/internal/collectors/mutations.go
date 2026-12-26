@@ -21,7 +21,11 @@ import (
 	"github.com/usg-dcim/packages/otter-go/internal/httpx"
 )
 
-const msgBadBody = "bad request body"
+const (
+	msgBadBody      = "bad request body"
+	msgNoPrincipal  = "missing principal"
+	msgOutOfService = "collector is disabled or decommissioned"
+)
 
 func idFromURL(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
 	id, err := uuid.Parse(chi.URLParam(r, "id"))
@@ -41,27 +45,28 @@ func mapErr(w http.ResponseWriter, err error) {
 	httpx.Error(w, status, msg)
 }
 
-// mayManage loads the collector and writes an error, returning false, when it
+// collectorInScope loads a collector. It writes an error, returning false, when it
 // does not exist or its site is outside the caller's scope for capCode.
 //
 // COMPLIANCE MAPPING:
-// - NIST 800-53: AC-3 (Access Enforcement) — collector changes bounded by the caller's ABAC scope
-func (h *Handler) mayManage(w http.ResponseWriter, r *http.Request, id uuid.UUID, capCode string) bool {
+// - NIST 800-53: AC-3 (Access Enforcement) — collectors bounded by the caller's ABAC scope
+func (h *Handler) collectorInScope(w http.ResponseWriter, r *http.Request, id uuid.UUID, capCode string) (dbq.GetCollectorRow, bool) {
+	var coll dbq.GetCollectorRow
 	p, ok := auth.From(r.Context())
 	if !ok {
-		httpx.Error(w, http.StatusInternalServerError, "missing principal")
-		return false
+		httpx.Error(w, http.StatusInternalServerError, msgNoPrincipal)
+		return coll, false
 	}
 	coll, err := h.Q.GetCollector(r.Context(), id)
 	if err != nil {
 		mapErr(w, err)
-		return false
+		return coll, false
 	}
 	if err := auth.EnforceSiteScope(r.Context(), h.Q, p, coll.SiteID, capCode); err != nil {
 		httpx.Error(w, http.StatusForbidden, err.Error())
-		return false
+		return coll, false
 	}
-	return true
+	return coll, true
 }
 
 // patchConfig: full-replace of config_overrides. Python's PATCH
@@ -80,7 +85,7 @@ func (h *Handler) patchConfig(w http.ResponseWriter, r *http.Request) {
 	if len(raw) == 0 {
 		raw = []byte("{}")
 	}
-	if !h.mayManage(w, r, id, capCollectorsUpdate) {
+	if _, ok := h.collectorInScope(w, r, id, capCollectorsUpdate); !ok {
 		return
 	}
 	out, err := h.Q.SetCollectorConfigOverrides(r.Context(), dbq.SetCollectorConfigOverridesParams{
@@ -108,7 +113,7 @@ func (h *Handler) patchEnabled(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusBadRequest, msgBadBody)
 		return
 	}
-	if !h.mayManage(w, r, id, capCollectorsUpdate) {
+	if _, ok := h.collectorInScope(w, r, id, capCollectorsUpdate); !ok {
 		return
 	}
 	out, err := h.Q.SetCollectorEnabled(r.Context(), dbq.SetCollectorEnabledParams{
@@ -169,7 +174,7 @@ func (h *Handler) enroll(w http.ResponseWriter, r *http.Request) {
 	}
 	p, ok := auth.From(r.Context())
 	if !ok {
-		httpx.Error(w, http.StatusInternalServerError, "missing principal")
+		httpx.Error(w, http.StatusInternalServerError, msgNoPrincipal)
 		return
 	}
 	if err := auth.EnforceSiteScope(r.Context(), h.Q, p, req.SiteID, capCollectorsEnroll); err != nil {
@@ -240,19 +245,17 @@ type heartbeatOut struct {
 	ConfigOverrides configOverrides `json:"config_overrides"`
 }
 
-const msgDecommissioned = "collector is decommissioned"
-
 // mayHeartbeat writes an error and returns false when the caller may not
 // report for coll. An enroll_ token is already held to its own collector by
 // the auth middleware.
 //
 // COMPLIANCE MAPPING:
 // - NIST 800-53: AC-3 (Access Enforcement) — API tokens bounded by the owner's ABAC scope
-// - NIST 800-53: AC-2 (Account Management) — a heartbeat cannot reinstate a decommissioned collector
+// - NIST 800-53: AC-2 (Account Management) — heartbeats are refused from collectors out of service
 func (h *Handler) mayHeartbeat(w http.ResponseWriter, r *http.Request, coll dbq.GetCollectorRow) bool {
 	p, ok := auth.From(r.Context())
 	if !ok {
-		httpx.Error(w, http.StatusInternalServerError, "missing principal")
+		httpx.Error(w, http.StatusInternalServerError, msgNoPrincipal)
 		return false
 	}
 	if p.Collector == nil {
@@ -261,8 +264,8 @@ func (h *Handler) mayHeartbeat(w http.ResponseWriter, r *http.Request, coll dbq.
 			return false
 		}
 	}
-	if coll.Status == "decommissioned" {
-		httpx.Error(w, http.StatusConflict, msgDecommissioned)
+	if !coll.Enabled || coll.Status == "decommissioned" {
+		httpx.Error(w, http.StatusConflict, msgOutOfService)
 		return false
 	}
 	return true
@@ -304,8 +307,8 @@ func (h *Handler) heartbeat(w http.ResponseWriter, r *http.Request) {
 		Version: version, Status: status, BufferedSamples: req.BufferedSamples,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		// It existed a moment ago, so it was decommissioned in between.
-		httpx.Error(w, http.StatusConflict, msgDecommissioned)
+		// It existed a moment ago, so it was disabled or decommissioned in between.
+		httpx.Error(w, http.StatusConflict, msgOutOfService)
 		return
 	}
 	if err != nil {
@@ -345,7 +348,7 @@ func (h *Handler) decommission(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !h.mayManage(w, r, id, capCollectorsUpdate) {
+	if _, ok := h.collectorInScope(w, r, id, capCollectorsUpdate); !ok {
 		return
 	}
 	out, err := h.Q.DecommissionCollector(r.Context(), id)

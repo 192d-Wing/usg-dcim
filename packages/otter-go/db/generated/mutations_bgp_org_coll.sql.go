@@ -576,6 +576,7 @@ SET last_seen_at      = $2::timestamptz,
     status            = $5::collector_status,
     updated_at        = NOW()
 WHERE id = $1
+  AND enabled
   AND status <> 'decommissioned'
 RETURNING config_overrides
 `
@@ -593,7 +594,8 @@ type HeartbeatCollectorParams struct {
 // version is non-null only when the agent advertised one; null
 // preserves the existing value via COALESCE. status flips between
 // 'healthy' and 'degraded' based on whether last_error was set. A
-// decommissioned collector does not match, so it stays decommissioned.
+// disabled or decommissioned collector does not match, so its status
+// stays as it was.
 func (q *Queries) HeartbeatCollector(ctx context.Context, arg HeartbeatCollectorParams) (json.RawMessage, error) {
 	row := q.db.QueryRow(ctx, heartbeatCollector,
 		arg.ID,
