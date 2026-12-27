@@ -38,7 +38,18 @@ type Querier interface {
 	GetPowerConnectionByOutlet(ctx context.Context, outletID uuid.UUID) (dbq.PowerConnection, error)
 	CreatePowerConnection(ctx context.Context, arg dbq.CreatePowerConnectionParams) (dbq.PowerConnection, error)
 	DeleteOutletConnection(ctx context.Context, outletID uuid.UUID) error
+
+	// ABAC site-scope expansion (auth.EnforceSiteScope).
+	GetSiteRegionID(ctx context.Context, siteID uuid.UUID) (uuid.UUID, error)
+	GetSiteOrganizationID(ctx context.Context, siteID uuid.UUID) (*uuid.UUID, error)
+	ListSiteGroupIDsForSite(ctx context.Context, siteID uuid.UUID) ([]uuid.UUID, error)
 }
+
+const (
+	capOutletsRead   = "power:outlets:read"
+	capOutletsCreate = "power:outlets:create"
+	capOutletsDelete = "power:outlets:delete"
+)
 
 type Handler struct {
 	Q     Querier
@@ -49,10 +60,26 @@ func (h *Handler) Mount(r chi.Router) {
 	// Python mounts the power router with prefix `/power`; preserved
 	// here so the URL is `/api/v1/power/pdus/{id}/outlets`.
 	r.Route("/power", func(r chi.Router) {
-		r.With(auth.RequireCapability("power:outlets:read")).Get("/pdus/{pdu_id}/outlets", h.listOutlets)
-		r.With(auth.RequireCapability("power:outlets:create")).Post("/outlets/{outlet_id}/connect", h.connect)
-		r.With(auth.RequireCapability("power:outlets:delete")).Delete("/outlets/{outlet_id}/connect", h.disconnect)
+		r.With(auth.RequireCapability(capOutletsRead)).Get("/pdus/{pdu_id}/outlets", h.listOutlets)
+		r.With(auth.RequireCapability(capOutletsCreate)).Post("/outlets/{outlet_id}/connect", h.connect)
+		r.With(auth.RequireCapability(capOutletsDelete)).Delete("/outlets/{outlet_id}/connect", h.disconnect)
 	})
+}
+
+// sitesInScope reports whether every site is within the caller's scope
+// for capCode. It writes the error response when it returns false.
+//
+// COMPLIANCE MAPPING:
+// - NIST 800-53: AC-3 (Access Enforcement) — outlets and their loads bounded by the caller's ABAC scope
+func (h *Handler) sitesInScope(w http.ResponseWriter, r *http.Request, capCode string, siteIDs ...uuid.UUID) bool {
+	p, _ := auth.From(r.Context())
+	for _, id := range siteIDs {
+		if err := auth.EnforceSiteScope(r.Context(), h.Q, p, id, capCode); err != nil {
+			httpx.WriteMapped(w, err)
+			return false
+		}
+	}
+	return true
 }
 
 // outletWithConn matches the Python OutletOut.connected sub-object
@@ -115,6 +142,9 @@ func (h *Handler) listOutlets(w http.ResponseWriter, r *http.Request) {
 	if asset.Kind != "pdu" {
 		// Matches Python: asset exists but isn't a PDU → 404 PDU not found.
 		httpx.Error(w, http.StatusNotFound, "PDU not found")
+		return
+	}
+	if !h.sitesInScope(w, r, capOutletsRead, asset.SiteID) {
 		return
 	}
 

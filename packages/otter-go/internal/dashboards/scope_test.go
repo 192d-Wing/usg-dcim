@@ -61,6 +61,20 @@ func TestSingleDashboards_SiteScope(t *testing.T) {
 	}
 }
 
+func checkFilter(t *testing.T, what string, got, want []uuid.UUID) {
+	t.Helper()
+	if !slices.Equal(got, want) || (got == nil) != (want == nil) {
+		t.Errorf("%s filter = %#v, want %#v", what, got, want)
+	}
+}
+
+func mustGet(t *testing.T, h http.Handler, p auth.Principal, path string) {
+	t.Helper()
+	if rec := authtest.ServeRequest(h, p, "GET", path, nil); rec.Code != http.StatusOK {
+		t.Fatalf("%s: status = %d: %s", path, rec.Code, rec.Body)
+	}
+}
+
 // Every multi-site dashboard passes the caller's sites to each query:
 // nil for no limit, and an empty non-nil slice when no site is reachable.
 func TestMultiSiteDashboards_ScopeFilter(t *testing.T) {
@@ -76,19 +90,8 @@ func TestMultiSiteDashboards_ScopeFilter(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			p := scopedTo(c.scope)
-			check := func(what string, got []uuid.UUID) {
-				t.Helper()
-				if !slices.Equal(got, c.want) || (got == nil) != (c.want == nil) {
-					t.Errorf("%s filter = %#v, want %#v", what, got, c.want)
-				}
-			}
-			get := func(h http.Handler, path string) {
-				t.Helper()
-				if rec := authtest.ServeRequest(h, p, "GET", path, nil); rec.Code != http.StatusOK {
-					t.Fatalf("%s: status = %d: %s", path, rec.Code, rec.Body)
-				}
-			}
+			check := func(what string, got []uuid.UUID) { checkFilter(t, what, got, c.want) }
+			get := func(h http.Handler, path string) { mustGet(t, h, scopedTo(c.scope), path) }
 
 			ent := &fakeQ{}
 			get(mount(ent, 600), "/dashboards/enterprise")

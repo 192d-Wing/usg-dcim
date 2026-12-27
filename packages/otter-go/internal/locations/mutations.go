@@ -23,10 +23,27 @@ type buildingReq struct {
 	Code   string    `json:"code"`
 }
 
+// siteInScope reports whether siteID is within the caller's scope for
+// capCode. It writes the error response when it returns false.
+//
+// COMPLIANCE MAPPING:
+// - NIST 800-53: AC-3 (Access Enforcement) — new locations bounded by the caller's ABAC scope
+func (h *Handler) siteInScope(w http.ResponseWriter, r *http.Request, siteID uuid.UUID, capCode string) bool {
+	p, _ := auth.From(r.Context())
+	if err := auth.EnforceSiteScope(r.Context(), h.Q, p, siteID, capCode); err != nil {
+		writeMapped(w, err)
+		return false
+	}
+	return true
+}
+
 func (h *Handler) createBuilding(w http.ResponseWriter, r *http.Request) {
 	var req buildingReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Name == "" || req.Code == "" || req.SiteID == uuid.Nil {
 		httpx.Error(w, http.StatusBadRequest, "site_id, name, code required")
+		return
+	}
+	if !h.siteInScope(w, r, req.SiteID, capBuildingsCreate) {
 		return
 	}
 	out, err := h.Q.CreateBuilding(r.Context(), dbq.CreateBuildingParams{
@@ -62,6 +79,18 @@ func (h *Handler) createRoom(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusBadRequest, "building_id, name, code required")
 		return
 	}
+	building, err := h.Q.GetBuilding(r.Context(), req.BuildingID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			httpx.Error(w, http.StatusNotFound, "building not found")
+			return
+		}
+		writeMapped(w, err)
+		return
+	}
+	if !h.siteInScope(w, r, building.SiteID, capRoomsCreate) {
+		return
+	}
 	out, err := h.Q.CreateRoom(r.Context(), dbq.CreateRoomParams{
 		BuildingID: req.BuildingID, Name: req.Name, Code: req.Code, FloorAreaSqft: req.FloorAreaSqft,
 		DesignKw: req.DesignKw, DesignCoolingTons: req.DesignCoolingTons,
@@ -88,6 +117,18 @@ func (h *Handler) createRow(w http.ResponseWriter, r *http.Request) {
 	var req rowReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Name == "" || req.Code == "" || req.RoomID == uuid.Nil {
 		httpx.Error(w, http.StatusBadRequest, "room_id, name, code required")
+		return
+	}
+	siteID, err := h.Q.SiteIDForRoom(r.Context(), req.RoomID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			httpx.Error(w, http.StatusNotFound, "room not found")
+			return
+		}
+		writeMapped(w, err)
+		return
+	}
+	if !h.siteInScope(w, r, siteID, capRowsCreate) {
 		return
 	}
 	out, err := h.Q.CreateRow(r.Context(), dbq.CreateRowParams{

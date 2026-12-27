@@ -55,7 +55,8 @@ func (h *Handler) connect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if _, err := h.Q.GetOutletByID(r.Context(), outletID); err != nil {
+	outlet, err := h.Q.GetOutletByID(r.Context(), outletID)
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			httpx.Error(w, http.StatusNotFound, "outlet not found")
 			return
@@ -72,6 +73,15 @@ func (h *Handler) connect(w http.ResponseWriter, r *http.Request) {
 		}
 		status, msg := httpx.Mapped(err)
 		httpx.Error(w, status, msg)
+		return
+	}
+	pdu, err := h.Q.GetPduAsset(r.Context(), outlet.PduAssetID)
+	if err != nil {
+		httpx.WriteMapped(w, err)
+		return
+	}
+	// Both ends: the PDU that supplies the power and the asset that draws it.
+	if !h.sitesInScope(w, r, capOutletsCreate, pdu.SiteID, asset.SiteID) {
 		return
 	}
 
@@ -144,6 +154,23 @@ func (h *Handler) disconnect(w http.ResponseWriter, r *http.Request) {
 	if assetErr != nil && !errors.Is(assetErr, pgx.ErrNoRows) {
 		status, msg := httpx.Mapped(assetErr)
 		httpx.Error(w, status, msg)
+		return
+	}
+	outlet, err := h.Q.GetOutletByID(r.Context(), outletID)
+	if err != nil {
+		httpx.WriteMapped(w, err)
+		return
+	}
+	pdu, err := h.Q.GetPduAsset(r.Context(), outlet.PduAssetID)
+	if err != nil {
+		httpx.WriteMapped(w, err)
+		return
+	}
+	sites := []uuid.UUID{pdu.SiteID}
+	if assetErr == nil {
+		sites = append(sites, asset.SiteID)
+	}
+	if !h.sitesInScope(w, r, capOutletsDelete, sites...) {
 		return
 	}
 	if err := h.Q.DeleteOutletConnection(r.Context(), outletID); err != nil {

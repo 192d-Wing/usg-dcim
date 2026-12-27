@@ -24,6 +24,8 @@ type fakeQ struct {
 	outletErr   error
 	assetGetErr error
 	connByO     *dbq.PowerConnection
+	loadSite    uuid.UUID // site of the asset drawing power
+	changes     int       // connections created or deleted
 }
 
 func (f *fakeQ) GetPduAsset(_ context.Context, id uuid.UUID) (dbq.GetPduAssetRow, error) {
@@ -49,7 +51,7 @@ func (f *fakeQ) GetAsset(_ context.Context, id uuid.UUID) (dbq.Asset, error) {
 	if f.assetGetErr != nil {
 		return dbq.Asset{}, f.assetGetErr
 	}
-	return dbq.Asset{ID: id}, nil
+	return dbq.Asset{ID: id, SiteID: f.loadSite}, nil
 }
 func (f *fakeQ) GetPowerConnectionByOutlet(_ context.Context, outletID uuid.UUID) (dbq.PowerConnection, error) {
 	if f.connByO != nil {
@@ -58,9 +60,23 @@ func (f *fakeQ) GetPowerConnectionByOutlet(_ context.Context, outletID uuid.UUID
 	return dbq.PowerConnection{OutletID: outletID}, pgx.ErrNoRows
 }
 func (f *fakeQ) CreatePowerConnection(_ context.Context, a dbq.CreatePowerConnectionParams) (dbq.PowerConnection, error) {
+	f.changes++
 	return dbq.PowerConnection{ID: uuid.New(), OutletID: a.OutletID, AssetID: a.AssetID, PsuIndex: a.PsuIndex}, nil
 }
-func (f *fakeQ) DeleteOutletConnection(_ context.Context, _ uuid.UUID) error { return nil }
+func (f *fakeQ) DeleteOutletConnection(_ context.Context, _ uuid.UUID) error {
+	f.changes++
+	return nil
+}
+
+func (f *fakeQ) GetSiteRegionID(context.Context, uuid.UUID) (uuid.UUID, error) {
+	return uuid.Nil, nil
+}
+func (f *fakeQ) GetSiteOrganizationID(context.Context, uuid.UUID) (*uuid.UUID, error) {
+	return nil, nil
+}
+func (f *fakeQ) ListSiteGroupIDsForSite(context.Context, uuid.UUID) ([]uuid.UUID, error) {
+	return nil, nil
+}
 
 func mount(f *fakeQ) http.Handler {
 	r := chi.NewRouter()

@@ -18,7 +18,11 @@ import (
 	"github.com/usg-dcim/packages/otter-go/internal/httpx"
 )
 
-const capRegionsRead = "inventory:regions:read"
+const (
+	capRegionsRead   = "inventory:regions:read"
+	capRegionsCreate = "inventory:regions:create"
+	capRegionsUpdate = "inventory:regions:update"
+)
 
 // Querier is the slice of sqlc-generated *Queries this package uses;
 // declared as an interface so tests don't need a live Postgres.
@@ -47,8 +51,29 @@ func (h *Handler) Mount(r chi.Router) {
 	// follow-up — see the comment on list() below.
 	r.With(auth.RequireCapability(capRegionsRead)).Get("/regions", h.list)
 	r.With(auth.RequireCapability(capRegionsRead)).Get("/regions/{id}", h.get)
-	r.With(auth.RequireCapability("inventory:regions:create")).Post("/regions", h.create)
-	r.With(auth.RequireCapability("inventory:regions:update")).Patch("/regions/{id}", h.update)
+	r.With(auth.RequireCapability(capRegionsCreate)).Post("/regions", h.create)
+	r.With(auth.RequireCapability(capRegionsUpdate)).Patch("/regions/{id}", h.update)
+}
+
+// mayChange reports whether the caller may change region id, or create
+// one when id is uuid.Nil. A region spans sites, so reaching one of its
+// sites is enough to view it but not to change it: a limited caller
+// needs the region itself in scope, and can never create one. It writes
+// the error response when it returns false.
+//
+// COMPLIANCE MAPPING:
+// - NIST 800-53: AC-3 (Access Enforcement) — region changes bounded by the caller's ABAC scope
+func mayChange(w http.ResponseWriter, r *http.Request, id uuid.UUID, capCode string) bool {
+	p, _ := auth.From(r.Context())
+	s := auth.FindScope(p, capCode)
+	if s == nil || s.IsGlobal {
+		return true
+	}
+	if _, ok := s.RegionIDs[id]; ok {
+		return true
+	}
+	httpx.WriteMapped(w, auth.ErrOutsideScope)
+	return false
 }
 
 type createReq struct {
@@ -61,6 +86,9 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 	var req createReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Name == "" || req.Code == "" {
 		httpx.Error(w, http.StatusBadRequest, "name and code required")
+		return
+	}
+	if !mayChange(w, r, uuid.Nil, capRegionsCreate) {
 		return
 	}
 	out, err := h.Q.CreateRegion(r.Context(), dbq.CreateRegionParams{
@@ -110,6 +138,9 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 	id, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
 		httpx.Error(w, http.StatusBadRequest, "id is not a uuid")
+		return
+	}
+	if !mayChange(w, r, id, capRegionsUpdate) {
 		return
 	}
 	var req updateReq

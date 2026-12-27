@@ -65,9 +65,9 @@ func (h *Handler) Mount(r chi.Router) {
 	r.With(auth.RequireCapability(capBuildingsRead)).Get("/buildings", h.listBuildings)
 	r.With(auth.RequireCapability(capRoomsRead)).Get("/rooms", h.listRooms)
 	r.With(auth.RequireCapability(capRowsRead)).Get("/rows", h.listRows)
-	r.With(auth.RequireCapability("inventory:buildings:create")).Post("/buildings", h.createBuilding)
-	r.With(auth.RequireCapability("inventory:rooms:create")).Post("/rooms", h.createRoom)
-	r.With(auth.RequireCapability("inventory:rows:create")).Post("/rows", h.createRow)
+	r.With(auth.RequireCapability(capBuildingsCreate)).Post("/buildings", h.createBuilding)
+	r.With(auth.RequireCapability(capRoomsCreate)).Post("/rooms", h.createRoom)
+	r.With(auth.RequireCapability(capRowsCreate)).Post("/rows", h.createRow)
 	r.With(auth.RequireCapability(capBuildingsUpdate)).Patch("/buildings/{id}", h.updateBuilding)
 	r.With(auth.RequireCapability(capRoomsUpdate)).Patch("/rooms/{id}", h.updateRoom)
 	r.With(auth.RequireCapability(capRowsUpdate)).Patch("/rows/{id}", h.updateRow)
@@ -80,6 +80,9 @@ const (
 	capBuildingsRead   = "inventory:buildings:read"
 	capRoomsRead       = "inventory:rooms:read"
 	capRowsRead        = "inventory:rows:read"
+	capBuildingsCreate = "inventory:buildings:create"
+	capRoomsCreate     = "inventory:rooms:create"
+	capRowsCreate      = "inventory:rows:create"
 	capBuildingsUpdate = "inventory:buildings:update"
 	capRoomsUpdate     = "inventory:rooms:update"
 	capRowsUpdate      = "inventory:rows:update"

@@ -19,7 +19,14 @@ import (
 
 type Querier interface {
 	GetTelemetrySeries(ctx context.Context, arg dbq.GetTelemetrySeriesParams) ([]dbq.GetTelemetrySeriesRow, error)
+
+	// ABAC site-scope expansion (auth.EnforceSiteScope).
+	GetSiteRegionID(ctx context.Context, siteID uuid.UUID) (uuid.UUID, error)
+	GetSiteOrganizationID(ctx context.Context, siteID uuid.UUID) (*uuid.UUID, error)
+	ListSiteGroupIDsForSite(ctx context.Context, siteID uuid.UUID) ([]uuid.UUID, error)
 }
+
+const capMetricsRead = "telemetry:metrics:read"
 
 type Handler struct{ Q Querier }
 
@@ -28,7 +35,7 @@ func (h *Handler) Mount(r chi.Router) {
 		// Python (api/telemetry.py:get_series) gates on
 		// `telemetry:metrics:read`; mirror that here so the cutover
 		// from Python to Go doesn't widen access.
-		r.With(auth.RequireCapability("telemetry:metrics:read")).Get("/series", h.getSeries)
+		r.With(auth.RequireCapability(capMetricsRead)).Get("/series", h.getSeries)
 	})
 }
 
@@ -44,6 +51,10 @@ type seriesResponse struct {
 	Count   int           `json:"count"`
 }
 
+// getSeries returns the readings of one asset at one site.
+//
+// COMPLIANCE MAPPING:
+// - NIST 800-53: AC-3 (Access Enforcement) — readings bounded by the caller's ABAC scope
 func (h *Handler) getSeries(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	siteID, err := uuid.Parse(q.Get("site_id"))
@@ -71,6 +82,14 @@ func (h *Handler) getSeries(w http.ResponseWriter, r *http.Request) {
 	start, err := parseTimeOr(q.Get("start"), end.Add(-1*time.Hour))
 	if err != nil {
 		httpx.Error(w, http.StatusBadRequest, "start is not a valid timestamp")
+		return
+	}
+
+	// The query matches site_id as well as asset_id, so checking the
+	// requested site is enough to bound the asset.
+	p, _ := auth.From(r.Context())
+	if err := auth.EnforceSiteScope(r.Context(), h.Q, p, siteID, capMetricsRead); err != nil {
+		httpx.WriteMapped(w, err)
 		return
 	}
 

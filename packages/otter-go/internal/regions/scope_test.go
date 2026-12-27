@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -251,5 +252,33 @@ func TestGet_InsideRegionScope_200(t *testing.T) {
 	mount(f).ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("got %d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+// Reaching a site in a region is enough to view the region, not to
+// change it; a limited caller can never create one.
+func TestChange_RegionScope(t *testing.T) {
+	region := uuid.New()
+	reach := func(context.Context, []uuid.UUID) ([]uuid.UUID, error) { return []uuid.UUID{region}, nil }
+	set := func(id uuid.UUID) map[uuid.UUID]struct{} { return map[uuid.UUID]struct{}{id: {}} }
+	for _, c := range []struct {
+		name           string
+		scope          auth.Scope
+		update, create int
+	}{
+		{"no limit", auth.GlobalScope(), http.StatusOK, http.StatusCreated},
+		{"own region", auth.Scope{RegionIDs: set(region)}, http.StatusOK, http.StatusForbidden},
+		{"other region", auth.Scope{RegionIDs: set(uuid.New())}, http.StatusForbidden, http.StatusForbidden},
+		{"one site in it", auth.Scope{SiteIDs: set(uuid.New())}, http.StatusForbidden, http.StatusForbidden},
+	} {
+		p := authtest.PrincipalWithScopes([]string{capRegionsCreate, capRegionsUpdate},
+			map[string]auth.Scope{capRegionsCreate: c.scope, capRegionsUpdate: c.scope})
+		h := mount(&fakeQuerier{regionsForSites: reach})
+		if rec := authtest.ServeRequest(h, p, "PATCH", "/regions/"+region.String(), strings.NewReader(`{"name":"N"}`)); rec.Code != c.update {
+			t.Errorf("update as %s: status = %d, want %d", c.name, rec.Code, c.update)
+		}
+		if rec := authtest.ServeRequest(h, p, "POST", "/regions", strings.NewReader(`{"name":"N","code":"C"}`)); rec.Code != c.create {
+			t.Errorf("create as %s: status = %d, want %d", c.name, rec.Code, c.create)
+		}
 	}
 }

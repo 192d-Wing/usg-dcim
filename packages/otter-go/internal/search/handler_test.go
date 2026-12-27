@@ -32,25 +32,33 @@ type fakeQ struct {
 	gotIPLimit       int32
 	gotSitesLimit    int32
 
+	gotSiteFilters  [][]uuid.UUID // site filter of each query, in order
+	gotFabricFilter []uuid.UUID
+
 	sitesErr error
 	ipErr    error
 }
 
 func (f *fakeQ) SearchSites(_ context.Context, a dbq.SearchSitesParams) ([]dbq.SearchSitesRow, error) {
 	f.gotSitesPattern = a.Pattern
+	f.gotSiteFilters = append(f.gotSiteFilters, a.ScopeSiteIds)
 	f.gotSitesLimit = a.Limit
 	return f.sites, f.sitesErr
 }
 func (f *fakeQ) SearchRacks(_ context.Context, a dbq.SearchRacksParams) ([]dbq.SearchRacksRow, error) {
 	f.gotRacksPattern = a.Pattern
+	f.gotSiteFilters = append(f.gotSiteFilters, a.ScopeSiteIds)
 	return f.racks, nil
 }
 func (f *fakeQ) SearchAssets(_ context.Context, a dbq.SearchAssetsParams) ([]dbq.SearchAssetsRow, error) {
 	f.gotAssetsPattern = a.Pattern
+	f.gotSiteFilters = append(f.gotSiteFilters, a.ScopeSiteIds)
 	return f.assets, nil
 }
 func (f *fakeQ) SearchIPAddressesByHost(_ context.Context, a dbq.SearchIPAddressesByHostParams) ([]dbq.SearchIPAddressesByHostRow, error) {
 	f.gotIPHost = a.Host
+	f.gotSiteFilters = append(f.gotSiteFilters, a.ScopeSiteIds)
+	f.gotFabricFilter = a.ScopeFabricIds
 	f.gotIPLimit = a.Limit
 	return f.ips, f.ipErr
 }
@@ -63,8 +71,13 @@ func (f *fakeQ) SearchVrfsByIDs(_ context.Context, _ []uuid.UUID) ([]dbq.SearchV
 func (f *fakeQ) SearchFabricsByIDs(_ context.Context, _ []uuid.UUID) ([]dbq.SearchFabricsByIDsRow, error) {
 	return f.fabrics, nil
 }
-func (f *fakeQ) SearchAssetsByIDs(_ context.Context, _ []uuid.UUID) ([]dbq.SearchAssetsByIDsRow, error) {
+func (f *fakeQ) SearchAssetsByIDs(_ context.Context, a dbq.SearchAssetsByIDsParams) ([]dbq.SearchAssetsByIDsRow, error) {
+	f.gotSiteFilters = append(f.gotSiteFilters, a.ScopeSiteIds)
 	return f.assetsMeta, nil
+}
+
+func (f *fakeQ) ListSiteIDsForExpansion(_ context.Context, a dbq.ListSiteIDsForExpansionParams) ([]uuid.UUID, error) {
+	return a.DirectSiteIds, nil
 }
 
 func mount(f *fakeQ) http.Handler {

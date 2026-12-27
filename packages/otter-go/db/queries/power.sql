@@ -1,7 +1,7 @@
 -- name: GetPduAsset :one
 -- Confirms the asset is a PDU before returning outlets — matches the
 -- Python list_outlets 404 path when asset.kind != AssetKind.pdu.
-SELECT id, kind::text AS kind
+SELECT id, site_id, kind::text AS kind
 FROM assets
 WHERE id = $1;
 
