@@ -29,7 +29,19 @@ type Querier interface {
 	SearchSubnetsByIDs(ctx context.Context, ids []uuid.UUID) ([]dbq.SearchSubnetsByIDsRow, error)
 	SearchVrfsByIDs(ctx context.Context, ids []uuid.UUID) ([]dbq.SearchVrfsByIDsRow, error)
 	SearchFabricsByIDs(ctx context.Context, ids []uuid.UUID) ([]dbq.SearchFabricsByIDsRow, error)
-	SearchAssetsByIDs(ctx context.Context, ids []uuid.UUID) ([]dbq.SearchAssetsByIDsRow, error)
+	SearchAssetsByIDs(ctx context.Context, arg dbq.SearchAssetsByIDsParams) ([]dbq.SearchAssetsByIDsRow, error)
+
+	// ABAC site-scope expansion (auth.ScopedSiteFilter).
+	ListSiteIDsForExpansion(ctx context.Context, arg dbq.ListSiteIDsForExpansionParams) ([]uuid.UUID, error)
+}
+
+const capSearchRead = "search:search:read"
+
+// searchScope is the caller's ABAC filter. Both slices are nil when the
+// caller has no limit; an empty, non-nil slice matches nothing.
+type searchScope struct {
+	siteIDs   []uuid.UUID
+	fabricIDs []uuid.UUID
 }
 
 type Handler struct {
@@ -37,7 +49,7 @@ type Handler struct {
 }
 
 func (h *Handler) Mount(r chi.Router) {
-	r.With(auth.RequireCapability("search:search:read")).Get("/search", h.globalSearch)
+	r.With(auth.RequireCapability(capSearchRead)).Get("/search", h.globalSearch)
 }
 
 // Response wire shape — mirrors api/search.py's return value
@@ -77,6 +89,10 @@ type ipResultRow struct {
 	AssetName    *string `json:"asset_name"`
 }
 
+// globalSearch returns the matches within the caller's scope.
+//
+// COMPLIANCE MAPPING:
+// - NIST 800-53: AC-3 (Access Enforcement) — search results bounded by the caller's ABAC scope
 func (h *Handler) globalSearch(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	// Validate q verbatim — no pre-trim — so the length check + pattern
@@ -92,19 +108,28 @@ func (h *Handler) globalSearch(w http.ResponseWriter, r *http.Request) {
 	pattern := "%" + query + "%"
 	ctx := r.Context()
 
-	sites, err := h.Q.SearchSites(ctx, dbq.SearchSitesParams{Pattern: pattern, Limit: limit})
+	p, _ := auth.From(ctx)
+	siteIDs, _, err := auth.ScopedSiteFilter(ctx, h.Q, p, capSearchRead)
+	if err != nil {
+		httpx.WriteMapped(w, err)
+		return
+	}
+	fabricIDs, _ := auth.ScopedFabricFilter(p, capSearchRead)
+	scope := searchScope{siteIDs: siteIDs, fabricIDs: fabricIDs}
+
+	sites, err := h.Q.SearchSites(ctx, dbq.SearchSitesParams{Pattern: pattern, Limit: limit, ScopeSiteIds: siteIDs})
 	if err != nil {
 		status, msg := httpx.Mapped(err)
 		httpx.Error(w, status, msg)
 		return
 	}
-	racks, err := h.Q.SearchRacks(ctx, dbq.SearchRacksParams{Pattern: pattern, Limit: limit})
+	racks, err := h.Q.SearchRacks(ctx, dbq.SearchRacksParams{Pattern: pattern, Limit: limit, ScopeSiteIds: siteIDs})
 	if err != nil {
 		status, msg := httpx.Mapped(err)
 		httpx.Error(w, status, msg)
 		return
 	}
-	assets, err := h.Q.SearchAssets(ctx, dbq.SearchAssetsParams{Pattern: pattern, Limit: limit})
+	assets, err := h.Q.SearchAssets(ctx, dbq.SearchAssetsParams{Pattern: pattern, Limit: limit, ScopeSiteIds: siteIDs})
 	if err != nil {
 		status, msg := httpx.Mapped(err)
 		httpx.Error(w, status, msg)
@@ -115,7 +140,7 @@ func (h *Handler) globalSearch(w http.ResponseWriter, r *http.Request) {
 	var ips []ipResultRow
 	if canon := canonicalIP(query); canon != "" {
 		parsedIP = &canon
-		ips, err = h.ipSearch(ctx, canon, limit)
+		ips, err = h.ipSearch(ctx, canon, limit, scope)
 		if err != nil {
 			status, msg := httpx.Mapped(err)
 			httpx.Error(w, status, msg)
@@ -140,8 +165,10 @@ func (h *Handler) globalSearch(w http.ResponseWriter, r *http.Request) {
 // (subnets → vrfs/fabrics, plus the asset_id join) sequentially. Each
 // fetch+index step is its own helper so the top-level body stays
 // linear and the cognitive-complexity gate is happy.
-func (h *Handler) ipSearch(ctx context.Context, host string, limit int32) ([]ipResultRow, error) {
-	rows, err := h.Q.SearchIPAddressesByHost(ctx, dbq.SearchIPAddressesByHostParams{Host: host, Limit: limit})
+func (h *Handler) ipSearch(ctx context.Context, host string, limit int32, scope searchScope) ([]ipResultRow, error) {
+	rows, err := h.Q.SearchIPAddressesByHost(ctx, dbq.SearchIPAddressesByHostParams{
+		Host: host, Limit: limit, ScopeSiteIds: scope.siteIDs, ScopeFabricIds: scope.fabricIDs,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -160,7 +187,7 @@ func (h *Handler) ipSearch(ctx context.Context, host string, limit int32) ([]ipR
 	if err != nil {
 		return nil, err
 	}
-	assetsByID, err := h.loadAssets(ctx, rows)
+	assetsByID, err := h.loadAssets(ctx, rows, scope)
 	if err != nil {
 		return nil, err
 	}
@@ -198,14 +225,14 @@ func (h *Handler) loadFabrics(ctx context.Context, subnets map[uuid.UUID]dbq.Sea
 	return indexBy(fabrics, func(f dbq.SearchFabricsByIDsRow) uuid.UUID { return f.ID }), nil
 }
 
-func (h *Handler) loadAssets(ctx context.Context, rows []dbq.SearchIPAddressesByHostRow) (map[uuid.UUID]dbq.SearchAssetsByIDsRow, error) {
+func (h *Handler) loadAssets(ctx context.Context, rows []dbq.SearchIPAddressesByHostRow, scope searchScope) (map[uuid.UUID]dbq.SearchAssetsByIDsRow, error) {
 	ids := uniqueIDsFromRows(len(rows), func(i int) (uuid.UUID, bool) {
 		if rows[i].AssetID == nil {
 			return uuid.UUID{}, false
 		}
 		return *rows[i].AssetID, true
 	})
-	assets, err := h.Q.SearchAssetsByIDs(ctx, ids)
+	assets, err := h.Q.SearchAssetsByIDs(ctx, dbq.SearchAssetsByIDsParams{Ids: ids, ScopeSiteIds: scope.siteIDs})
 	if err != nil {
 		return nil, err
 	}

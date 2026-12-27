@@ -211,6 +211,25 @@ func (h *Handler) listRules(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, rulesPage{Items: items, Total: total, Limit: limit, Offset: offset})
 }
 
+// mayView reports whether the caller may view a rule or window for
+// siteID. A nil site is an enterprise default, visible to everyone with
+// the capability, as in the lists. It writes the error response when it
+// returns false.
+//
+// COMPLIANCE MAPPING:
+// - NIST 800-53: AC-3 (Access Enforcement) — single rules and windows bounded by the caller's ABAC scope
+func (h *Handler) mayView(w http.ResponseWriter, r *http.Request, siteID *uuid.UUID, capCode string) bool {
+	if siteID == nil {
+		return true
+	}
+	p, _ := auth.From(r.Context())
+	if err := auth.EnforceSiteScope(r.Context(), h.Q, p, *siteID, capCode); err != nil {
+		httpx.WriteMapped(w, err)
+		return false
+	}
+	return true
+}
+
 // ---- Rule get-by-id ----
 
 func (h *Handler) getRule(w http.ResponseWriter, r *http.Request) {
@@ -227,6 +246,9 @@ func (h *Handler) getRule(w http.ResponseWriter, r *http.Request) {
 		}
 		status, msg := httpx.Mapped(err)
 		httpx.Error(w, status, msg)
+		return
+	}
+	if !h.mayView(w, r, rule.SiteScopeID, capRulesRead) {
 		return
 	}
 	httpx.JSON(w, http.StatusOK, rule)
@@ -312,6 +334,9 @@ func (h *Handler) getMaintenanceWindow(w http.ResponseWriter, r *http.Request) {
 		}
 		status, msg := httpx.Mapped(err)
 		httpx.Error(w, status, msg)
+		return
+	}
+	if !h.mayView(w, r, mw.SiteID, capMWRead) {
 		return
 	}
 	httpx.JSON(w, http.StatusOK, mw)

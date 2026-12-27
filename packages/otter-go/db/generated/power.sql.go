@@ -12,14 +12,15 @@ import (
 )
 
 const getPduAsset = `-- name: GetPduAsset :one
-SELECT id, kind::text AS kind
+SELECT id, site_id, kind::text AS kind
 FROM assets
 WHERE id = $1
 `
 
 type GetPduAssetRow struct {
-	ID   uuid.UUID `json:"id"`
-	Kind string    `json:"kind"`
+	ID     uuid.UUID `json:"id"`
+	SiteID uuid.UUID `json:"site_id"`
+	Kind   string    `json:"kind"`
 }
 
 // Confirms the asset is a PDU before returning outlets — matches the
@@ -27,7 +28,7 @@ type GetPduAssetRow struct {
 func (q *Queries) GetPduAsset(ctx context.Context, id uuid.UUID) (GetPduAssetRow, error) {
 	row := q.db.QueryRow(ctx, getPduAsset, id)
 	var i GetPduAssetRow
-	err := row.Scan(&i.ID, &i.Kind)
+	err := row.Scan(&i.ID, &i.SiteID, &i.Kind)
 	return i, err
 }
 

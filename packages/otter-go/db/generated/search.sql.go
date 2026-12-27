@@ -14,14 +14,16 @@ import (
 const searchAssets = `-- name: SearchAssets :many
 SELECT id, name, hostname, serial, kind::text AS kind, site_id
 FROM assets
-WHERE name ILIKE $1 OR hostname ILIKE $1 OR serial ILIKE $1 OR mgmt_ip ILIKE $1
+WHERE (name ILIKE $1 OR hostname ILIKE $1 OR serial ILIKE $1 OR mgmt_ip ILIKE $1)
+  AND ($2::uuid[] IS NULL OR site_id = ANY($2::uuid[]))
 ORDER BY name
-LIMIT $2
+LIMIT $3
 `
 
 type SearchAssetsParams struct {
-	Pattern string `json:"pattern"`
-	Limit   int32  `json:"result_limit"`
+	Pattern      string      `json:"pattern"`
+	ScopeSiteIds []uuid.UUID `json:"scope_site_ids"`
+	Limit        int32       `json:"result_limit"`
 }
 
 type SearchAssetsRow struct {
@@ -38,7 +40,7 @@ type SearchAssetsRow struct {
 // convention (see db/generated/assets.sql.go) so pgx scans cleanly
 // without a custom type registration.
 func (q *Queries) SearchAssets(ctx context.Context, arg SearchAssetsParams) ([]SearchAssetsRow, error) {
-	rows, err := q.db.Query(ctx, searchAssets, arg.Pattern, arg.Limit)
+	rows, err := q.db.Query(ctx, searchAssets, arg.Pattern, arg.ScopeSiteIds, arg.Limit)
 	if err != nil {
 		return nil, err
 	}
@@ -65,8 +67,15 @@ func (q *Queries) SearchAssets(ctx context.Context, arg SearchAssetsParams) ([]S
 }
 
 const searchAssetsByIDs = `-- name: SearchAssetsByIDs :many
-SELECT id, name FROM assets WHERE id = ANY($1::uuid[])
+SELECT id, name FROM assets
+WHERE id = ANY($1::uuid[])
+  AND ($2::uuid[] IS NULL OR site_id = ANY($2::uuid[]))
 `
+
+type SearchAssetsByIDsParams struct {
+	Ids          []uuid.UUID `json:"ids"`
+	ScopeSiteIds []uuid.UUID `json:"scope_site_ids"`
+}
 
 type SearchAssetsByIDsRow struct {
 	ID   uuid.UUID `json:"id"`
@@ -75,8 +84,8 @@ type SearchAssetsByIDsRow struct {
 
 // For the IPAddress enrichment join — projects only id+name since
 // that's all the response shape carries (asset_id + asset_name).
-func (q *Queries) SearchAssetsByIDs(ctx context.Context, dollar_1 []uuid.UUID) ([]SearchAssetsByIDsRow, error) {
-	rows, err := q.db.Query(ctx, searchAssetsByIDs, dollar_1)
+func (q *Queries) SearchAssetsByIDs(ctx context.Context, arg SearchAssetsByIDsParams) ([]SearchAssetsByIDsRow, error) {
+	rows, err := q.db.Query(ctx, searchAssetsByIDs, arg.Ids, arg.ScopeSiteIds)
 	if err != nil {
 		return nil, err
 	}
@@ -131,13 +140,18 @@ SELECT id, subnet_id, asset_id,
        dns_name
 FROM ip_addresses
 WHERE host(address) = $1
+  AND ($2::uuid[] IS NULL
+       OR asset_id IN (SELECT a.id FROM assets a WHERE a.site_id = ANY($2::uuid[]))
+       OR subnet_id IN (SELECT s.id FROM subnets s WHERE s.fabric_id = ANY($3::uuid[])))
 ORDER BY address
-LIMIT $2
+LIMIT $4
 `
 
 type SearchIPAddressesByHostParams struct {
-	Host  string `json:"host"`
-	Limit int32  `json:"result_limit"`
+	Host           string      `json:"host"`
+	ScopeSiteIds   []uuid.UUID `json:"scope_site_ids"`
+	ScopeFabricIds []uuid.UUID `json:"scope_fabric_ids"`
+	Limit          int32       `json:"result_limit"`
 }
 
 type SearchIPAddressesByHostRow struct {
@@ -157,8 +171,15 @@ type SearchIPAddressesByHostRow struct {
 // stored prefix lengths (a row written as 10.0.0.5/24 still matches
 // the lookup "10.0.0.5"). role/status/source are ENUMs — see the
 // ::text cast comment on SearchAssets.
+// Addresses are fabric-rooted, so a limited caller sees one when its
+// asset is at a site in scope or its subnet is in a fabric in scope.
 func (q *Queries) SearchIPAddressesByHost(ctx context.Context, arg SearchIPAddressesByHostParams) ([]SearchIPAddressesByHostRow, error) {
-	rows, err := q.db.Query(ctx, searchIPAddressesByHost, arg.Host, arg.Limit)
+	rows, err := q.db.Query(ctx, searchIPAddressesByHost,
+		arg.Host,
+		arg.ScopeSiteIds,
+		arg.ScopeFabricIds,
+		arg.Limit,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -189,14 +210,16 @@ func (q *Queries) SearchIPAddressesByHost(ctx context.Context, arg SearchIPAddre
 const searchRacks = `-- name: SearchRacks :many
 SELECT id, name, site_id
 FROM racks
-WHERE name ILIKE $1 OR code ILIKE $1 OR serial ILIKE $1
+WHERE (name ILIKE $1 OR code ILIKE $1 OR serial ILIKE $1)
+  AND ($2::uuid[] IS NULL OR site_id = ANY($2::uuid[]))
 ORDER BY name
-LIMIT $2
+LIMIT $3
 `
 
 type SearchRacksParams struct {
-	Pattern string `json:"pattern"`
-	Limit   int32  `json:"result_limit"`
+	Pattern      string      `json:"pattern"`
+	ScopeSiteIds []uuid.UUID `json:"scope_site_ids"`
+	Limit        int32       `json:"result_limit"`
 }
 
 type SearchRacksRow struct {
@@ -206,7 +229,7 @@ type SearchRacksRow struct {
 }
 
 func (q *Queries) SearchRacks(ctx context.Context, arg SearchRacksParams) ([]SearchRacksRow, error) {
-	rows, err := q.db.Query(ctx, searchRacks, arg.Pattern, arg.Limit)
+	rows, err := q.db.Query(ctx, searchRacks, arg.Pattern, arg.ScopeSiteIds, arg.Limit)
 	if err != nil {
 		return nil, err
 	}
@@ -229,14 +252,16 @@ const searchSites = `-- name: SearchSites :many
 
 SELECT id, name, code
 FROM sites
-WHERE name ILIKE $1 OR code ILIKE $1
+WHERE (name ILIKE $1 OR code ILIKE $1)
+  AND ($2::uuid[] IS NULL OR id = ANY($2::uuid[]))
 ORDER BY name
-LIMIT $2
+LIMIT $3
 `
 
 type SearchSitesParams struct {
-	Pattern string `json:"pattern"`
-	Limit   int32  `json:"result_limit"`
+	Pattern      string      `json:"pattern"`
+	ScopeSiteIds []uuid.UUID `json:"scope_site_ids"`
+	Limit        int32       `json:"result_limit"`
 }
 
 type SearchSitesRow struct {
@@ -253,8 +278,11 @@ type SearchSitesRow struct {
 //
 // Wire-shape parity: each query projects only what api/search.py shapes
 // into JSON. Full rows aren't needed.
+//
+// scope_site_ids is the caller's ABAC site filter: NULL means no limit,
+// an empty array matches nothing.
 func (q *Queries) SearchSites(ctx context.Context, arg SearchSitesParams) ([]SearchSitesRow, error) {
-	rows, err := q.db.Query(ctx, searchSites, arg.Pattern, arg.Limit)
+	rows, err := q.db.Query(ctx, searchSites, arg.Pattern, arg.ScopeSiteIds, arg.Limit)
 	if err != nil {
 		return nil, err
 	}

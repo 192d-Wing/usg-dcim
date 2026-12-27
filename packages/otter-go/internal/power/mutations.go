@@ -55,7 +55,8 @@ func (h *Handler) connect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if _, err := h.Q.GetOutletByID(r.Context(), outletID); err != nil {
+	outlet, err := h.Q.GetOutletByID(r.Context(), outletID)
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			httpx.Error(w, http.StatusNotFound, "outlet not found")
 			return
@@ -72,6 +73,9 @@ func (h *Handler) connect(w http.ResponseWriter, r *http.Request) {
 		}
 		status, msg := httpx.Mapped(err)
 		httpx.Error(w, status, msg)
+		return
+	}
+	if !h.outletInScope(w, r, capOutletsCreate, outlet, asset.SiteID) {
 		return
 	}
 
@@ -144,6 +148,16 @@ func (h *Handler) disconnect(w http.ResponseWriter, r *http.Request) {
 	if assetErr != nil && !errors.Is(assetErr, pgx.ErrNoRows) {
 		status, msg := httpx.Mapped(assetErr)
 		httpx.Error(w, status, msg)
+		return
+	}
+	outlet, err := h.Q.GetOutletByID(r.Context(), outletID)
+	if err != nil {
+		httpx.WriteMapped(w, err)
+		return
+	}
+	// When the asset is gone its SiteID is uuid.Nil, which the scope
+	// check skips.
+	if !h.outletInScope(w, r, capOutletsDelete, outlet, asset.SiteID) {
 		return
 	}
 	if err := h.Q.DeleteOutletConnection(r.Context(), outletID); err != nil {

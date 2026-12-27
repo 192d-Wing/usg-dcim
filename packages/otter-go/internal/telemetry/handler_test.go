@@ -26,6 +26,16 @@ func (f *fakeQ) GetTelemetrySeries(_ context.Context, a dbq.GetTelemetrySeriesPa
 	return f.rows, nil
 }
 
+func (f *fakeQ) GetSiteRegionID(context.Context, uuid.UUID) (uuid.UUID, error) {
+	return uuid.Nil, nil
+}
+func (f *fakeQ) GetSiteOrganizationID(context.Context, uuid.UUID) (*uuid.UUID, error) {
+	return nil, nil
+}
+func (f *fakeQ) ListSiteGroupIDsForSite(context.Context, uuid.UUID) ([]uuid.UUID, error) {
+	return nil, nil
+}
+
 func mount(f *fakeQ) http.Handler {
 	r := chi.NewRouter()
 	(&Handler{Q: f}).Mount(r)

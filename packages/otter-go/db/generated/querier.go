@@ -1640,7 +1640,7 @@ type Querier interface {
 	SearchAssets(ctx context.Context, arg SearchAssetsParams) ([]SearchAssetsRow, error)
 	// For the IPAddress enrichment join — projects only id+name since
 	// that's all the response shape carries (asset_id + asset_name).
-	SearchAssetsByIDs(ctx context.Context, dollar_1 []uuid.UUID) ([]SearchAssetsByIDsRow, error)
+	SearchAssetsByIDs(ctx context.Context, arg SearchAssetsByIDsParams) ([]SearchAssetsByIDsRow, error)
 	SearchFabricsByIDs(ctx context.Context, dollar_1 []uuid.UUID) ([]SearchFabricsByIDsRow, error)
 	// Exact match on the host portion of the INET column — Python's
 	// api/search.py::_looks_like_ip strips any trailing /N before passing
@@ -1648,6 +1648,8 @@ type Querier interface {
 	// stored prefix lengths (a row written as 10.0.0.5/24 still matches
 	// the lookup "10.0.0.5"). role/status/source are ENUMs — see the
 	// ::text cast comment on SearchAssets.
+	// Addresses are fabric-rooted, so a limited caller sees one when its
+	// asset is at a site in scope or its subnet is in a fabric in scope.
 	SearchIPAddressesByHost(ctx context.Context, arg SearchIPAddressesByHostParams) ([]SearchIPAddressesByHostRow, error)
 	SearchRacks(ctx context.Context, arg SearchRacksParams) ([]SearchRacksRow, error)
 	// Global search queries — one read per result bucket. Caller
@@ -1658,6 +1660,9 @@ type Querier interface {
 	//
 	// Wire-shape parity: each query projects only what api/search.py shapes
 	// into JSON. Full rows aren't needed.
+	//
+	// scope_site_ids is the caller's ABAC site filter: NULL means no limit,
+	// an empty array matches nothing.
 	SearchSites(ctx context.Context, arg SearchSitesParams) ([]SearchSitesRow, error)
 	// Bulk fetch for the IP-search enrichment. Projects the columns the
 	// response shape exposes (subnet_id, subnet_prefix, plus the FK keys
