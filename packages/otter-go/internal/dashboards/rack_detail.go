@@ -88,6 +88,9 @@ func (h *Handler) rackDetail(w http.ResponseWriter, r *http.Request) {
 		mapErr(w, err)
 		return
 	}
+	if !h.siteInScope(w, r, rack.SiteID) {
+		return
+	}
 
 	assets, err := q.ListAssetsByRackOrdered(ctx, id)
 	if err != nil {

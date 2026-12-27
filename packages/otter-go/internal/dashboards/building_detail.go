@@ -84,6 +84,9 @@ func (h *Handler) buildingDetail(w http.ResponseWriter, r *http.Request) {
 		mapErr(w, err)
 		return
 	}
+	if !h.siteInScope(w, r, building.SiteID) {
+		return
+	}
 	site, err := q.GetSite(ctx, building.SiteID)
 	if err != nil {
 		mapErr(w, err)

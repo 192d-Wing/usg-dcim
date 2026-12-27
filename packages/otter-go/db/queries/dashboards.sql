@@ -9,6 +9,9 @@
 -- queries (zero-value params struct → global unscoped count;
 -- LifecycleState=&"active" → active-only). Only the dashboard-
 -- specific aggregates are declared here.
+--
+-- scope_site_ids is the caller's ABAC site filter: NULL means no limit,
+-- an empty array matches nothing.
 
 -- name: CountSitesWithCriticalAlerts :one
 -- Distinct site_id with at least one firing critical alert. Mirrors
@@ -16,10 +19,13 @@
 -- severity='critical'.
 SELECT COUNT(DISTINCT site_id)
 FROM alerts
-WHERE state = 'firing' AND severity = 'critical';
+WHERE state = 'firing' AND severity = 'critical'
+  AND (sqlc.narg(scope_site_ids)::uuid[] IS NULL OR site_id = ANY(sqlc.narg(scope_site_ids)::uuid[]));
 
 -- name: CountHealthyCollectors :one
-SELECT COUNT(id) FROM collectors WHERE status = 'healthy';
+SELECT COUNT(id) FROM collectors
+WHERE status = 'healthy'
+  AND (sqlc.narg(scope_site_ids)::uuid[] IS NULL OR site_id = ANY(sqlc.narg(scope_site_ids)::uuid[]));
 
 -- name: CountStaleCollectors :one
 -- A collector is stale when enabled and either never reported or hasn't
@@ -29,13 +35,16 @@ SELECT COUNT(id) FROM collectors WHERE status = 'healthy';
 SELECT COUNT(id)
 FROM collectors
 WHERE enabled = TRUE
-  AND (last_seen_at IS NULL OR last_seen_at < sqlc.arg(last_seen_at)::timestamptz);
+  AND (last_seen_at IS NULL OR last_seen_at < sqlc.arg(last_seen_at)::timestamptz)
+  AND (sqlc.narg(scope_site_ids)::uuid[] IS NULL OR site_id = ANY(sqlc.narg(scope_site_ids)::uuid[]));
 
 -- name: CountStaleTelemetrySources :one
 -- Telemetry sources whose freshness state is 'stale'. The freshness
 -- column is a Postgres ENUM; an explicit text comparison works without
 -- the ::text cast because we're comparing to a literal, not scanning.
-SELECT COUNT(id) FROM telemetry_sources WHERE freshness = 'stale';
+SELECT COUNT(id) FROM telemetry_sources
+WHERE freshness = 'stale'
+  AND (sqlc.narg(scope_site_ids)::uuid[] IS NULL OR site_id = ANY(sqlc.narg(scope_site_ids)::uuid[]));
 
 -- ---- /dashboards/forecast/* (Phase 3) — capacity forecasting ----
 -- Forecasts U-fill at growth rate (linear regression on cumulative U
@@ -48,6 +57,7 @@ SELECT COUNT(id) FROM telemetry_sources WHERE freshness = 'stale';
 SELECT *
 FROM racks
 WHERE (sqlc.narg(site_id)::uuid IS NULL OR site_id = sqlc.narg(site_id)::uuid)
+  AND (sqlc.narg(scope_site_ids)::uuid[] IS NULL OR site_id = ANY(sqlc.narg(scope_site_ids)::uuid[]))
 LIMIT sqlc.arg(result_limit);
 
 -- name: ListKwHistorySamples :many
@@ -189,7 +199,8 @@ SELECT *
 FROM racks
 WHERE (sqlc.narg(site_id)::uuid IS NULL OR site_id = sqlc.narg(site_id)::uuid)
   AND (sqlc.narg(region_id)::uuid IS NULL
-       OR site_id IN (SELECT id FROM sites WHERE region_id = sqlc.narg(region_id)::uuid));
+       OR site_id IN (SELECT id FROM sites WHERE region_id = sqlc.narg(region_id)::uuid))
+  AND (sqlc.narg(scope_site_ids)::uuid[] IS NULL OR site_id = ANY(sqlc.narg(scope_site_ids)::uuid[]));
 
 -- name: ListAssetsByRackIDs :many
 -- Bulk asset fetch for many racks — Python iterates rack-by-rack and
@@ -205,10 +216,13 @@ WHERE rack_id = ANY($1::uuid[]);
 -- works in PG once the parameter is cast.
 
 -- name: ListSitesAtRisk :many
+-- Alerts without a site are left out: the response is keyed on site.
 SELECT site_id, COUNT(id)::bigint AS alert_count
 FROM alerts
 WHERE state = 'firing'
-  AND severity >= $1::alert_severity
+  AND severity >= sqlc.arg(min_severity)::alert_severity
+  AND site_id IS NOT NULL
+  AND (sqlc.narg(scope_site_ids)::uuid[] IS NULL OR site_id = ANY(sqlc.narg(scope_site_ids)::uuid[]))
 GROUP BY site_id
 ORDER BY COUNT(id) DESC
 LIMIT 50;

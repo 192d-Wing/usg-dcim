@@ -63,9 +63,13 @@ func (h *Handler) racksForecastBatch(w http.ResponseWriter, r *http.Request) {
 	siteFilter := parseUUIDPtr(qs.Get("site_id"))
 	ctx := r.Context()
 	now := time.Now().UTC()
+	scopeIDs, ok := h.scopeSiteIDs(w, r)
+	if !ok {
+		return
+	}
 
 	racks, err := q.ListRacksForForecast(ctx, dbq.ListRacksForForecastParams{
-		SiteID: siteFilter, Limit: limit,
+		SiteID: siteFilter, ScopeSiteIds: scopeIDs, Limit: limit,
 	})
 	if err != nil {
 		mapErr(w, err)
@@ -124,6 +128,9 @@ func (h *Handler) rackForecast(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		mapErr(w, err)
+		return
+	}
+	if !h.siteInScope(w, r, rack.SiteID) {
 		return
 	}
 	assets, err := q.ListAssetsByRackOrdered(ctx, id)
@@ -196,6 +203,9 @@ func (h *Handler) siteForecast(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		mapErr(w, err)
+		return
+	}
+	if !h.siteInScope(w, r, id) {
 		return
 	}
 	racks, err := q.ListRacksBySite(ctx, id)

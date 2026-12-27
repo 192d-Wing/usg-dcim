@@ -23,7 +23,7 @@ var validSeverities = map[string]struct{}{
 // from the enterprise + free-space Queriers so each test file's stubs
 // stay narrow.
 type SitesAtRiskQuerier interface {
-	ListSitesAtRisk(ctx context.Context, minSeverity string) ([]dbq.ListSitesAtRiskRow, error)
+	ListSitesAtRisk(ctx context.Context, arg dbq.ListSitesAtRiskParams) ([]dbq.ListSitesAtRiskRow, error)
 }
 
 // sitesAtRiskResponse mirrors Python's `{"sites": [{site_id, alert_count}]}`
@@ -60,7 +60,13 @@ func (h *Handler) sitesAtRisk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rows, err := q.ListSitesAtRisk(r.Context(), severity)
+	scopeIDs, ok := h.scopeSiteIDs(w, r)
+	if !ok {
+		return
+	}
+	rows, err := q.ListSitesAtRisk(r.Context(), dbq.ListSitesAtRiskParams{
+		MinSeverity: severity, ScopeSiteIds: scopeIDs,
+	})
 	if err != nil {
 		mapErr(w, err)
 		return

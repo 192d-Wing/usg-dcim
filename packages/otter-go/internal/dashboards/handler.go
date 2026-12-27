@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 
 	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
 	"github.com/usg-dcim/packages/otter-go/internal/auth"
@@ -26,10 +27,16 @@ type Querier interface {
 	CountRacks(ctx context.Context, arg dbq.CountRacksParams) (int64, error)
 
 	// Dashboard-specific aggregates.
-	CountSitesWithCriticalAlerts(ctx context.Context) (int64, error)
-	CountHealthyCollectors(ctx context.Context) (int64, error)
-	CountStaleCollectors(ctx context.Context, staleBefore time.Time) (int64, error)
-	CountStaleTelemetrySources(ctx context.Context) (int64, error)
+	CountSitesWithCriticalAlerts(ctx context.Context, scopeSiteIds []uuid.UUID) (int64, error)
+	CountHealthyCollectors(ctx context.Context, scopeSiteIds []uuid.UUID) (int64, error)
+	CountStaleCollectors(ctx context.Context, arg dbq.CountStaleCollectorsParams) (int64, error)
+	CountStaleTelemetrySources(ctx context.Context, scopeSiteIds []uuid.UUID) (int64, error)
+
+	// ABAC site-scope expansion (auth.EnforceSiteScope / ScopedSiteFilter).
+	GetSiteRegionID(ctx context.Context, siteID uuid.UUID) (uuid.UUID, error)
+	GetSiteOrganizationID(ctx context.Context, siteID uuid.UUID) (*uuid.UUID, error)
+	ListSiteGroupIDsForSite(ctx context.Context, siteID uuid.UUID) ([]uuid.UUID, error)
+	ListSiteIDsForExpansion(ctx context.Context, arg dbq.ListSiteIDsForExpansionParams) ([]uuid.UUID, error)
 }
 
 type Handler struct {
@@ -95,39 +102,45 @@ func (h *Handler) enterprise(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	now := time.Now().UTC()
 	staleBefore := now.Add(-time.Duration(h.CollectorStaleSeconds) * time.Second)
+	scopeIDs, ok := h.scopeSiteIDs(w, r)
+	if !ok {
+		return
+	}
 
-	siteTotal, err := h.Q.CountSites(ctx, dbq.CountSitesParams{})
+	siteTotal, err := h.Q.CountSites(ctx, dbq.CountSitesParams{SiteIDs: scopeIDs})
 	if err != nil {
 		mapErr(w, err)
 		return
 	}
 	activeState := "active"
-	siteActive, err := h.Q.CountSites(ctx, dbq.CountSitesParams{LifecycleState: &activeState})
+	siteActive, err := h.Q.CountSites(ctx, dbq.CountSitesParams{LifecycleState: &activeState, SiteIDs: scopeIDs})
 	if err != nil {
 		mapErr(w, err)
 		return
 	}
-	rackTotal, err := h.Q.CountRacks(ctx, dbq.CountRacksParams{})
+	rackTotal, err := h.Q.CountRacks(ctx, dbq.CountRacksParams{ScopeSiteIds: scopeIDs})
 	if err != nil {
 		mapErr(w, err)
 		return
 	}
-	sitesWithCritical, err := h.Q.CountSitesWithCriticalAlerts(ctx)
+	sitesWithCritical, err := h.Q.CountSitesWithCriticalAlerts(ctx, scopeIDs)
 	if err != nil {
 		mapErr(w, err)
 		return
 	}
-	healthyCollectors, err := h.Q.CountHealthyCollectors(ctx)
+	healthyCollectors, err := h.Q.CountHealthyCollectors(ctx, scopeIDs)
 	if err != nil {
 		mapErr(w, err)
 		return
 	}
-	staleCollectors, err := h.Q.CountStaleCollectors(ctx, staleBefore)
+	staleCollectors, err := h.Q.CountStaleCollectors(ctx, dbq.CountStaleCollectorsParams{
+		LastSeenAt: staleBefore, ScopeSiteIds: scopeIDs,
+	})
 	if err != nil {
 		mapErr(w, err)
 		return
 	}
-	staleSources, err := h.Q.CountStaleTelemetrySources(ctx)
+	staleSources, err := h.Q.CountStaleTelemetrySources(ctx, scopeIDs)
 	if err != nil {
 		mapErr(w, err)
 		return
