@@ -19,6 +19,7 @@ import (
 	"github.com/usg-dcim/packages/otter-go/internal/audit"
 	"github.com/usg-dcim/packages/otter-go/internal/auth"
 	"github.com/usg-dcim/packages/otter-go/internal/httpx"
+	"github.com/usg-dcim/packages/otter-go/internal/links"
 )
 
 // enforceFabric resolves the caller's Principal and refuses with 403 if
@@ -451,6 +452,16 @@ func (h *Handler) createVrfBgpPeer(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusBadRequest, "vrf_id, bgp_peer_id, address_family required")
 		return
 	}
+	fid, ok := h.lookupFabricID(w, r.Context(), func(ctx context.Context) (uuid.UUID, error) {
+		return h.Q.GetVrfFabricID(ctx, req.VrfID)
+	}, "vrf not found")
+	if !ok || !h.enforceFabric(w, r, fid, "ipam:vrf-bgp-peers:create") {
+		return
+	}
+	if !links.OK(w, links.SiteOf(r.Context(), h.Q, &req.BgpPeerID, "ipam:vrf-bgp-peers:create",
+		capBgpPeersRead, h.Q.GetBgpPeerSiteID)) {
+		return
+	}
 	enabled := true
 	if req.Enabled != nil {
 		enabled = *req.Enabled
@@ -493,6 +504,12 @@ func (h *Handler) updateVrfBgpPeer(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	fid, ok := h.lookupFabricID(w, r.Context(), func(ctx context.Context) (uuid.UUID, error) {
+		return h.Q.GetVrfBgpPeerFabricID(ctx, id)
+	}, "binding not found")
+	if !ok || !h.enforceFabric(w, r, fid, "ipam:vrf-bgp-peers:update") {
+		return
+	}
 	var req vbpUpdateReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		httpx.Error(w, http.StatusBadRequest, "bad request body")
@@ -512,6 +529,12 @@ func (h *Handler) updateVrfBgpPeer(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) deleteVrfBgpPeer(w http.ResponseWriter, r *http.Request) {
 	id, ok := idFromURL(w, r)
 	if !ok {
+		return
+	}
+	fid, ok := h.lookupFabricID(w, r.Context(), func(ctx context.Context) (uuid.UUID, error) {
+		return h.Q.GetVrfBgpPeerFabricID(ctx, id)
+	}, "binding not found")
+	if !ok || !h.enforceFabric(w, r, fid, "ipam:vrf-bgp-peers:delete") {
 		return
 	}
 	if err := h.Q.DeleteVrfBgpPeer(r.Context(), id); err != nil {
@@ -548,6 +571,11 @@ func (h *Handler) createSupernet(w http.ResponseWriter, r *http.Request) {
 	prefix, err := parseCIDR(req.Prefix)
 	if err != nil {
 		httpx.Error(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !links.OK(w,
+		h.checkVrf(r.Context(), &req.VrfID, req.FabricID),
+		h.checkSite(r.Context(), req.SiteID, "ipam:supernets:create")) {
 		return
 	}
 	var parentPurpose *string
@@ -635,6 +663,9 @@ func (h *Handler) updateSupernet(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusBadRequest, "bad request body")
 		return
 	}
+	if (req.ParentSupernetID != nil || req.SiteID != nil) && !h.checkSupernetLinks(w, r, id, &req) {
+		return
+	}
 	out, err := h.Q.UpdateSupernet(r.Context(), dbq.UpdateSupernetParams{
 		ID: id,
 		ParentSet: req.parentSet, ParentSupernetID: req.ParentSupernetID,
@@ -649,6 +680,30 @@ func (h *Handler) updateSupernet(w http.ResponseWriter, r *http.Request) {
 	}
 	h.auditMut(r, "supernet.update", "supernet", id.String())
 	httpx.JSON(w, http.StatusOK, out)
+}
+
+// checkSupernetLinks validates a new parent or site on PATCH.
+func (h *Handler) checkSupernetLinks(w http.ResponseWriter, r *http.Request, id uuid.UUID, req *supernetUpdateReq) bool {
+	cur, err := h.Q.GetSupernet(r.Context(), id)
+	if err != nil {
+		mapErr(w, err, "supernet not found")
+		return false
+	}
+	if parentID := links.Changed(req.ParentSupernetID, cur.ParentSupernetID); parentID != nil {
+		if *parentID == id {
+			httpx.Error(w, http.StatusBadRequest, "a supernet can't be its own parent")
+			return false
+		}
+		prefix, err := parseCIDR(cur.Prefix)
+		if err == nil {
+			_, err = h.assertSupernetInsideParent(r.Context(), *parentID, prefix, cur.FabricID, cur.VrfID)
+		}
+		if err != nil {
+			httpx.Error(w, http.StatusBadRequest, err.Error())
+			return false
+		}
+	}
+	return links.OK(w, h.checkSite(r.Context(), links.Changed(req.SiteID, cur.SiteID), "ipam:supernets:update"))
 }
 
 func (h *Handler) deleteSupernet(w http.ResponseWriter, r *http.Request) {
@@ -708,15 +763,20 @@ func (h *Handler) createSubnet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	supernet, err := h.assertSubnetInsideSupernet(r.Context(), req.SupernetID, prefix)
+	if supernet != nil && !h.enforceFabric(w, r, supernet.FabricID, "ipam:subnets:create") {
+		return
+	}
 	if err != nil {
 		httpx.Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if !h.enforceFabric(w, r, supernet.FabricID, "ipam:subnets:create") {
-		return
-	}
 	if perr := validatePurposeCompatible(supernet.Purpose, req.Purpose); perr != nil {
 		httpx.Error(w, http.StatusBadRequest, perr.Error())
+		return
+	}
+	if !links.OK(w,
+		h.checkVni(r.Context(), req.VniID, supernet.FabricID),
+		h.checkSite(r.Context(), req.SiteID, "ipam:subnets:create")) {
 		return
 	}
 	out, err := h.Q.CreateSubnet(r.Context(), dbq.CreateSubnetParams{
@@ -809,6 +869,12 @@ func (h *Handler) updateSubnet(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusBadRequest, "bad request body")
 		return
 	}
+	if !links.OK(w, h.checkVni(r.Context(), req.VniID, fid)) {
+		return
+	}
+	if (req.SupernetID != nil || req.SiteID != nil) && !h.checkSubnetLinks(w, r, id, &req) {
+		return
+	}
 	out, err := h.Q.UpdateSubnet(r.Context(), dbq.UpdateSubnetParams{
 		ID: id, SupernetID: req.SupernetID,
 		SiteSet: req.siteSet, SiteID: req.SiteID,
@@ -825,6 +891,33 @@ func (h *Handler) updateSubnet(w http.ResponseWriter, r *http.Request) {
 	}
 	h.auditMut(r, "subnet.update", "subnet", id.String())
 	httpx.JSON(w, http.StatusOK, out)
+}
+
+// checkSubnetLinks validates a new supernet or site on PATCH. The
+// subnet's fabric_id and vrf_id columns don't follow the supernet, so a
+// new supernet has to be in the same fabric and VRF.
+func (h *Handler) checkSubnetLinks(w http.ResponseWriter, r *http.Request, id uuid.UUID, req *subnetUpdateReq) bool {
+	cur, err := h.Q.GetSubnet(r.Context(), id)
+	if err != nil {
+		mapErr(w, err, "subnet not found")
+		return false
+	}
+	if supernetID := links.Changed(req.SupernetID, &cur.SupernetID); supernetID != nil {
+		prefix, err := parseCIDR(cur.Prefix)
+		if err != nil {
+			httpx.Error(w, http.StatusBadRequest, err.Error())
+			return false
+		}
+		parent, err := h.assertSubnetInsideSupernet(r.Context(), *supernetID, prefix)
+		if parent != nil && (parent.FabricID != cur.FabricID || parent.VrfID != cur.VrfID) {
+			err = errors.New("supernet must be in the same fabric and VRF")
+		}
+		if err != nil {
+			httpx.Error(w, http.StatusBadRequest, err.Error())
+			return false
+		}
+	}
+	return links.OK(w, h.checkSite(r.Context(), links.Changed(req.SiteID, cur.SiteID), "ipam:subnets:update"))
 }
 
 func (h *Handler) deleteSubnet(w http.ResponseWriter, r *http.Request) {
@@ -884,11 +977,11 @@ func (h *Handler) createAddress(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	subnet, aerr := h.assertAddressInSubnet(r.Context(), req.SubnetID, addr)
-	if aerr != nil {
-		httpx.Error(w, http.StatusBadRequest, aerr.Error())
+	if subnet != nil && !h.enforceFabric(w, r, subnet.FabricID, "ipam:addresses:create") {
 		return
 	}
-	if !h.enforceFabric(w, r, subnet.FabricID, "ipam:addresses:create") {
+	if aerr != nil {
+		httpx.Error(w, http.StatusBadRequest, aerr.Error())
 		return
 	}
 	if req.Role == "" {
@@ -899,6 +992,9 @@ func (h *Handler) createAddress(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Source == "" {
 		req.Source = "static"
+	}
+	if !links.OK(w, h.checkAsset(r.Context(), req.AssetID, "ipam:addresses:create")) {
+		return
 	}
 	out, err := h.Q.CreateIPAddress(r.Context(), dbq.CreateIPAddressParams{
 		SubnetID: req.SubnetID, AssetID: req.AssetID, Address: req.Address,
@@ -969,6 +1065,16 @@ func (h *Handler) updateAddress(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusBadRequest, "bad request body")
 		return
 	}
+	if req.AssetID != nil {
+		cur, err := h.Q.GetIPAddress(r.Context(), id)
+		if err != nil {
+			mapErr(w, err, "address not found")
+			return
+		}
+		if !links.OK(w, h.checkAsset(r.Context(), links.Changed(req.AssetID, cur.AssetID), "ipam:addresses:update")) {
+			return
+		}
+	}
 	out, err := h.Q.UpdateIPAddress(r.Context(), dbq.UpdateIPAddressParams{
 		ID: id, AssetSet: req.assetSet, AssetID: req.AssetID,
 		Role: req.Role, Status: req.Status,
@@ -1033,6 +1139,9 @@ func (h *Handler) createOverlay(w http.ResponseWriter, r *http.Request) {
 	udp := int32(4789)
 	if req.UDPPort != nil {
 		udp = *req.UDPPort
+	}
+	if !links.OK(w, h.checkVrf(r.Context(), req.UnderlayVrfID, req.FabricID)) {
+		return
 	}
 	out, err := h.Q.CreateOverlay(r.Context(), dbq.CreateOverlayParams{
 		FabricID: req.FabricID, Name: req.Name, Kind: req.Kind, UDPPort: udp,
@@ -1104,6 +1213,9 @@ func (h *Handler) updateOverlay(w http.ResponseWriter, r *http.Request) {
 	var req overlayUpdateReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		httpx.Error(w, http.StatusBadRequest, "bad request body")
+		return
+	}
+	if !links.OK(w, h.checkVrf(r.Context(), req.UnderlayVrfID, fid)) {
 		return
 	}
 	out, err := h.Q.UpdateOverlay(r.Context(), dbq.UpdateOverlayParams{
@@ -1191,6 +1303,9 @@ func (h *Handler) createVni(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if !links.OK(w, h.checkVrf(r.Context(), req.VrfID, fid)) {
+		return
+	}
 	out, err := h.Q.CreateVni(r.Context(), dbq.CreateVniParams{
 		OverlayID: req.OverlayID, VNI: req.VNI, Kind: req.Kind,
 		Name: req.Name, Description: req.Description, VlanID: req.VlanID,
@@ -1268,6 +1383,9 @@ func (h *Handler) updateVni(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusBadRequest, "bad request body")
 		return
 	}
+	if !links.OK(w, h.checkVrf(r.Context(), req.VrfID, fid)) {
+		return
+	}
 	out, err := h.Q.UpdateVni(r.Context(), dbq.UpdateVniParams{
 		ID: id,
 		NameSet: req.nameSet, Name: req.Name,
@@ -1335,6 +1453,9 @@ func (h *Handler) createVtep(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Role == "" {
 		req.Role = "leaf"
+	}
+	if !links.OK(w, h.checkAsset(r.Context(), &req.AssetID, "ipam:vteps:create")) {
+		return
 	}
 	out, err := h.Q.CreateVtep(r.Context(), dbq.CreateVtepParams{
 		OverlayID: req.OverlayID, AssetID: req.AssetID,
@@ -1444,9 +1565,7 @@ func (h *Handler) createVtepMembership(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// VTEPs and VNIs share an overlay (and therefore a fabric); resolve
-	// the fabric via the vtep side. We don't cross-check that VniID is
-	// in the same fabric here — the existing FK + uq_vtep_vni_membership
-	// constraint will reject a bad pair downstream.
+	// the fabric via the vtep side, then check the vni is in it too.
 	fid, ok := h.lookupFabricID(w, r.Context(), func(ctx context.Context) (uuid.UUID, error) {
 		return h.Q.GetVtepFabricID(ctx, req.VtepID)
 	}, "vtep not found")
@@ -1454,6 +1573,9 @@ func (h *Handler) createVtepMembership(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !h.enforceFabric(w, r, fid, "ipam:vtep-memberships:create") {
+		return
+	}
+	if !links.OK(w, h.checkVni(r.Context(), &req.VniID, fid)) {
 		return
 	}
 	out, err := h.Q.CreateVtepMembership(r.Context(), dbq.CreateVtepMembershipParams{

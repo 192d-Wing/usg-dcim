@@ -457,12 +457,14 @@ SELECT id, fabric_id, vrf_id, site_id,
 FROM subnets
 WHERE ($1::uuid IS NULL OR fabric_id = $1)
   AND ($2::uuid    IS NULL OR vrf_id    = $2)
+  AND ($3::uuid[] IS NULL OR fabric_id = ANY($3::uuid[]))
 ORDER BY prefix
 `
 
 type ListSubnetsForFreeSpaceParams struct {
-	FabricID *uuid.UUID `json:"fabric_id"`
-	VrfID    *uuid.UUID `json:"vrf_id"`
+	FabricID       *uuid.UUID  `json:"fabric_id"`
+	VrfID          *uuid.UUID  `json:"vrf_id"`
+	ScopeFabricIds []uuid.UUID `json:"scope_fabric_ids"`
 }
 
 type ListSubnetsForFreeSpaceRow struct {
@@ -480,7 +482,7 @@ type ListSubnetsForFreeSpaceRow struct {
 // Matches the Python handler's db.execute(stmt).scalars().all()
 // — no LIMIT. Returns just the columns the response shape needs.
 func (q *Queries) ListSubnetsForFreeSpace(ctx context.Context, arg ListSubnetsForFreeSpaceParams) ([]ListSubnetsForFreeSpaceRow, error) {
-	rows, err := q.db.Query(ctx, listSubnetsForFreeSpace, arg.FabricID, arg.VrfID)
+	rows, err := q.db.Query(ctx, listSubnetsForFreeSpace, arg.FabricID, arg.VrfID, arg.ScopeFabricIds)
 	if err != nil {
 		return nil, err
 	}

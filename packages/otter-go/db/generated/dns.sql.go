@@ -590,7 +590,7 @@ func (q *Queries) ListDnsZonesByFabric(ctx context.Context, fabricID uuid.UUID) 
 }
 
 const listEnabledAuthDnsServersByFabric = `-- name: ListEnabledAuthDnsServersByFabric :many
-SELECT id, fabric_id, name, role::text AS role, unicast_ip,
+SELECT id, fabric_id, name, role::text AS role, host(unicast_ip) AS unicast_ip,
        enabled, created_at, updated_at
 FROM dns_servers
 WHERE fabric_id = $1

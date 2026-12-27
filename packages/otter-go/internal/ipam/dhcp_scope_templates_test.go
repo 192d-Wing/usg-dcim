@@ -89,6 +89,7 @@ func (f *dhcpTemplateFakeQ) GetFabric(_ context.Context, _ uuid.UUID) (dbq.Fabri
 
 func mountTemplates(f *dhcpTemplateFakeQ, rec *recordingAudit) http.Handler {
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{Q: f, Audit: rec}).Mount(r)
 	return r
 }

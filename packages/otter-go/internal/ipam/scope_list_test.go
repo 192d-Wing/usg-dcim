@@ -20,6 +20,7 @@ import (
 func doListAuthed(t *testing.T, q *fakeQ, p auth.Principal, path string) *httptest.ResponseRecorder {
 	t.Helper()
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{Q: q}).Mount(r)
 	req := httptest.NewRequest("GET", path, nil)
 	req = req.WithContext(auth.WithPrincipal(req.Context(), p))

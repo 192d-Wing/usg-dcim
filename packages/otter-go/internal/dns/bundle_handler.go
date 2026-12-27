@@ -197,6 +197,10 @@ func (h *Handler) bundleHandlerWith(w http.ResponseWriter, r *http.Request, q bu
 		mapErr(w, err, "dns server not found")
 		return
 	}
+	// The bundle carries the fabric's DNSSEC private keys.
+	if !h.enforceServer(w, r, server.FabricID, server.SiteID, "dns:servers:bundle") {
+		return
+	}
 	bundle, err := h.buildBundleForRole(r, q, dbq.DnsServer(server))
 	if err != nil {
 		status, msg := httpx.Mapped(err)

@@ -188,6 +188,7 @@ func (r *recordingAudit) InsertAuditLog(_ context.Context, p dbq.InsertAuditLogP
 
 func mountDhcpPush(f *dhcpPushFakeQ, k *fakeKea, rec *recordingAudit) http.Handler {
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{
 		Q:     f,
 		Audit: rec,

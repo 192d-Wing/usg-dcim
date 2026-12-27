@@ -123,7 +123,7 @@ WHERE fabric_id = $1 AND enabled = true;
 -- name: ListEnabledAuthDnsServersByFabric :many
 -- For the RFC 9432 §4.2.3 catalog primaries property records —
 -- consumers (BIND 9.20+) use unicast_ip to AXFR each member zone.
-SELECT id, fabric_id, name, role::text AS role, unicast_ip,
+SELECT id, fabric_id, name, role::text AS role, host(unicast_ip) AS unicast_ip,
        enabled, created_at, updated_at
 FROM dns_servers
 WHERE fabric_id = $1

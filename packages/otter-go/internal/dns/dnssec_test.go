@@ -198,6 +198,7 @@ func (f *fakeDnssecQ) ListDnsKeysByZone(_ context.Context, _ uuid.UUID) ([]dbq.D
 
 func mountDnssec(f *fakeDnssecQ) http.Handler {
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{Q: f}).Mount(r)
 	return r
 }

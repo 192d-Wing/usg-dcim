@@ -40,6 +40,7 @@ func (f *fakeBulkAddrQ) CreateIPAddress(_ context.Context, a dbq.CreateIPAddress
 
 func mountBulkAddr(f *fakeBulkAddrQ) http.Handler {
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{Q: f}).Mount(r)
 	return r
 }

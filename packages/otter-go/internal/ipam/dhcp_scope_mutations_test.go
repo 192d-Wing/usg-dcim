@@ -79,7 +79,7 @@ func (f *dhcpMutFakeQ) GetDhcpScopeTemplate(_ context.Context, id uuid.UUID) (db
 	if !f.templateExists {
 		return dbq.DhcpScopeTemplate{}, pgx.ErrNoRows
 	}
-	return dbq.DhcpScopeTemplate{ID: id, IPFamily: f.templateFamily}, nil
+	return dbq.DhcpScopeTemplate{ID: id, FabricID: f.serverFabricID, IPFamily: f.templateFamily}, nil
 }
 func (f *dhcpMutFakeQ) CreateDhcpScope(_ context.Context, a dbq.CreateDhcpScopeParams) (dbq.CreateDhcpScopeRow, error) {
 	f.createLast = a
@@ -120,6 +120,7 @@ func (f *dhcpMutFakeQ) GetDhcpServerForPush(_ context.Context, _ uuid.UUID) (dbq
 
 func mountDhcpMut(f *dhcpMutFakeQ, rec *recordingAudit) http.Handler {
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{
 		Q:     f,
 		Audit: rec,

@@ -62,6 +62,7 @@ func (f *dhcpBulkFakeQ) ListAllScopeIDsAndPriorDriftForServer(_ context.Context,
 
 func mountDhcpBulk(f *dhcpBulkFakeQ, rec *recordingAudit) http.Handler {
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{
 		Q:     f,
 		Audit: rec,

@@ -51,6 +51,7 @@ func (f *fakeHCResultQ) SetDnsCatalogZoneSigned(_ context.Context, _ dbq.SetDnsC
 
 func mountHC(f *fakeHCResultQ) http.Handler {
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{Q: f}).Mount(r)
 	return r
 }

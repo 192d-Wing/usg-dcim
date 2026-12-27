@@ -102,6 +102,7 @@ func (f *fakeUtilQ) ListAddressStringsInSubnet(_ context.Context, id uuid.UUID) 
 
 func mountUtil(f *fakeUtilQ) http.Handler {
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{Q: f}).Mount(r)
 	return r
 }

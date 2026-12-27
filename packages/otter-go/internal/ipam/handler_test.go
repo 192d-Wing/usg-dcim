@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
+	"github.com/usg-dcim/packages/otter-go/internal/auth"
 )
 
 type fakeQ struct {
@@ -113,6 +114,7 @@ func (f *fakeQ) ListSubnetPrefixesBySupernet(_ context.Context, _ uuid.UUID) ([]
 
 func mount(f *fakeQ) http.Handler {
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{Q: f}).Mount(r)
 	return r
 }
@@ -607,4 +609,34 @@ func TestBadUUIDs_OverlayDhcp(t *testing.T) {
 			t.Errorf("%s: got %d", p, rec.Code)
 		}
 	}
+}
+
+func (f *fakeQ) GetVrfBgpPeerFabricID(_ context.Context, _ uuid.UUID) (uuid.UUID, error) {
+	return uuid.Nil, nil
+}
+func (f *fakeQ) GetAssetSiteID(_ context.Context, _ uuid.UUID) (uuid.UUID, error) {
+	return uuid.Nil, nil
+}
+func (f *fakeQ) GetBgpPeerSiteID(_ context.Context, _ uuid.UUID) (uuid.UUID, error) {
+	return uuid.Nil, nil
+}
+func (f *fakeQ) GetSiteRegionID(_ context.Context, _ uuid.UUID) (uuid.UUID, error) {
+	return uuid.Nil, nil
+}
+func (f *fakeQ) GetSiteOrganizationID(_ context.Context, _ uuid.UUID) (*uuid.UUID, error) {
+	return nil, nil
+}
+func (f *fakeQ) ListSiteGroupIDsForSite(_ context.Context, _ uuid.UUID) ([]uuid.UUID, error) {
+	return nil, nil
+}
+
+// defaultPrincipal gives requests without a principal full access, so
+// tests that aren't about permissions don't each have to set one.
+func defaultPrincipal(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := auth.From(r.Context()); !ok {
+			r = r.WithContext(auth.WithPrincipal(r.Context(), auth.Principal{Capabilities: []string{"*"}}))
+		}
+		next.ServeHTTP(w, r)
+	})
 }

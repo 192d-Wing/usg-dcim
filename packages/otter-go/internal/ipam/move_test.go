@@ -66,6 +66,7 @@ func (m *moveFakeQ) MoveSupernet(_ context.Context, a dbq.MoveSupernetParams) (d
 
 func mountMove(q Querier) http.Handler {
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{Q: q}).Mount(r)
 	return r
 }
@@ -312,6 +313,7 @@ func TestMove_RaceOrChildSubnetsIs409(t *testing.T) {
 
 func TestMove_BadIDInURLIs400(t *testing.T) {
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{Q: &moveFakeQ{}}).Mount(r)
 	req := httptest.NewRequest("POST", "/ipam/supernets/not-a-uuid/move", nil)
 	req = req.WithContext(auth.WithPrincipal(req.Context(), globalPrincipal()))

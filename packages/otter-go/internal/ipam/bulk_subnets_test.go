@@ -43,6 +43,7 @@ func (f *fakeBulkQ) CreateSubnet(_ context.Context, a dbq.CreateSubnetParams) (d
 
 func mountBulk(f *fakeBulkQ) http.Handler {
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{Q: f}).Mount(r)
 	return r
 }

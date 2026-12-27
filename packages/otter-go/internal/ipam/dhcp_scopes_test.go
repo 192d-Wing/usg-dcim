@@ -67,6 +67,7 @@ func (f *dhcpScopesFakeQ) GetDhcpScope(_ context.Context, _ uuid.UUID) (dbq.GetD
 
 func mountDhcpScopes(f *dhcpScopesFakeQ) http.Handler {
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{Q: f}).Mount(r)
 	return r
 }

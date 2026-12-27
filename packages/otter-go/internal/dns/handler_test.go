@@ -270,13 +270,13 @@ func (f *fakeQ) CreateProjectedDnsRecord(_ context.Context, _ dbq.CreateProjecte
 func (f *fakeQ) ListDnsSamplesInWindow(_ context.Context, _ dbq.ListDnsSamplesInWindowParams) ([]dbq.DnsServerMetricsSample, error) {
 	return nil, nil
 }
-func (f *fakeQ) ListDnsServersForDashboard(_ context.Context, _ *uuid.UUID) ([]dbq.ListDnsServersForDashboardRow, error) {
+func (f *fakeQ) ListDnsServersForDashboard(_ context.Context, _ dbq.ListDnsServersForDashboardParams) ([]dbq.ListDnsServersForDashboardRow, error) {
 	return nil, nil
 }
-func (f *fakeQ) ListDnsZonesForDashboard(_ context.Context, _ *uuid.UUID) ([]dbq.ListDnsZonesForDashboardRow, error) {
+func (f *fakeQ) ListDnsZonesForDashboard(_ context.Context, _ dbq.ListDnsZonesForDashboardParams) ([]dbq.ListDnsZonesForDashboardRow, error) {
 	return nil, nil
 }
-func (f *fakeQ) CountAnycastGroupsForDashboard(_ context.Context, _ *uuid.UUID) (int64, error) {
+func (f *fakeQ) CountAnycastGroupsForDashboard(_ context.Context, _ dbq.CountAnycastGroupsForDashboardParams) (int64, error) {
 	return 0, nil
 }
 func (f *fakeQ) CreateDnsRecord(_ context.Context, a dbq.CreateDnsRecordParams) (dbq.DnsRecord, error) {
@@ -418,6 +418,7 @@ func (f *fakeQ) ListSiteIDsForExpansion(_ context.Context, _ dbq.ListSiteIDsForE
 
 func mount(f *fakeQ) http.Handler {
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{Q: f}).Mount(r)
 	return r
 }
@@ -436,6 +437,7 @@ func (a *fakeAudit) InsertAuditLog(_ context.Context, p dbq.InsertAuditLogParams
 
 func mountWithAudit(f *fakeQ, a *fakeAudit) http.Handler {
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{Q: f, Audit: a}).Mount(r)
 	return r
 }
@@ -878,4 +880,15 @@ func TestDisableCatalogDnssec_RequiresKeysRotateCap(t *testing.T) {
 	if rec.Code != http.StatusForbidden {
 		t.Errorf("got %d, want 403 without dns:keys:rotate", rec.Code)
 	}
+}
+
+// defaultPrincipal gives requests without a principal full access, so
+// tests that aren't about permissions don't each have to set one.
+func defaultPrincipal(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := auth.From(r.Context()); !ok {
+			r = r.WithContext(auth.WithPrincipal(r.Context(), auth.Principal{Capabilities: []string{"*"}}))
+		}
+		next.ServeHTTP(w, r)
+	})
 }

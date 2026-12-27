@@ -22,6 +22,7 @@ import (
 	"github.com/usg-dcim/packages/otter-go/internal/dhcp/leasesync"
 	"github.com/usg-dcim/packages/otter-go/internal/dhcp/push"
 	"github.com/usg-dcim/packages/otter-go/internal/httpx"
+	"github.com/usg-dcim/packages/otter-go/internal/links"
 )
 
 type Querier interface {
@@ -130,6 +131,7 @@ type Querier interface {
 	// (→subnet→fabric), vni (→overlay→fabric), vtep (→overlay→fabric),
 	// and vtep-membership (→vtep→overlay→fabric).
 	GetVrfFabricID(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
+	GetVrfBgpPeerFabricID(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
 	GetOverlayFabricID(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
 	GetDhcpServerFabricID(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
 	GetDhcpScopeFabricID(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
@@ -138,6 +140,12 @@ type Querier interface {
 	GetVniFabricID(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
 	GetVtepFabricID(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
 	GetVtepMembershipFabricID(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
+
+	// Site lookups for linked items (sites, assets, BGP peers). See
+	// internal/links.
+	links.SiteQ
+	GetAssetSiteID(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
+	GetBgpPeerSiteID(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
 
 	// DHCP push / diff orchestrator queries. The push and diff packages
 	// each declare their own narrow Querier interface; embedding them
@@ -244,27 +252,36 @@ func scopedListFilter(r *http.Request, capCode string) (ids []uuid.UUID, ok bool
 	return ids, true
 }
 
+// Read capabilities used by the routes and by the scope checks.
+const (
+	capVrfsRead      = "ipam:vrfs:read"
+	capSubnetsRead   = "ipam:subnets:read"
+	capAddressesRead = "ipam:addresses:read"
+	capFabricsRead   = "ipam:fabrics:read"
+	capSupernetsRead = "ipam:supernets:read"
+)
+
 func (h *Handler) Mount(r chi.Router) {
 	r.Route("/ipam", func(r chi.Router) {
-		r.Get("/vrfs", h.listVrfs)
-		r.Get("/vrfs/{id}", h.getVrf)
-		r.Get("/subnets", h.listSubnets)
-		r.Get("/subnets/{id}", h.getSubnet)
-		r.Get("/subnets/{id}/utilization", h.getSubnetUtilization)
-		r.Get("/addresses", h.listAddresses)
-		r.Get("/addresses/{id}", h.getAddress)
-		r.Get("/fabrics", h.listFabrics)
-		r.Get("/fabrics/{id}", h.getFabric)
-		r.Get("/supernets", h.listSupernets)
-		r.Get("/supernets/{id}", h.getSupernet)
-		r.Get("/supernets/{id}/utilization", h.getSupernetUtilization)
-		r.Get("/free-space/in-subnets", h.getFreeSpaceInSubnets)
-		r.Get("/free-space/prefixes", h.getFreeSpacePrefixes)
-		r.Get("/overlays", h.listOverlays)
-		r.Get("/vnis", h.listVnis)
-		r.Get("/vteps", h.listVteps)
-		r.Get("/vtep-memberships", h.listVtepMemberships)
-		r.Get("/dhcp/servers", h.listDhcpServers)
+		r.With(auth.RequireCapability(capVrfsRead)).Get("/vrfs", h.listVrfs)
+		r.With(auth.RequireCapability(capVrfsRead)).Get("/vrfs/{id}", h.getVrf)
+		r.With(auth.RequireCapability(capSubnetsRead)).Get("/subnets", h.listSubnets)
+		r.With(auth.RequireCapability(capSubnetsRead)).Get("/subnets/{id}", h.getSubnet)
+		r.With(auth.RequireCapability(capSubnetsRead)).Get("/subnets/{id}/utilization", h.getSubnetUtilization)
+		r.With(auth.RequireCapability(capAddressesRead)).Get("/addresses", h.listAddresses)
+		r.With(auth.RequireCapability(capAddressesRead)).Get("/addresses/{id}", h.getAddress)
+		r.With(auth.RequireCapability(capFabricsRead)).Get("/fabrics", h.listFabrics)
+		r.With(auth.RequireCapability(capFabricsRead)).Get("/fabrics/{id}", h.getFabric)
+		r.With(auth.RequireCapability(capSupernetsRead)).Get("/supernets", h.listSupernets)
+		r.With(auth.RequireCapability(capSupernetsRead)).Get("/supernets/{id}", h.getSupernet)
+		r.With(auth.RequireCapability(capSupernetsRead)).Get("/supernets/{id}/utilization", h.getSupernetUtilization)
+		r.With(auth.RequireCapability(capSubnetsRead)).Get("/free-space/in-subnets", h.getFreeSpaceInSubnets)
+		r.With(auth.RequireCapability(capSupernetsRead)).Get("/free-space/prefixes", h.getFreeSpacePrefixes)
+		r.With(auth.RequireCapability("ipam:overlays:read")).Get("/overlays", h.listOverlays)
+		r.With(auth.RequireCapability("ipam:vnis:read")).Get("/vnis", h.listVnis)
+		r.With(auth.RequireCapability("ipam:vteps:read")).Get("/vteps", h.listVteps)
+		r.With(auth.RequireCapability("ipam:vtep-memberships:read")).Get("/vtep-memberships", h.listVtepMemberships)
+		r.With(auth.RequireCapability("ipam:dhcp-servers:read")).Get("/dhcp/servers", h.listDhcpServers)
 		// Bundle endpoint mirrors Python's get_dhcp_server_bundle at
 		// api/ipam.py:1833 — short-circuits on the rerender_dhcp_bundle
 		// cache when present, falls back to live render otherwise.
@@ -272,7 +289,7 @@ func (h *Handler) Mount(r chi.Router) {
 		// operators can grant the heavy collector-facing endpoint
 		// without exposing the rest of the dhcp surface.
 		r.With(auth.RequireCapability("ipam:dhcp-servers:bundle")).Get("/dhcp/servers/{id}/bundle", h.getDhcpServerBundle)
-		r.Get("/vrf-bgp-peers", h.listVrfBgpPeers)
+		r.With(auth.RequireCapability("ipam:vrf-bgp-peers:read")).Get("/vrf-bgp-peers", h.listVrfBgpPeers)
 
 		// ---- Mutations ----
 		// NOTE: PR 42 ports the basic CRUD. CIDR validation, slug
@@ -485,7 +502,7 @@ type vrfsPage = httpx.Page[dbq.Vrf]
 func (h *Handler) listVrfs(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	limit, offset := httpx.PageBounds(q)
-	scopeIds, ok := scopedListFilter(r, "ipam:vrfs:read")
+	scopeIds, ok := scopedListFilter(r, capVrfsRead)
 	if !ok {
 		httpx.JSON(w, http.StatusOK, httpx.EmptyPage[dbq.Vrf](limit, offset))
 		return
@@ -530,6 +547,9 @@ func (h *Handler) getVrf(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, status, msg)
 		return
 	}
+	if !h.enforceFabric(w, r, v.FabricID, capVrfsRead) {
+		return
+	}
 	httpx.JSON(w, http.StatusOK, v)
 }
 
@@ -540,7 +560,7 @@ type subnetsPage = httpx.Page[dbq.ListSubnetsRow]
 func (h *Handler) listSubnets(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	limit, offset := httpx.PageBounds(q)
-	scopeIds, ok := scopedListFilter(r, "ipam:subnets:read")
+	scopeIds, ok := scopedListFilter(r, capSubnetsRead)
 	if !ok {
 		httpx.JSON(w, http.StatusOK, httpx.EmptyPage[dbq.ListSubnetsRow](limit, offset))
 		return
@@ -597,6 +617,9 @@ func (h *Handler) getSubnet(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, status, msg)
 		return
 	}
+	if !h.enforceFabric(w, r, s.FabricID, capSubnetsRead) {
+		return
+	}
 	httpx.JSON(w, http.StatusOK, s)
 }
 
@@ -607,7 +630,7 @@ type addressesPage = httpx.Page[dbq.ListIPAddressesRow]
 func (h *Handler) listAddresses(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	limit, offset := httpx.PageBounds(q)
-	scopeIds, ok := scopedListFilter(r, "ipam:addresses:read")
+	scopeIds, ok := scopedListFilter(r, capAddressesRead)
 	if !ok {
 		httpx.JSON(w, http.StatusOK, httpx.EmptyPage[dbq.ListIPAddressesRow](limit, offset))
 		return
@@ -658,6 +681,12 @@ func (h *Handler) getAddress(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusBadRequest, "id is not a uuid")
 		return
 	}
+	fid, ok := h.lookupFabricID(w, r.Context(), func(ctx context.Context) (uuid.UUID, error) {
+		return h.Q.GetIPAddressFabricID(ctx, id)
+	}, "ip address not found")
+	if !ok || !h.enforceFabric(w, r, fid, capAddressesRead) {
+		return
+	}
 	a, err := h.Q.GetIPAddress(r.Context(), id)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -678,7 +707,7 @@ type fabricsPage = httpx.Page[dbq.Fabric]
 func (h *Handler) listFabrics(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	limit, offset := httpx.PageBounds(q)
-	scopeIds, ok := scopedListFilter(r, "ipam:fabrics:read")
+	scopeIds, ok := scopedListFilter(r, capFabricsRead)
 	if !ok {
 		httpx.JSON(w, http.StatusOK, httpx.EmptyPage[dbq.Fabric](limit, offset))
 		return
@@ -713,6 +742,9 @@ func (h *Handler) getFabric(w http.ResponseWriter, r *http.Request) {
 		}
 		status, msg := httpx.Mapped(err)
 		httpx.Error(w, status, msg)
+		return
+	}
+	if !h.enforceFabric(w, r, f.ID, capFabricsRead) {
 		return
 	}
 	httpx.JSON(w, http.StatusOK, f)
@@ -756,7 +788,7 @@ func (h *Handler) listSupernets(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusBadRequest, "parent_supernet_id is not a uuid or 'null'")
 		return
 	}
-	scopeIds, ok := scopedListFilter(r, "ipam:supernets:read")
+	scopeIds, ok := scopedListFilter(r, capSupernetsRead)
 	if !ok {
 		httpx.JSON(w, http.StatusOK, httpx.EmptyPage[dbq.ListSupernetsRow](limit, offset))
 		return
@@ -815,6 +847,9 @@ func (h *Handler) getSupernet(w http.ResponseWriter, r *http.Request) {
 		}
 		status, msg := httpx.Mapped(err)
 		httpx.Error(w, status, msg)
+		return
+	}
+	if !h.enforceFabric(w, r, s.FabricID, capSupernetsRead) {
 		return
 	}
 	httpx.JSON(w, http.StatusOK, s)

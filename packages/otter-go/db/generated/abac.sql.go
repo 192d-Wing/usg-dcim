@@ -347,6 +347,21 @@ func (q *Queries) GetVniFabricID(ctx context.Context, id uuid.UUID) (uuid.UUID, 
 	return fabric_id, err
 }
 
+const getVrfBgpPeerFabricID = `-- name: GetVrfBgpPeerFabricID :one
+SELECT v.fabric_id
+FROM vrf_bgp_peers p
+JOIN vrfs v ON v.id = p.vrf_id
+WHERE p.id = $1
+`
+
+// vrf_bgp_peers → vrfs → fabric_id.
+func (q *Queries) GetVrfBgpPeerFabricID(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, getVrfBgpPeerFabricID, id)
+	var fabric_id uuid.UUID
+	err := row.Scan(&fabric_id)
+	return fabric_id, err
+}
+
 const getVrfFabricID = `-- name: GetVrfFabricID :one
 
 SELECT fabric_id FROM vrfs WHERE id = $1

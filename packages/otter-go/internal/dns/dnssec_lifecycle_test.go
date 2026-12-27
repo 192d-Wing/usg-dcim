@@ -102,6 +102,7 @@ func (f *fakeLifecycleQ) DeleteDnsKey(_ context.Context, id uuid.UUID) (int64, e
 
 func mountLifecycle(f *fakeLifecycleQ) http.Handler {
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{Q: f}).Mount(r)
 	return r
 }

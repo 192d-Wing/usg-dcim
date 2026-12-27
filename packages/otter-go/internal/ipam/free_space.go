@@ -5,11 +5,8 @@
 // "prefixes" endpoint answers "find me a /24 inside this supernet
 // that isn't already a subnet."
 //
-// ABAC parity note: the Python handlers require
-// ipam:subnets:read / ipam:supernets:read but don't apply
-// scope_filtered_fabric_ids. To preserve cross-backend behavior
-// the Go ports match that exactly — if/when Python tightens the
-// scope filter, port the same change here.
+// ABAC: both filter on the caller's fabric scope for
+// ipam:subnets:read / ipam:supernets:read.
 package ipam
 
 import (
@@ -21,6 +18,7 @@ import (
 	"github.com/google/uuid"
 
 	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
+	"github.com/usg-dcim/packages/otter-go/internal/auth"
 	"github.com/usg-dcim/packages/otter-go/internal/httpx"
 )
 
@@ -72,7 +70,10 @@ func familyMatches(prefix string, family string) bool {
 
 func (h *Handler) getFreeSpaceInSubnets(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	params := dbq.ListSubnetsForFreeSpaceParams{}
+	// An empty non-nil set (scoped, but to no fabric) matches no rows.
+	p, _ := auth.From(r.Context())
+	scopeIDs, _ := auth.ScopedFabricFilter(p, capSubnetsRead)
+	params := dbq.ListSubnetsForFreeSpaceParams{ScopeFabricIds: scopeIDs}
 	if v := q.Get("fabric_id"); v != "" {
 		id, err := uuid.Parse(v)
 		if err != nil {
@@ -232,7 +233,10 @@ func (h *Handler) getFreeSpacePrefixes(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusBadRequest, "prefix_size must be between 1 and 128")
 		return
 	}
-	params := dbq.ListSupernetsForCarverParams{}
+	// An empty non-nil set (scoped, but to no fabric) matches no rows.
+	p, _ := auth.From(r.Context())
+	scopeIDs, _ := auth.ScopedFabricFilter(p, capSupernetsRead)
+	params := dbq.ListSupernetsForCarverParams{ScopeFabricIds: scopeIDs}
 	if v := q.Get("fabric_id"); v != "" {
 		id, err := uuid.Parse(v)
 		if err != nil {

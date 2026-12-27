@@ -30,6 +30,7 @@ import (
 	"github.com/usg-dcim/packages/otter-go/internal/audit"
 	"github.com/usg-dcim/packages/otter-go/internal/auth"
 	"github.com/usg-dcim/packages/otter-go/internal/httpx"
+	"github.com/usg-dcim/packages/otter-go/internal/links"
 )
 
 // enforceFabric resolves the caller's Principal and refuses with 403 if
@@ -56,6 +57,17 @@ func (h *Handler) enforceSite(w http.ResponseWriter, r *http.Request, siteID uui
 		return false
 	}
 	return true
+}
+
+// enforceServer guards the endpoints a site's DNS collector calls. The
+// server belongs to a fabric and a site, so a caller scoped to either one
+// may use it: a collector token limited to its own site must still work.
+func (h *Handler) enforceServer(w http.ResponseWriter, r *http.Request, fabricID, siteID uuid.UUID, capCode string) bool {
+	p, _ := auth.From(r.Context())
+	if auth.EnforceFabricScope(p, fabricID, capCode) == nil {
+		return true
+	}
+	return h.enforceSite(w, r, siteID, capCode)
 }
 
 // lookupFabricID runs a slim parent-fabric lookup and converts
@@ -118,6 +130,9 @@ func (h *Handler) createZone(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !h.enforceFabric(w, r, req.FabricID, "dns:zones:create") {
+		return
+	}
+	if !links.OK(w, links.Site(r.Context(), h.Q, req.SiteID, "dns:zones:create", capSitesRead)) {
 		return
 	}
 	if req.SoaMname == "" {
@@ -264,6 +279,12 @@ type recordCreateReq struct {
 	Description   *string         `json:"description"`
 }
 
+func (h *Handler) checkRecordLinks(w http.ResponseWriter, r *http.Request, fabricID uuid.UUID, viewID, healthCheckID *uuid.UUID) bool {
+	return links.OK(w,
+		links.Fabric(r.Context(), viewID, fabricID, "view", h.Q.GetDnsViewFabricID),
+		links.Fabric(r.Context(), healthCheckID, fabricID, "health check", h.Q.GetDnsHealthCheckFabricID))
+}
+
 func (h *Handler) createRecord(w http.ResponseWriter, r *http.Request) {
 	var req recordCreateReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil ||
@@ -285,6 +306,9 @@ func (h *Handler) createRecord(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := validateRecordData(req.Type, req.Data); err != nil {
 		httpx.Error(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !h.checkRecordLinks(w, r, zone.FabricID, req.ViewID, req.HealthCheckID) {
 		return
 	}
 	out, err := h.Q.CreateDnsRecord(r.Context(), dbq.CreateDnsRecordParams{
@@ -371,6 +395,9 @@ func (h *Handler) updateRecord(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusUnprocessableEntity, errZoneFrozen.Error())
 		return
 	}
+	if !h.checkRecordLinks(w, r, fid, req.ViewID, req.HealthCheckID) {
+		return
+	}
 	out, err := h.Q.UpdateDnsRecord(r.Context(), dbq.UpdateDnsRecordParams{
 		ID: id, Name: req.Name,
 		TTLSet: req.ttlSet, TTL: req.TTL,
@@ -445,6 +472,11 @@ func (h *Handler) createServer(w http.ResponseWriter, r *http.Request) {
 	if req.Enabled != nil {
 		enabled = *req.Enabled
 	}
+	if !links.OK(w,
+		links.Fabric(r.Context(), req.AnycastGroupID, req.FabricID, "anycast group", h.Q.GetAnycastGroupFabricID),
+		links.Site(r.Context(), h.Q, &req.SiteID, "dns:servers:create", capSitesRead)) {
+		return
+	}
 	out, err := h.Q.CreateDnsServerRow(r.Context(), dbq.CreateDnsServerRowParams{
 		Name: req.Name, SiteID: req.SiteID, FabricID: req.FabricID,
 		Role: req.Role, UnicastIP: req.UnicastIP, Enabled: enabled,
@@ -504,6 +536,9 @@ func (h *Handler) updateServer(w http.ResponseWriter, r *http.Request) {
 	var req serverUpdateReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		httpx.Error(w, http.StatusBadRequest, "bad request body")
+		return
+	}
+	if !links.OK(w, links.Fabric(r.Context(), req.AnycastGroupID, fid, "anycast group", h.Q.GetAnycastGroupFabricID)) {
 		return
 	}
 	out, err := h.Q.UpdateDnsServerRow(r.Context(), dbq.UpdateDnsServerRowParams{
@@ -1658,11 +1693,8 @@ func (h *Handler) createAnycastBinding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Anycast bindings link a fabric-rooted dns_server to a site-rooted
-	// bgp_peer. PR 58 enforces on the fabric side via the dns_server's
-	// fabric_id — that's the scope a binding-mutating principal needs to
-	// own. (A cross-fabric/cross-site combination is rejected by the
-	// existing uq_anycast_binding constraint and downstream renderer
-	// validation; bgp-peer-side site scope is not double-checked here.)
+	// bgp_peer: the caller needs the server's fabric, and a scoped caller
+	// has to be able to see the peer.
 	fid, ok := h.lookupFabricID(w, r.Context(), func(ctx context.Context) (uuid.UUID, error) {
 		return h.Q.GetDnsServerFabricID(ctx, req.DnsServerID)
 	}, "dns server not found")
@@ -1670,6 +1702,10 @@ func (h *Handler) createAnycastBinding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !h.enforceFabric(w, r, fid, "dns:anycast-bindings:create") {
+		return
+	}
+	if !links.OK(w, links.SiteOf(r.Context(), h.Q, &req.BgpPeerID, "dns:anycast-bindings:create",
+		"dns:bgp-peers:read", h.Q.GetBgpPeerSiteID)) {
 		return
 	}
 	out, err := h.Q.CreateAnycastBinding(r.Context(), dbq.CreateAnycastBindingParams{

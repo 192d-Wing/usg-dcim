@@ -16,10 +16,16 @@ import (
 const countAnycastGroupsForDashboard = `-- name: CountAnycastGroupsForDashboard :one
 SELECT count(*)::bigint FROM anycast_groups
 WHERE ($1::uuid IS NULL OR fabric_id = $1)
+  AND ($2::uuid[] IS NULL OR fabric_id = ANY($2::uuid[]))
 `
 
-func (q *Queries) CountAnycastGroupsForDashboard(ctx context.Context, fabricID *uuid.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countAnycastGroupsForDashboard, fabricID)
+type CountAnycastGroupsForDashboardParams struct {
+	FabricID       *uuid.UUID  `json:"fabric_id"`
+	ScopeFabricIds []uuid.UUID `json:"scope_fabric_ids"`
+}
+
+func (q *Queries) CountAnycastGroupsForDashboard(ctx context.Context, arg CountAnycastGroupsForDashboardParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countAnycastGroupsForDashboard, arg.FabricID, arg.ScopeFabricIds)
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
@@ -1444,7 +1450,13 @@ SELECT id, name, site_id, fabric_id, role::text AS role, host(unicast_ip) AS uni
        created_at, updated_at
 FROM dns_servers
 WHERE ($1::uuid IS NULL OR fabric_id = $1)
+  AND ($2::uuid[] IS NULL OR fabric_id = ANY($2::uuid[]))
 `
+
+type ListDnsServersForDashboardParams struct {
+	FabricID       *uuid.UUID  `json:"fabric_id"`
+	ScopeFabricIds []uuid.UUID `json:"scope_fabric_ids"`
+}
 
 type ListDnsServersForDashboardRow struct {
 	ID               uuid.UUID  `json:"id"`
@@ -1464,8 +1476,8 @@ type ListDnsServersForDashboardRow struct {
 	UpdatedAt        time.Time  `json:"updated_at"`
 }
 
-func (q *Queries) ListDnsServersForDashboard(ctx context.Context, fabricID *uuid.UUID) ([]ListDnsServersForDashboardRow, error) {
-	rows, err := q.db.Query(ctx, listDnsServersForDashboard, fabricID)
+func (q *Queries) ListDnsServersForDashboard(ctx context.Context, arg ListDnsServersForDashboardParams) ([]ListDnsServersForDashboardRow, error) {
+	rows, err := q.db.Query(ctx, listDnsServersForDashboard, arg.FabricID, arg.ScopeFabricIds)
 	if err != nil {
 		return nil, err
 	}
@@ -1505,7 +1517,13 @@ SELECT id, name, kind::text AS kind, fabric_id, site_id, signed,
        nsec3_iterations
 FROM dns_zones
 WHERE ($1::uuid IS NULL OR fabric_id = $1)
+  AND ($2::uuid[] IS NULL OR fabric_id = ANY($2::uuid[]))
 `
+
+type ListDnsZonesForDashboardParams struct {
+	FabricID       *uuid.UUID  `json:"fabric_id"`
+	ScopeFabricIds []uuid.UUID `json:"scope_fabric_ids"`
+}
 
 type ListDnsZonesForDashboardRow struct {
 	ID              uuid.UUID  `json:"id"`
@@ -1517,8 +1535,8 @@ type ListDnsZonesForDashboardRow struct {
 	Nsec3Iterations int32      `json:"nsec3_iterations"`
 }
 
-func (q *Queries) ListDnsZonesForDashboard(ctx context.Context, fabricID *uuid.UUID) ([]ListDnsZonesForDashboardRow, error) {
-	rows, err := q.db.Query(ctx, listDnsZonesForDashboard, fabricID)
+func (q *Queries) ListDnsZonesForDashboard(ctx context.Context, arg ListDnsZonesForDashboardParams) ([]ListDnsZonesForDashboardRow, error) {
+	rows, err := q.db.Query(ctx, listDnsZonesForDashboard, arg.FabricID, arg.ScopeFabricIds)
 	if err != nil {
 		return nil, err
 	}
