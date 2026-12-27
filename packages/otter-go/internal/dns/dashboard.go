@@ -249,11 +249,11 @@ func (h *Handler) dnsDashboard(w http.ResponseWriter, r *http.Request) {
 			serverIDs = append(serverIDs, s.ID)
 		}
 		if len(serverIDs) == 0 {
-			// Empty scope — short-circuit to an empty dashboard so
-			// the response shape stays valid.
+			// No servers, so no samples to read. Zones and anycast
+			// groups can still exist and are counted.
 			httpx.JSON(w, http.StatusOK, dashboardResponse{
 				GeneratedAt: now, WindowMinutes: minutes,
-				Overall: dashGlobal{Engines: map[string]int{}},
+				Overall: buildGlobalKPIs(nil, servers, zones, nil, agCount, minutes),
 				Series:  []dashSeriesPoint{},
 				BySite:  []dashSitePanel{},
 				ServerHealth: []dashServerHealth{},

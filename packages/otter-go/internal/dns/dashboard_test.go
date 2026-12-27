@@ -267,7 +267,10 @@ func TestDashboard_FabricScopeEmptyServersShortCircuits(t *testing.T) {
 	// fabric_id set + no matching servers → empty dashboard, no
 	// samples query.
 	fid := uuid.New()
-	f := &fakeDashboardQ{} // servers list is empty
+	f := &fakeDashboardQ{ // servers list is empty
+		zones:   []dbq.ListDnsZonesForDashboardRow{{Signed: true}, {}},
+		agCount: 3,
+	}
 	req := httptest.NewRequest("GET", "/dns/dashboard?fabric_id="+fid.String(), nil)
 	p := auth.Principal{Capabilities: []string{"*"}}
 	req = req.WithContext(auth.WithPrincipal(req.Context(), p))
@@ -280,6 +283,15 @@ func TestDashboard_FabricScopeEmptyServersShortCircuits(t *testing.T) {
 	_ = json.NewDecoder(rec.Body).Decode(&resp)
 	if resp.Overall.ServersTotal != 0 {
 		t.Errorf("ServersTotal should be 0 in empty scope")
+	}
+	// The UI prints both counts, so a missing key shows as "undefined".
+	for _, engine := range []string{"coredns", "hickory"} {
+		if n, ok := resp.Overall.Engines[engine]; !ok || n != 0 {
+			t.Errorf("engines[%s] = %d, present %v; want 0", engine, n, ok)
+		}
+	}
+	if o := resp.Overall; o.ZonesTotal != 2 || o.ZonesSigned != 1 || o.AnycastGroups != 3 {
+		t.Errorf("zones %d (%d signed), anycast %d; want 2 (1), 3", o.ZonesTotal, o.ZonesSigned, o.AnycastGroups)
 	}
 }
 
