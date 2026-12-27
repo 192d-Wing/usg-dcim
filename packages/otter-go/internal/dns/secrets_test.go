@@ -52,40 +52,55 @@ func (q *keyStoreQ) CreateDnsKey(_ context.Context, a dbq.CreateDnsKeyParams) (d
 	return k, nil
 }
 
-func TestPrivateKeysAreStoredEncrypted(t *testing.T) {
-	q, secrets, zoneID := &keyStoreQ{}, testSecrets(t), uuid.New()
-	post := func(s auth.FernetConfig, path string) int {
-		r := chi.NewRouter()
-		(&Handler{Q: q, Secrets: s}).Mount(r)
-		req := httptest.NewRequest("POST", "/dns/zones/"+zoneID.String()+path, nil)
-		req = req.WithContext(auth.WithPrincipal(req.Context(), auth.Principal{Capabilities: []string{"*"}}))
-		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, req)
-		return rec.Code
-	}
+func (q *keyStoreQ) post(s auth.FernetConfig, zoneID uuid.UUID, path string) int {
+	r := chi.NewRouter()
+	(&Handler{Q: q, Secrets: s}).Mount(r)
+	req := httptest.NewRequest("POST", "/dns/zones/"+zoneID.String()+path, nil)
+	req = req.WithContext(auth.WithPrincipal(req.Context(), auth.Principal{Capabilities: []string{"*"}}))
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	return rec.Code
+}
+
+// signedZone enables DNSSEC on a zone and rotates its ZSK once.
+func signedZone(t *testing.T, secrets auth.FernetConfig) (*keyStoreQ, uuid.UUID) {
+	t.Helper()
+	q, zoneID := &keyStoreQ{}, uuid.New()
 	for _, path := range []string{"/enable-dnssec", "/rotate-key/zsk"} {
-		if code := post(secrets, path); code != http.StatusOK {
+		if code := q.post(secrets, zoneID, path); code != http.StatusOK {
 			t.Fatalf("%s: got %d", path, code)
 		}
 	}
 	if len(q.keys) != 3 {
 		t.Fatalf("%d keys, want ksk + 2 zsk", len(q.keys))
 	}
+	return q, zoneID
+}
+
+func TestPrivateKeysAreStoredEncrypted(t *testing.T) {
+	secrets := testSecrets(t)
+	q, _ := signedZone(t, secrets)
 	for _, k := range q.keys {
 		if strings.Contains(k.PrivatePem, "PRIVATE KEY") || !secrets.Current(k.PrivatePem) {
 			t.Errorf("%s stored as %.20q", k.Role, k.PrivatePem)
 		}
 	}
+}
 
-	// A process with no secret, or another one, must not add a key the
-	// others can't read or that sits in plaintext.
+// A process with no secret, or another one, must not add a key the
+// others can't read or that sits in plaintext.
+func TestRotationNeedsTheCurrentSecret(t *testing.T) {
+	q, zoneID := signedZone(t, testSecrets(t))
 	for name, s := range map[string]auth.FernetConfig{"no secret": {}, "other secret": testSecrets(t)} {
-		if code := post(s, "/rotate-key/zsk"); code != http.StatusInternalServerError || len(q.keys) != 3 {
+		if code := q.post(s, zoneID, "/rotate-key/zsk"); code != http.StatusInternalServerError || len(q.keys) != 3 {
 			t.Errorf("%s: got %d with %d keys", name, code, len(q.keys))
 		}
 	}
+}
 
-	// The bundle's key files come out decrypted.
+func TestBundleDecryptsPrivateKeys(t *testing.T) {
+	secrets := testSecrets(t)
+	q, zoneID := signedZone(t, secrets)
 	zones := []dbq.DnsZone{{ID: zoneID, Name: "z.example.", Signed: true}}
 	out, err := loadDnssecArtifacts(context.Background(), &dnssecFakeQ{keys: q.keys}, zones, secrets)
 	if err != nil {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 
@@ -32,6 +33,43 @@ func TestEncryptDnssecKeysNeedsASecret(t *testing.T) {
 	}
 }
 
+func secretConfig(t *testing.T, secret string) auth.FernetConfig {
+	t.Helper()
+	cfg, err := auth.ParseFernetKey(secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+// storedPems returns every stored key in key_tag order, and how many
+// conversions were audited.
+func storedPems(t *testing.T, pool *pgxpool.Pool) (pems []string, audits int) {
+	t.Helper()
+	if err := pool.QueryRow(context.Background(), `SELECT
+		(SELECT array_agg(private_pem ORDER BY key_tag) FROM dns_keys),
+		(SELECT count(*) FROM audit_log WHERE action = 'dns_key.encrypt_at_rest')`).Scan(&pems, &audits); err != nil {
+		t.Fatal(err)
+	}
+	return pems, audits
+}
+
+// insertKeys stores one key per PEM. Only the key rows matter to the
+// command, so it skips building a fabric and zones.
+func insertKeys(t *testing.T, pool *pgxpool.Pool, pems ...string) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := pool.Exec(ctx, `ALTER TABLE dns_keys DROP CONSTRAINT IF EXISTS dns_keys_zone_id_fkey`); err != nil {
+		t.Fatal(err)
+	}
+	for tag, pem := range pems {
+		if _, err := pool.Exec(ctx, `INSERT INTO dns_keys (id, zone_id, role, algorithm, private_pem, public_key_b64, key_tag, active_from, created_at, updated_at)
+			VALUES (gen_random_uuid(), gen_random_uuid(), 'zsk', 'ed25519', $1, 'AAAA', $2, now(), now(), now())`, pem, tag); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestEncryptDnssecKeys_Live(t *testing.T) {
 	ctx := context.Background()
 	dsn := emptyDatabase(t)
@@ -41,79 +79,47 @@ func TestEncryptDnssecKeys_Live(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	exec := func(sql string, args ...any) {
-		t.Helper()
-		if _, err := pool.Exec(ctx, sql, args...); err != nil {
-			t.Fatal(err)
-		}
-	}
 	var logs bytes.Buffer
 	run := func(secret string) error {
 		return runEncryptDnssecKeys(ctx, dsn, secret, slog.New(slog.NewJSONHandler(&logs, nil)))
 	}
-	pems := func() []string {
+	// check compares the stored rows and the number of audited runs.
+	check := func(step string, want []string, wantAudits int) {
 		t.Helper()
-		var out []string
-		if err := pool.QueryRow(ctx, `SELECT array_agg(private_pem ORDER BY key_tag) FROM dns_keys`).Scan(&out); err != nil {
-			t.Fatal(err)
+		if got, audits := storedPems(t, pool); !slices.Equal(got, want) || audits != wantAudits {
+			t.Fatalf("%s: rows %v, %d audits; want %v, %d", step, got, audits, want, wantAudits)
 		}
-		return out
-	}
-	audits := func() (n int) {
-		t.Helper()
-		if err := pool.QueryRow(ctx, `SELECT count(*) FROM audit_log WHERE action = 'dns_key.encrypt_at_rest'`).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return n
 	}
 
 	oldSecret, secret := newSecret(t), newSecret(t)
-	oldCfg, err := auth.ParseFernetKey(oldSecret)
+	underOld, err := secretConfig(t, oldSecret).Encrypt("PEM-2")
 	if err != nil {
 		t.Fatal(err)
 	}
-	underOld, err := oldCfg.Encrypt("PEM-2")
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Only the key rows matter here, so skip building a fabric and zones.
-	exec(`ALTER TABLE dns_keys DROP CONSTRAINT IF EXISTS dns_keys_zone_id_fkey`)
-	for tag, pem := range map[int]string{1: "PEM-1", 2: underOld} {
-		exec(`INSERT INTO dns_keys (id, zone_id, role, algorithm, private_pem, public_key_b64, key_tag, active_from, created_at, updated_at)
-			VALUES (gen_random_uuid(), gen_random_uuid(), 'zsk', 'ed25519', $1, 'AAAA', $2, now(), now(), now())`, pem, tag)
-	}
+	insertKeys(t, pool, "PEM-1", underOld)
 
 	// Without the old secret one row can't be read: nothing may change.
 	if err := run(secret); err == nil {
 		t.Fatal("unreadable key accepted")
 	}
-	if got := pems(); got[0] != "PEM-1" || got[1] != underOld || audits() != 0 {
-		t.Fatalf("failed run changed rows: %v", got)
-	}
+	check("failed run", []string{"PEM-1", underOld}, 0)
 
 	if err := run(secret + "," + oldSecret); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := auth.ParseFernetKey(secret)
-	if err != nil {
-		t.Fatal(err)
-	}
-	after := pems()
+	after, _ := storedPems(t, pool)
+	cfg := secretConfig(t, secret)
 	for i, want := range []string{"PEM-1", "PEM-2"} {
-		if got, err := cfg.Decrypt(after[i]); err != nil || got != want || strings.Contains(after[i], "PEM-") {
+		if got, err := cfg.Decrypt(after[i]); err != nil || got != want || !cfg.Current(after[i]) {
 			t.Errorf("row %d: stored %q, decrypts to %q, %v", i, after[i], got, err)
 		}
 	}
-	if audits() != 1 {
-		t.Errorf("audit rows = %d, want 1", audits())
-	}
+	check("converted", after, 1)
 
 	if err := run(secret); err != nil {
 		t.Fatal(err)
 	}
-	if got := pems(); got[0] != after[0] || got[1] != after[1] || audits() != 1 {
-		t.Error("second run changed something")
-	}
+	check("second run", after, 1)
 	if strings.Contains(logs.String(), "PEM-") || strings.Contains(logs.String(), secret) {
 		t.Errorf("logs contain key material: %s", logs.String())
 	}
