@@ -17,6 +17,11 @@ import (
 
 const badBody = "bad request body"
 
+const (
+	msgNoBuilding = "building not found"
+	msgNoRoom     = "room not found"
+)
+
 type buildingReq struct {
 	SiteID uuid.UUID `json:"site_id"`
 	Name   string    `json:"name"`
@@ -82,7 +87,7 @@ func (h *Handler) createRoom(w http.ResponseWriter, r *http.Request) {
 	building, err := h.Q.GetBuilding(r.Context(), req.BuildingID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			httpx.Error(w, http.StatusNotFound, "building not found")
+			httpx.Error(w, http.StatusNotFound, msgNoBuilding)
 			return
 		}
 		writeMapped(w, err)
@@ -122,7 +127,7 @@ func (h *Handler) createRow(w http.ResponseWriter, r *http.Request) {
 	siteID, err := h.Q.SiteIDForRoom(r.Context(), req.RoomID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			httpx.Error(w, http.StatusNotFound, "room not found")
+			httpx.Error(w, http.StatusNotFound, msgNoRoom)
 			return
 		}
 		writeMapped(w, err)
@@ -244,7 +249,7 @@ func (h *Handler) updateBuilding(w http.ResponseWriter, r *http.Request) {
 	existing, err := h.Q.GetBuilding(r.Context(), id)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			httpx.Error(w, http.StatusNotFound, "building not found")
+			httpx.Error(w, http.StatusNotFound, msgNoBuilding)
 			return
 		}
 		writeMapped(w, err)
@@ -281,7 +286,7 @@ func (h *Handler) deleteBuilding(w http.ResponseWriter, r *http.Request) {
 	existing, err := h.Q.GetBuilding(r.Context(), id)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			httpx.Error(w, http.StatusNotFound, "building not found")
+			httpx.Error(w, http.StatusNotFound, msgNoBuilding)
 			return
 		}
 		writeMapped(w, err)
@@ -312,7 +317,7 @@ func (h *Handler) updateRoom(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, err := h.Q.GetRoom(r.Context(), id); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			httpx.Error(w, http.StatusNotFound, "room not found")
+			httpx.Error(w, http.StatusNotFound, msgNoRoom)
 			return
 		}
 		writeMapped(w, err)
@@ -359,7 +364,7 @@ func (h *Handler) deleteRoom(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, err := h.Q.GetRoom(r.Context(), id); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			httpx.Error(w, http.StatusNotFound, "room not found")
+			httpx.Error(w, http.StatusNotFound, msgNoRoom)
 			return
 		}
 		writeMapped(w, err)

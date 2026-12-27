@@ -75,13 +75,7 @@ func (h *Handler) connect(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, status, msg)
 		return
 	}
-	pdu, err := h.Q.GetPduAsset(r.Context(), outlet.PduAssetID)
-	if err != nil {
-		httpx.WriteMapped(w, err)
-		return
-	}
-	// Both ends: the PDU that supplies the power and the asset that draws it.
-	if !h.sitesInScope(w, r, capOutletsCreate, pdu.SiteID, asset.SiteID) {
+	if !h.outletInScope(w, r, capOutletsCreate, outlet, asset.SiteID) {
 		return
 	}
 
@@ -161,16 +155,9 @@ func (h *Handler) disconnect(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteMapped(w, err)
 		return
 	}
-	pdu, err := h.Q.GetPduAsset(r.Context(), outlet.PduAssetID)
-	if err != nil {
-		httpx.WriteMapped(w, err)
-		return
-	}
-	sites := []uuid.UUID{pdu.SiteID}
-	if assetErr == nil {
-		sites = append(sites, asset.SiteID)
-	}
-	if !h.sitesInScope(w, r, capOutletsDelete, sites...) {
+	// When the asset is gone its SiteID is uuid.Nil, which the scope
+	// check skips.
+	if !h.outletInScope(w, r, capOutletsDelete, outlet, asset.SiteID) {
 		return
 	}
 	if err := h.Q.DeleteOutletConnection(r.Context(), outletID); err != nil {

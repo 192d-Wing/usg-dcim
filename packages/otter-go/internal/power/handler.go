@@ -82,6 +82,18 @@ func (h *Handler) sitesInScope(w http.ResponseWriter, r *http.Request, capCode s
 	return true
 }
 
+// outletInScope checks both ends of a connection: the site of the PDU
+// that supplies the power and loadSite, that of the asset drawing it.
+// It writes the error response when it returns false.
+func (h *Handler) outletInScope(w http.ResponseWriter, r *http.Request, capCode string, outlet dbq.Outlet, loadSite uuid.UUID) bool {
+	pdu, err := h.Q.GetPduAsset(r.Context(), outlet.PduAssetID)
+	if err != nil {
+		httpx.WriteMapped(w, err)
+		return false
+	}
+	return h.sitesInScope(w, r, capCode, pdu.SiteID, loadSite)
+}
+
 // outletWithConn matches the Python OutletOut.connected sub-object
 // shape so finch parses identically through the cutover.
 type connectedInfo struct {
