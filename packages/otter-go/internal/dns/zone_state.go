@@ -159,7 +159,7 @@ func (h *Handler) previewZone(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, status, msg)
 		return
 	}
-	if !h.enforceFabric(w, r, zone.FabricID, "dns:zones:read") {
+	if !h.enforceFabric(w, r, zone.FabricID, capZonesRead) {
 		return
 	}
 	records, err := h.Q.ListAllRecordsInZone(r.Context(), id)

@@ -152,7 +152,7 @@ func (h *Handler) listServerMetrics(w http.ResponseWriter, r *http.Request) {
 		mapErr(w, err, "server not found")
 		return
 	}
-	if !h.enforceFabric(w, r, server.FabricID, "dns:servers:read") {
+	if !h.enforceFabric(w, r, server.FabricID, capServersRead) {
 		return
 	}
 	cutoff := time.Now().UTC().Add(-time.Duration(minutes) * time.Minute)

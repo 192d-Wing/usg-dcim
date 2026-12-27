@@ -252,22 +252,31 @@ func scopedListFilter(r *http.Request, capCode string) (ids []uuid.UUID, ok bool
 	return ids, true
 }
 
+// Read capabilities used by the routes and by the scope checks.
+const (
+	capVrfsRead      = "ipam:vrfs:read"
+	capSubnetsRead   = "ipam:subnets:read"
+	capAddressesRead = "ipam:addresses:read"
+	capFabricsRead   = "ipam:fabrics:read"
+	capSupernetsRead = "ipam:supernets:read"
+)
+
 func (h *Handler) Mount(r chi.Router) {
 	r.Route("/ipam", func(r chi.Router) {
-		r.With(auth.RequireCapability("ipam:vrfs:read")).Get("/vrfs", h.listVrfs)
-		r.With(auth.RequireCapability("ipam:vrfs:read")).Get("/vrfs/{id}", h.getVrf)
-		r.With(auth.RequireCapability("ipam:subnets:read")).Get("/subnets", h.listSubnets)
-		r.With(auth.RequireCapability("ipam:subnets:read")).Get("/subnets/{id}", h.getSubnet)
-		r.With(auth.RequireCapability("ipam:subnets:read")).Get("/subnets/{id}/utilization", h.getSubnetUtilization)
-		r.With(auth.RequireCapability("ipam:addresses:read")).Get("/addresses", h.listAddresses)
-		r.With(auth.RequireCapability("ipam:addresses:read")).Get("/addresses/{id}", h.getAddress)
-		r.With(auth.RequireCapability("ipam:fabrics:read")).Get("/fabrics", h.listFabrics)
-		r.With(auth.RequireCapability("ipam:fabrics:read")).Get("/fabrics/{id}", h.getFabric)
-		r.With(auth.RequireCapability("ipam:supernets:read")).Get("/supernets", h.listSupernets)
-		r.With(auth.RequireCapability("ipam:supernets:read")).Get("/supernets/{id}", h.getSupernet)
-		r.With(auth.RequireCapability("ipam:supernets:read")).Get("/supernets/{id}/utilization", h.getSupernetUtilization)
-		r.With(auth.RequireCapability("ipam:subnets:read")).Get("/free-space/in-subnets", h.getFreeSpaceInSubnets)
-		r.With(auth.RequireCapability("ipam:supernets:read")).Get("/free-space/prefixes", h.getFreeSpacePrefixes)
+		r.With(auth.RequireCapability(capVrfsRead)).Get("/vrfs", h.listVrfs)
+		r.With(auth.RequireCapability(capVrfsRead)).Get("/vrfs/{id}", h.getVrf)
+		r.With(auth.RequireCapability(capSubnetsRead)).Get("/subnets", h.listSubnets)
+		r.With(auth.RequireCapability(capSubnetsRead)).Get("/subnets/{id}", h.getSubnet)
+		r.With(auth.RequireCapability(capSubnetsRead)).Get("/subnets/{id}/utilization", h.getSubnetUtilization)
+		r.With(auth.RequireCapability(capAddressesRead)).Get("/addresses", h.listAddresses)
+		r.With(auth.RequireCapability(capAddressesRead)).Get("/addresses/{id}", h.getAddress)
+		r.With(auth.RequireCapability(capFabricsRead)).Get("/fabrics", h.listFabrics)
+		r.With(auth.RequireCapability(capFabricsRead)).Get("/fabrics/{id}", h.getFabric)
+		r.With(auth.RequireCapability(capSupernetsRead)).Get("/supernets", h.listSupernets)
+		r.With(auth.RequireCapability(capSupernetsRead)).Get("/supernets/{id}", h.getSupernet)
+		r.With(auth.RequireCapability(capSupernetsRead)).Get("/supernets/{id}/utilization", h.getSupernetUtilization)
+		r.With(auth.RequireCapability(capSubnetsRead)).Get("/free-space/in-subnets", h.getFreeSpaceInSubnets)
+		r.With(auth.RequireCapability(capSupernetsRead)).Get("/free-space/prefixes", h.getFreeSpacePrefixes)
 		r.With(auth.RequireCapability("ipam:overlays:read")).Get("/overlays", h.listOverlays)
 		r.With(auth.RequireCapability("ipam:vnis:read")).Get("/vnis", h.listVnis)
 		r.With(auth.RequireCapability("ipam:vteps:read")).Get("/vteps", h.listVteps)
@@ -493,7 +502,7 @@ type vrfsPage = httpx.Page[dbq.Vrf]
 func (h *Handler) listVrfs(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	limit, offset := httpx.PageBounds(q)
-	scopeIds, ok := scopedListFilter(r, "ipam:vrfs:read")
+	scopeIds, ok := scopedListFilter(r, capVrfsRead)
 	if !ok {
 		httpx.JSON(w, http.StatusOK, httpx.EmptyPage[dbq.Vrf](limit, offset))
 		return
@@ -538,7 +547,7 @@ func (h *Handler) getVrf(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, status, msg)
 		return
 	}
-	if !h.enforceFabric(w, r, v.FabricID, "ipam:vrfs:read") {
+	if !h.enforceFabric(w, r, v.FabricID, capVrfsRead) {
 		return
 	}
 	httpx.JSON(w, http.StatusOK, v)
@@ -551,7 +560,7 @@ type subnetsPage = httpx.Page[dbq.ListSubnetsRow]
 func (h *Handler) listSubnets(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	limit, offset := httpx.PageBounds(q)
-	scopeIds, ok := scopedListFilter(r, "ipam:subnets:read")
+	scopeIds, ok := scopedListFilter(r, capSubnetsRead)
 	if !ok {
 		httpx.JSON(w, http.StatusOK, httpx.EmptyPage[dbq.ListSubnetsRow](limit, offset))
 		return
@@ -608,7 +617,7 @@ func (h *Handler) getSubnet(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, status, msg)
 		return
 	}
-	if !h.enforceFabric(w, r, s.FabricID, "ipam:subnets:read") {
+	if !h.enforceFabric(w, r, s.FabricID, capSubnetsRead) {
 		return
 	}
 	httpx.JSON(w, http.StatusOK, s)
@@ -621,7 +630,7 @@ type addressesPage = httpx.Page[dbq.ListIPAddressesRow]
 func (h *Handler) listAddresses(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	limit, offset := httpx.PageBounds(q)
-	scopeIds, ok := scopedListFilter(r, "ipam:addresses:read")
+	scopeIds, ok := scopedListFilter(r, capAddressesRead)
 	if !ok {
 		httpx.JSON(w, http.StatusOK, httpx.EmptyPage[dbq.ListIPAddressesRow](limit, offset))
 		return
@@ -675,7 +684,7 @@ func (h *Handler) getAddress(w http.ResponseWriter, r *http.Request) {
 	fid, ok := h.lookupFabricID(w, r.Context(), func(ctx context.Context) (uuid.UUID, error) {
 		return h.Q.GetIPAddressFabricID(ctx, id)
 	}, "ip address not found")
-	if !ok || !h.enforceFabric(w, r, fid, "ipam:addresses:read") {
+	if !ok || !h.enforceFabric(w, r, fid, capAddressesRead) {
 		return
 	}
 	a, err := h.Q.GetIPAddress(r.Context(), id)
@@ -698,7 +707,7 @@ type fabricsPage = httpx.Page[dbq.Fabric]
 func (h *Handler) listFabrics(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	limit, offset := httpx.PageBounds(q)
-	scopeIds, ok := scopedListFilter(r, "ipam:fabrics:read")
+	scopeIds, ok := scopedListFilter(r, capFabricsRead)
 	if !ok {
 		httpx.JSON(w, http.StatusOK, httpx.EmptyPage[dbq.Fabric](limit, offset))
 		return
@@ -735,7 +744,7 @@ func (h *Handler) getFabric(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, status, msg)
 		return
 	}
-	if !h.enforceFabric(w, r, f.ID, "ipam:fabrics:read") {
+	if !h.enforceFabric(w, r, f.ID, capFabricsRead) {
 		return
 	}
 	httpx.JSON(w, http.StatusOK, f)
@@ -779,7 +788,7 @@ func (h *Handler) listSupernets(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusBadRequest, "parent_supernet_id is not a uuid or 'null'")
 		return
 	}
-	scopeIds, ok := scopedListFilter(r, "ipam:supernets:read")
+	scopeIds, ok := scopedListFilter(r, capSupernetsRead)
 	if !ok {
 		httpx.JSON(w, http.StatusOK, httpx.EmptyPage[dbq.ListSupernetsRow](limit, offset))
 		return
@@ -840,7 +849,7 @@ func (h *Handler) getSupernet(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, status, msg)
 		return
 	}
-	if !h.enforceFabric(w, r, s.FabricID, "ipam:supernets:read") {
+	if !h.enforceFabric(w, r, s.FabricID, capSupernetsRead) {
 		return
 	}
 	httpx.JSON(w, http.StatusOK, s)

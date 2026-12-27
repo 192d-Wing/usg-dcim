@@ -72,7 +72,7 @@ func (h *Handler) getFreeSpaceInSubnets(w http.ResponseWriter, r *http.Request) 
 	q := r.URL.Query()
 	// An empty non-nil set (scoped, but to no fabric) matches no rows.
 	p, _ := auth.From(r.Context())
-	scopeIDs, _ := auth.ScopedFabricFilter(p, "ipam:subnets:read")
+	scopeIDs, _ := auth.ScopedFabricFilter(p, capSubnetsRead)
 	params := dbq.ListSubnetsForFreeSpaceParams{ScopeFabricIds: scopeIDs}
 	if v := q.Get("fabric_id"); v != "" {
 		id, err := uuid.Parse(v)
@@ -235,7 +235,7 @@ func (h *Handler) getFreeSpacePrefixes(w http.ResponseWriter, r *http.Request) {
 	}
 	// An empty non-nil set (scoped, but to no fabric) matches no rows.
 	p, _ := auth.From(r.Context())
-	scopeIDs, _ := auth.ScopedFabricFilter(p, "ipam:supernets:read")
+	scopeIDs, _ := auth.ScopedFabricFilter(p, capSupernetsRead)
 	params := dbq.ListSupernetsForCarverParams{ScopeFabricIds: scopeIDs}
 	if v := q.Get("fabric_id"); v != "" {
 		id, err := uuid.Parse(v)

@@ -216,7 +216,7 @@ func (h *Handler) dnsDashboard(w http.ResponseWriter, r *http.Request) {
 
 	// An empty non-nil set (scoped, but to no fabric) matches no rows.
 	p, _ := auth.From(r.Context())
-	scopeIDs, scoped := auth.ScopedFabricFilter(p, "dns:servers:read")
+	scopeIDs, scoped := auth.ScopedFabricFilter(p, capServersRead)
 
 	now := time.Now().UTC()
 	cutoff := now.Add(-time.Duration(minutes) * time.Minute)
