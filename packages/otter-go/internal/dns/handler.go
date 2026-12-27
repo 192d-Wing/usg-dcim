@@ -186,6 +186,9 @@ type Handler struct {
 	// listeners" — a fabric on the CoreDNS engine renders cleanly
 	// without any of these set.
 	RecursiveBundleCfg RecursiveBundleConfig
+	// Secrets encrypts DNSSEC private keys at rest. Empty stores them in
+	// plaintext.
+	Secrets auth.FernetConfig
 }
 
 // scopedListFilter resolves the caller's fabric scope for capCode and

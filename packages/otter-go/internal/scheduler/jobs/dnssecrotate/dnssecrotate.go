@@ -35,6 +35,7 @@ import (
 	"time"
 
 	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
+	"github.com/usg-dcim/packages/otter-go/internal/auth"
 	"github.com/usg-dcim/packages/otter-go/internal/dns"
 )
 
@@ -55,6 +56,8 @@ type Querier interface {
 type Job struct {
 	Q   Querier
 	Log *slog.Logger
+	// Secrets encrypts the new private keys. Must match the API's.
+	Secrets auth.FernetConfig
 	// Now exists for tests; production leaves it nil → time.Now.
 	Now func() time.Time
 }
@@ -116,7 +119,7 @@ func (j *Job) Run(ctx context.Context) (map[string]any, error) {
 		if ageDays < float64(z.ZskRotationDays) {
 			continue
 		}
-		if _, err := dns.RotateZoneKey(ctx, j.Q, z, role); err != nil {
+		if _, err := dns.RotateZoneKey(ctx, j.Q, j.Secrets, z, role); err != nil {
 			logger.Warn("dns_rotate_zsks_rotation_failed",
 				"zone_id", z.ID, "zone", z.Name, "err", err)
 			continue

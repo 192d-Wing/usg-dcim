@@ -133,12 +133,12 @@ jobs:
         run: go run ./cmd/otter-go-migrate -cmd up
 
       # Lives here because this job already has a TimescaleDB server. The
-      # test creates and drops its own empty database; without the env
-      # var (the go job) it skips.
-      - name: First-administrator bootstrap test (live Postgres)
+      # tests create and drop their own empty databases; without the env
+      # var (the go job) they skip.
+      - name: otter-go-migrate command tests (live Postgres)
         env:
           DCIM_PG_TEST_DSN: postgres://dcim:dcim@localhost:5432/dcim
-        run: go test -race -count=1 -run TestBootstrapAdmin_Live ./cmd/otter-go-migrate
+        run: go test -race -count=1 -run '_Live$' ./cmd/otter-go-migrate
 
       - name: Dump schema for sqlc
         # Statement-aware filter drops the TimescaleDB continuous-

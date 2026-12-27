@@ -56,6 +56,12 @@ spec:
                 secretKeyRef:
                   name: app-secrets
                   key: jwt-secret
+            # Empty in 02-secrets.yaml: DNSSEC private keys stay plaintext.
+            - name: DCIM_DNS_DNSSEC_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: app-secrets
+                  key: dnssec-secret
           livenessProbe:
             httpGet:
               path: /healthz

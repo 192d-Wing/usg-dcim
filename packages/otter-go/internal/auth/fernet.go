@@ -1,15 +1,15 @@
-// Fernet-compatible wrappers for storing the IdP refresh_token at
-// rest. Same key (DCIM_DNS_DNSSEC_SECRET) the Python side uses, so a
-// stored token survives the Python → Go cutover unchanged.
+// Fernet encryption for secrets stored in the database: IdP refresh
+// tokens and DNSSEC private keys. Same key (DCIM_DNS_DNSSEC_SECRET) and
+// stored form the Python side used, so rows it wrote stay readable.
 //
 // Python's cryptography.fernet uses urlsafe-base64-encoded 32-byte
 // keys; github.com/fernet/fernet-go matches that format byte for byte
 // so DCIM_DNS_DNSSEC_SECRET drops in without translation.
 //
-// Storage format mirrors Python encrypt_refresh_token:
+// Storage format:
 //   "enc:v1:" + fernet_token
 // The prefix lets us distinguish encrypted from legacy plaintext rows
-// (none should exist post-migration; defense in depth).
+// (`otter-go-migrate -cmd encrypt-dnssec-keys` converts DNSSEC keys).
 package auth
 
 import (
@@ -20,11 +20,11 @@ import (
 	"github.com/fernet/fernet-go"
 )
 
-const refreshEncPrefix = "enc:v1:"
+const encPrefix = "enc:v1:"
 
 // FernetConfig holds the key set Fernet uses. Empty Keys means
-// refresh-token encryption is disabled — storage falls back to
-// plaintext (with a loud audit-log warning at the call site).
+// encryption is disabled — storage falls back to plaintext (with a
+// warning logged at startup).
 type FernetConfig struct {
 	Keys []*fernet.Key
 }
@@ -55,10 +55,10 @@ func ParseFernetKey(csv string) (FernetConfig, error) {
 	return FernetConfig{Keys: keys}, nil
 }
 
-// encryptRefreshToken returns the "enc:v1:<fernet>" stored form. When
+// Encrypt returns the "enc:v1:<fernet>" stored form. When
 // no keys are configured returns the plaintext untouched — caller
 // chooses whether to warn or refuse.
-func encryptRefreshToken(plain string, cfg FernetConfig) (string, error) {
+func (cfg FernetConfig) Encrypt(plain string) (string, error) {
 	if len(cfg.Keys) == 0 {
 		return plain, nil
 	}
@@ -66,22 +66,31 @@ func encryptRefreshToken(plain string, cfg FernetConfig) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return refreshEncPrefix + string(box), nil
+	return encPrefix + string(box), nil
 }
 
-// decryptRefreshToken handles both the "enc:v1:" envelope and legacy
-// plaintext rows. ttl=0 disables freshness check (matches Python's
-// behavior — the IdP itself enforces refresh-token expiry).
-func decryptRefreshToken(stored string, cfg FernetConfig) (string, error) {
-	if !strings.HasPrefix(stored, refreshEncPrefix) {
+// Decrypt handles both the "enc:v1:" envelope and legacy
+// plaintext rows. ttl=0 disables the freshness check.
+func (cfg FernetConfig) Decrypt(stored string) (string, error) {
+	if !strings.HasPrefix(stored, encPrefix) {
 		return stored, nil
 	}
 	if len(cfg.Keys) == 0 {
-		return "", errors.New("refresh-token is encrypted but no fernet keys configured")
+		return "", errors.New("value is encrypted but DCIM_DNS_DNSSEC_SECRET is not set")
 	}
-	box := stored[len(refreshEncPrefix):]
+	box := stored[len(encPrefix):]
 	if msg := fernet.VerifyAndDecrypt([]byte(box), time.Duration(0), cfg.Keys); msg != nil {
 		return string(msg), nil
 	}
 	return "", errors.New("fernet: decrypt failed (key mismatch or ciphertext tampered)")
+}
+
+// Current reports whether stored is already encrypted under the first
+// key, the one Encrypt uses.
+func (cfg FernetConfig) Current(stored string) bool {
+	if len(cfg.Keys) == 0 || !strings.HasPrefix(stored, encPrefix) {
+		return false
+	}
+	_, err := FernetConfig{Keys: cfg.Keys[:1]}.Decrypt(stored)
+	return err == nil
 }

@@ -26,6 +26,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -33,6 +34,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
+	"github.com/usg-dcim/packages/otter-go/internal/auth"
 	"github.com/usg-dcim/packages/otter-go/internal/httpx"
 )
 
@@ -76,7 +78,7 @@ func (h *Handler) buildBundleForRole(
 		}
 		return AssembleRecursiveBundle(in), nil
 	default:
-		in, err := loadAuthBundleInput(r.Context(), q, server)
+		in, err := loadAuthBundleInput(r.Context(), q, server, h.Secrets)
 		if err != nil {
 			return BundleResult{}, err
 		}
@@ -91,7 +93,7 @@ var timeNow = func() time.Time { return time.Now().UTC() }
 // loadAuthBundleInput fetches the data an auth-server bundle needs.
 // Pure orchestration: no rendering. Returns the AuthBundleInput
 // ready to feed AssembleAuthBundle.
-func loadAuthBundleInput(ctx context.Context, q bundleQuerier, server dbq.DnsServer) (AuthBundleInput, error) {
+func loadAuthBundleInput(ctx context.Context, q bundleQuerier, server dbq.DnsServer, secrets auth.FernetConfig) (AuthBundleInput, error) {
 	in := AuthBundleInput{Server: server}
 
 	zones, err := q.ListDnsZonesByFabric(ctx, server.FabricID)
@@ -133,12 +135,9 @@ func loadAuthBundleInput(ctx context.Context, q bundleQuerier, server dbq.DnsSer
 	in.CatalogMembers = catalogMembers
 	in.CatalogPrimaries = primaries
 
-	// DNSSEC artifacts. decryptPEM left nil here — wiring the Fernet
-	// secret reader lives in the HTTP handler init alongside the
-	// other settings. nil at the loader means the renderer will 5xx
-	// on encrypted PEM, which is the correct loud-failure mode if
-	// the operator hasn't configured at-rest decryption yet.
-	dnssec, err := loadDnssecArtifacts(ctx, q, zones, nil)
+	// DNSSEC artifacts. A key that can't be decrypted fails the bundle;
+	// the collector then keeps its last good configuration.
+	dnssec, err := loadDnssecArtifacts(ctx, q, zones, secrets)
 	if err != nil {
 		return in, err
 	}
@@ -203,6 +202,7 @@ func (h *Handler) bundleHandlerWith(w http.ResponseWriter, r *http.Request, q bu
 	}
 	bundle, err := h.buildBundleForRole(r, q, dbq.DnsServer(server))
 	if err != nil {
+		slog.ErrorContext(r.Context(), "dns_bundle_failed", "server_id", server.ID, "err", err)
 		status, msg := httpx.Mapped(err)
 		httpx.Error(w, status, msg)
 		return

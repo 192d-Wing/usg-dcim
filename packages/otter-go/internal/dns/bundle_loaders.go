@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
+	"github.com/usg-dcim/packages/otter-go/internal/auth"
 )
 
 // catalogQuerier is the slice of methods the catalog loader needs.
@@ -91,15 +92,11 @@ type DnssecArtifacts struct {
 // loadDnssecArtifacts mirrors Python's _dnssec_artifacts_for_zones
 // (L1898). Returns empty maps when no zone is signed.
 //
-// `decryptPEM` is the caller-supplied decryption hook for at-rest
-// PEM unwrap (the bundle assembler stays pure of Fernet/settings
-// state). When the caller passes nil, the encrypted PEM is fed
-// directly to the renderer — RenderBindPrivateKeyFile then 5xxs on
-// the malformed PEM, which is the correct behavior for unconfigured
-// at-rest encryption (catches the misconfiguration loudly).
+// `secrets` decrypts the stored private keys. Keys stored in plaintext
+// pass through; one that can't be decrypted is an error.
 func loadDnssecArtifacts(
 	ctx context.Context, q dnssecQuerier, zones []dbq.DnsZone,
-	decryptPEM func(string) string,
+	secrets auth.FernetConfig,
 ) (DnssecArtifacts, error) {
 	out := DnssecArtifacts{
 		KeyFiles:          map[string]string{},
@@ -115,7 +112,7 @@ func loadDnssecArtifacts(
 		return out, err
 	}
 	for _, z := range signed {
-		if err := mergeDnssecForZone(&out, z, byZone[z.ID], decryptPEM); err != nil {
+		if err := mergeDnssecForZone(&out, z, byZone[z.ID], secrets); err != nil {
 			return out, err
 		}
 	}
@@ -155,12 +152,15 @@ func fetchKeysByZone(
 
 func mergeDnssecForZone(
 	out *DnssecArtifacts, z dbq.DnsZone, zoneKeys []dbq.DnsKey,
-	decryptPEM func(string) string,
+	secrets auth.FernetConfig,
 ) error {
 	if len(zoneKeys) == 0 {
 		return nil
 	}
-	pems := decryptedPemMap(zoneKeys, decryptPEM)
+	pems, err := decryptedPemMap(zoneKeys, secrets)
+	if err != nil {
+		return fmt.Errorf("dnssec keys for zone %s: %w", z.Name, err)
+	}
 	files, err := RenderDnssecKeyFiles(z.Name, zoneKeys, pems)
 	if err != nil {
 		return fmt.Errorf("dnssec render for zone %s: %w", z.Name, err)
@@ -183,16 +183,16 @@ func mergeDnssecForZone(
 	return nil
 }
 
-func decryptedPemMap(keys []dbq.DnsKey, decryptPEM func(string) string) map[int32]string {
+func decryptedPemMap(keys []dbq.DnsKey, secrets auth.FernetConfig) (map[int32]string, error) {
 	out := make(map[int32]string, len(keys))
 	for _, k := range keys {
-		pem := k.PrivatePem
-		if decryptPEM != nil {
-			pem = decryptPEM(pem)
+		pem, err := secrets.Decrypt(k.PrivatePem)
+		if err != nil {
+			return nil, fmt.Errorf("key %d: %w", k.KeyTag, err)
 		}
 		out[k.KeyTag] = pem
 	}
-	return out
+	return out, nil
 }
 
 // loadZoneExtraLines builds the per-zone extras map combining DS

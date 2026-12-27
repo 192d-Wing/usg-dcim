@@ -55,7 +55,8 @@ spec:
             - { name: DCIM_LOCAL_LOGIN_DISABLED, value: "true" }
             {{- end }}
             {{- if .Values.global.config.dnssecSecret }}
-            # Fernet key for DNSSEC private-key encryption at rest.
+            # Fernet key for encrypting DNSSEC private keys and IdP
+            # refresh tokens at rest.
             # Optional — when unset, otter-go falls back to plaintext
             # storage (loud-warning log line) which only suits sealed
             # dev envs. Set in production via `global.config.dnssecSecret`.

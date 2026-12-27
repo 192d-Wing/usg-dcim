@@ -76,20 +76,55 @@ ones that affect your deployment posture.
 
 | Env var                              | Default                 | Why you'd change it |
 | ------------------------------------ | ----------------------- | ------------------- |
-| `DCIM_DNS_DNSSEC_SECRET`             | (unset → plaintext)     | Set to a Fernet key in any environment that holds production zone keys. Generate with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`. **Once set, never lose it** — encrypted `DnsKey.private_pem` rows can't be decrypted without it. |
+| `DCIM_DNS_DNSSEC_SECRET`             | (unset → plaintext)     | Set to a Fernet key in any environment that holds production zone keys. Generate with `openssl rand -base64 32 \| tr '+/' '-_'`. **Once set, never lose it** — encrypted `DnsKey.private_pem` rows can't be decrypted without it. |
 | `DCIM_DNS_DNSSEC_DEFAULT_ALGORITHM`  | `ecdsap256sha256`       | Switch to `ed25519` if your resolver fleet has been validated for it (smaller sigs, faster math). Stay on ECDSA unless you've tested. |
 | `DCIM_DNS_DDNS_ENABLED`              | `true`                  | Set `false` if you don't want DHCP-lease churn driving DNS records. Static IPAM rows still project regardless. |
 | `DCIM_DNS_METRICS_RETENTION_DAYS`    | `14`                    | The hourly cron drops `dns_server_metrics_samples` older than this. Bump only if you're driving long-horizon Grafana dashboards from the metrics table. |
 | `DCIM_DNS_RECURSIVE_UPSTREAMS`       | `["1.1.1.1","8.8.8.8"]` | Set to your internal recursive (Active Directory DNS, an internal Unbound, etc.). Public defaults are dev-friendly but rarely correct in production. |
 | `DCIM_DNS_ANYCAST_ORIGINATE_ASN`     | `4200000000`            | The 4-byte private ASN (RFC 6996) we announce anycast routes from. Override only if it collides with your internal ASN scheme. |
 
-The Fernet secret is the one to be careful with. Document it in
-your secret-store (Vault / sealed-secrets / GitOps with SOPS) with
-**no rotation policy** unless you're prepared to migrate every
-encrypted key row in one shot. Lazy re-encryption handles
-plaintext-to-encrypted; encrypted-to-different-encrypted requires
-the worker to decrypt-then-re-encrypt every row, which is a
-deliberate operation.
+Keep `DCIM_DNS_DNSSEC_SECRET` in your secret store (Vault,
+sealed-secrets, GitOps with SOPS).
+
+#### Encrypting DNSSEC private keys
+
+`otter-go` and `otter-go-scheduler` both need the same
+`DCIM_DNS_DNSSEC_SECRET`; the Helm value `global.config.dnssecSecret`
+sets it on both. New keys are encrypted from then on. Keys stored
+before that stay in plaintext until you convert them:
+
+1. Set the secret and wait until every `otter-go` and
+   `otter-go-scheduler` pod runs with it. Releases without this feature
+   can't read encrypted keys, so convert only once you don't expect to
+   roll back.
+2. Back up the database and the secret.
+3. Convert the stored keys:
+
+   ```bash
+   kubectl -n dcim exec deploy/dcim-otter-go -- /otter-go-migrate -cmd encrypt-dnssec-keys
+   ```
+
+   It changes all keys or none, writes one audit log entry, and does
+   nothing when run again.
+4. Clear the old plaintext out of the table's free space. This briefly
+   locks the table:
+
+   ```bash
+   psql "$DCIM_POSTGRES_DSN" -c 'VACUUM FULL dns_keys'
+   ```
+
+Database backups and archived WAL from before the conversion still hold
+the plaintext keys. Expire them, or rotate the zones' KSK and ZSK if
+someone may have read them.
+
+To change the secret, set it to `<new>,<old>`, wait for the rollout and
+run the same command. It re-encrypts the keys under the first secret.
+Stored single sign-on refresh tokens are not re-encrypted: if you remove
+`<old>`, users whose token still uses it have to sign in again.
+
+If a pod has the wrong secret or none, DNS bundles for signed zones fail
+(`dns_bundle_failed` in the `otter-go` log), sites keep their last
+configuration, and key rotation is refused.
 
 ### 3. Pulling the signing image (ghcr access)
 
@@ -305,8 +340,9 @@ also in `dns_servers.last_render_error`. Common causes:
   renderer rejects it. Look for the record by `last_render_error`
   message; the UI lets you edit/delete.
 - Zone has DNSSEC enabled but `DCIM_DNS_DNSSEC_SECRET` is unset
-  and the stored `private_pem` is encrypted (legacy state). Set
-  the secret, restart the worker, and retry.
+  or wrong and the stored `private_pem` is encrypted. The
+  `otter-go` log shows `dns_bundle_failed`. Set the secret and
+  restart `otter-go` and `otter-go-scheduler`.
 
 ### "Anycast IP is unreachable from clients"
 
