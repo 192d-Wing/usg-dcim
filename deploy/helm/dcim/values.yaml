@@ -61,13 +61,13 @@ global:
       metadataUrl: ""
     # Fernet key used for at-rest encryption of two distinct columns,
     # all reached via DCIM_DNS_DNSSEC_SECRET:
-    #   * DnsKey.private_pem            — Python otter services/dns.py
-    #   * User.idp_refresh_token        — otter-go internal/auth + Python
-    # Same key everywhere so any pod can decrypt rows any other pod
-    # wrote; rotating it requires re-encrypting both columns. Empty ->
-    # plaintext fallback with a loud structlog/slog warning; only
-    # acceptable in sealed dev environments. Generate via
-    # `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`.
+    #   * dns_keys.private_pem     — otter-go and otter-go-scheduler
+    #   * users.idp_refresh_token  — otter-go
+    # Empty -> plaintext fallback with a warning at startup; only
+    # acceptable in sealed dev environments. Generate with
+    # `openssl rand -base64 32 | tr '+/' '-_'`. After setting or changing
+    # it, convert existing keys: docs/dns/admin-guide.md, "Encrypting
+    # DNSSEC private keys".
     dnssecSecret: ""
 
   otel:

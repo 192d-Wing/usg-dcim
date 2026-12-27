@@ -26,6 +26,8 @@
 //	                                settings.dhcp_tombstone_retention_days)
 //	DCIM_DNS_ROTATE_ZSKS_CRON      cron spec for dns_rotate_zsks
 //	                                (default "17 3 * * *" — daily at 03:17)
+//	DCIM_DNS_DNSSEC_SECRET         encrypts the private keys dns_rotate_zsks
+//	                                creates; must match the API's value
 //	DCIM_DHCP_BUNDLE_RERENDER_CRON cron spec for dhcp_bundle_rerender
 //	                                (default "*/2 * * * *" — every 2 min,
 //	                                polling backstop for Python's
@@ -57,6 +59,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
+	"github.com/usg-dcim/packages/otter-go/internal/auth"
 	"github.com/usg-dcim/packages/otter-go/internal/httpx"
 	"github.com/usg-dcim/packages/otter-go/internal/notifications"
 	"github.com/usg-dcim/packages/otter-go/internal/scheduler"
@@ -161,6 +164,15 @@ func main() {
 	redisDSN := env.String("DCIM_REDIS_DSN", "")
 	healthAddr := env.String("SCHEDULER_HEALTH_ADDR", ":8080")
 
+	secrets, err := auth.ParseFernetKey(env.String("DCIM_DNS_DNSSEC_SECRET", ""))
+	if err != nil {
+		log.Error("fernet_init_failed", "err", err)
+		os.Exit(1)
+	}
+	if len(secrets.Keys) == 0 {
+		log.Warn("secrets_plaintext", "msg", "DCIM_DNS_DNSSEC_SECRET unset; new DNSSEC private keys are stored in plaintext")
+	}
+
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 
@@ -196,7 +208,7 @@ func main() {
 	mustRegister(freshnessCron, &freshness.Job{Q: q})
 	mustRegister(dnsSyncCron, &dnssync.Job{Q: q})
 	mustRegister(dhcpTombstoneCron, &dhcptombstone.Job{Q: q, RetentionDays: dhcpTombstoneRetention})
-	mustRegister(zskRotateCron, &dnssecrotate.Job{Q: q, Log: log})
+	mustRegister(zskRotateCron, &dnssecrotate.Job{Q: q, Log: log, Secrets: secrets})
 	mustRegister(dhcpBundleCron, &dhcpbundle.Job{Q: q, Log: log})
 	mustRegister(dhcpDriftCheckCron, &dhcpdriftcheck.Job{Q: q, Log: log})
 	mustRegister(dhcpSyncCron, &dhcpsync.Job{Q: q, Log: log})

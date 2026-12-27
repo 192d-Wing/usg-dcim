@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
+	"github.com/usg-dcim/packages/otter-go/internal/auth"
 )
 
 // ===== loadCatalogForBundle =====
@@ -101,7 +102,7 @@ func TestLoadDnssecArtifacts_NoSignedZones(t *testing.T) {
 	zones := []dbq.DnsZone{
 		{ID: uuid.New(), Name: "u.example.", Signed: false},
 	}
-	out, err := loadDnssecArtifacts(context.Background(), &dnssecFakeQ{}, zones, nil)
+	out, err := loadDnssecArtifacts(context.Background(), &dnssecFakeQ{}, zones, auth.FernetConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +118,7 @@ func TestLoadDnssecArtifacts_SignedZoneEmitsKeyFiles(t *testing.T) {
 	keys := []dbq.DnsKey{
 		{ZoneID: &zoneID, Role: "ksk", Algorithm: "ed25519", KeyTag: 12345, PublicKeyB64: "AAAA", PrivatePem: pem},
 	}
-	out, err := loadDnssecArtifacts(context.Background(), &dnssecFakeQ{keys: keys}, zones, nil)
+	out, err := loadDnssecArtifacts(context.Background(), &dnssecFakeQ{keys: keys}, zones, auth.FernetConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,34 +143,13 @@ func TestLoadDnssecArtifacts_NSEC3PopulatedFromZoneColumns(t *testing.T) {
 	keys := []dbq.DnsKey{
 		{ZoneID: &zoneID, Role: "ksk", Algorithm: "ed25519", KeyTag: 1, PublicKeyB64: "AAAA", PrivatePem: pem},
 	}
-	out, _ := loadDnssecArtifacts(context.Background(), &dnssecFakeQ{keys: keys}, zones, nil)
+	out, _ := loadDnssecArtifacts(context.Background(), &dnssecFakeQ{keys: keys}, zones, auth.FernetConfig{})
 	got, ok := out.Nsec3ParamsByZone["z.example."]
 	if !ok {
 		t.Fatal("Nsec3ParamsByZone missing entry")
 	}
 	if got.Salt != "abcd" || got.Iterations != 5 || !got.OptOut {
 		t.Errorf("nsec3 params wrong: %+v", got)
-	}
-}
-
-func TestLoadDnssecArtifacts_DecryptHookCalled(t *testing.T) {
-	zoneID := uuid.New()
-	pem := generateEd25519PEM(t)
-	zones := []dbq.DnsZone{{ID: zoneID, Name: "z.example.", Signed: true}}
-	keys := []dbq.DnsKey{
-		{ZoneID: &zoneID, Role: "ksk", Algorithm: "ed25519", KeyTag: 1, PublicKeyB64: "AAAA", PrivatePem: "enc:" + pem},
-	}
-	decryptCalled := false
-	decrypt := func(s string) string {
-		decryptCalled = true
-		return strings.TrimPrefix(s, "enc:")
-	}
-	_, err := loadDnssecArtifacts(context.Background(), &dnssecFakeQ{keys: keys}, zones, decrypt)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !decryptCalled {
-		t.Error("decryptPEM hook not invoked")
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
+	"github.com/usg-dcim/packages/otter-go/internal/auth"
 	"github.com/usg-dcim/packages/otter-go/internal/dns"
 )
 
@@ -161,7 +162,7 @@ func TestRotateZoneKey_RejectsUnsignedZone(t *testing.T) {
 	z := zone(t, "unsigned.example.", 30, false)
 	z.Signed = false
 	q := &fakeQ{}
-	if _, err := dns.RotateZoneKey(context.Background(), q, z, "zsk"); !errors.Is(err, dns.ErrZoneNotSigned) {
+	if _, err := dns.RotateZoneKey(context.Background(), q, auth.FernetConfig{}, z, "zsk"); !errors.Is(err, dns.ErrZoneNotSigned) {
 		t.Errorf("expected ErrZoneNotSigned, got %v", err)
 	}
 	if q.createCalls != 0 {
@@ -172,7 +173,7 @@ func TestRotateZoneKey_RejectsUnsignedZone(t *testing.T) {
 func TestRotateZoneKey_RejectsFrozenZone(t *testing.T) {
 	z := zone(t, "frozen-helper.example.", 30, true) // frozen
 	q := &fakeQ{}
-	if _, err := dns.RotateZoneKey(context.Background(), q, z, "zsk"); !errors.Is(err, dns.ErrZoneFrozen) {
+	if _, err := dns.RotateZoneKey(context.Background(), q, auth.FernetConfig{}, z, "zsk"); !errors.Is(err, dns.ErrZoneFrozen) {
 		t.Errorf("expected ErrZoneFrozen, got %v", err)
 	}
 	if q.createCalls != 0 {

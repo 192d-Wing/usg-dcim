@@ -165,17 +165,17 @@ func main() {
 		log.Error("oidc_init_failed", "err", err)
 		os.Exit(1)
 	}
-	// Fernet for the at-rest IdP refresh_token. Same env var the
-	// Python side reads; empty key set disables encryption (plaintext
-	// fallback, logged loudly).
+	// Fernet for DNSSEC private keys and IdP refresh tokens at rest.
+	// Empty key set disables encryption (plaintext fallback, logged).
 	fernetCfg, err := auth.ParseFernetKey(env.String("DCIM_DNS_DNSSEC_SECRET", ""))
 	if err != nil {
 		log.Error("fernet_init_failed", "err", err)
 		os.Exit(1)
 	}
 	if len(fernetCfg.Keys) == 0 {
-		log.Warn("refresh_token_plaintext", "msg", "DCIM_DNS_DNSSEC_SECRET unset; IdP refresh_tokens stored in plaintext")
+		log.Warn("secrets_plaintext", "msg", "DCIM_DNS_DNSSEC_SECRET unset; DNSSEC private keys and IdP refresh tokens are stored in plaintext")
 	}
+	dh.Secrets = fernetCfg
 	authHandler := &auth.Handler{
 		Q:                  q,
 		OIDC:               oidcProvider,

@@ -439,10 +439,8 @@ type CreateDnsKeyParams struct {
 }
 
 // ===== DnsKey writes (PR 80+) =====
-// Key generation/rotation/enable + key delete. Keys are stored
-// plaintext in Postgres for the Go port (Fernet-at-rest is a
-// known gap vs Python — operators concerned about at-rest must
-// use column-level encryption or KMS).
+// Key generation/rotation/enable + key delete. The caller
+// encrypts private_pem before it gets here (dns.createDnsKey).
 func (q *Queries) CreateDnsKey(ctx context.Context, arg CreateDnsKeyParams) (DnsKey, error) {
 	row := q.db.QueryRow(ctx, createDnsKey,
 		arg.ZoneID,

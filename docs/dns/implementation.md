@@ -114,7 +114,7 @@ crons at the bottom. The pure functions:
 - `render_dnssec_key_files(zone, keys)` — BIND-format
   `K<zone>+<alg>+<tag>.{key,private}` files. Plain text on disk
   for CoreDNS to read; the in-DB form is Fernet-encrypted when
-  `dns_dnssec_secret` is set.
+  `DCIM_DNS_DNSSEC_SECRET` is set.
 - `render_ds_records(zone, keys)` — DS records (digest type 2 =
   SHA-256) for parent-zone upload.
 

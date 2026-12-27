@@ -58,6 +58,12 @@ spec:
             - { name: DCIM_IPAM_UTILIZATION_CRON,      value: {{ .Values.ipamUtilization.cron | quote }} }
             - { name: DCIM_NOTIFY_BRIDGE_CRON,         value: {{ .Values.notifyBridge.cron | quote }} }
             - { name: DCIM_REDIS_DSN,                  value: {{ .Values.global.redis.dsn | quote }} }
+            {{- if .Values.global.config.dnssecSecret }}
+            # Encrypts the private keys dns_rotate_zsks creates. Same
+            # secret as otter-go, which has to read them.
+            - name: DCIM_DNS_DNSSEC_SECRET
+              valueFrom: { secretKeyRef: { name: dcim-secrets, key: dnssec_secret } }
+            {{- end }}
           readinessProbe: {{- toYaml .Values.readinessProbe | nindent 12 }}
           livenessProbe:  {{- toYaml .Values.livenessProbe  | nindent 12 }}
           resources:      {{- toYaml .Values.resources      | nindent 12 }}

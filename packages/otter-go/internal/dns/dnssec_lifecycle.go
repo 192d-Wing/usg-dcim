@@ -24,6 +24,7 @@ import (
 
 	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
 	"github.com/usg-dcim/packages/otter-go/internal/audit"
+	"github.com/usg-dcim/packages/otter-go/internal/auth"
 	"github.com/usg-dcim/packages/otter-go/internal/httpx"
 )
 
@@ -79,7 +80,7 @@ var (
 	ErrZoneFrozen    = errors.New("zone is frozen")
 )
 
-func RotateZoneKey(ctx context.Context, q RotationQuerier, zone dbq.DnsZone, role string) (retired int, err error) {
+func RotateZoneKey(ctx context.Context, q RotationQuerier, secrets auth.FernetConfig, zone dbq.DnsZone, role string) (retired int, err error) {
 	if !zone.Signed {
 		return 0, ErrZoneNotSigned
 	}
@@ -90,6 +91,14 @@ func RotateZoneKey(ctx context.Context, q RotationQuerier, zone dbq.DnsZone, rol
 	if err != nil {
 		return 0, err
 	}
+	// Refuse when the current keys can't be read: the secret is missing or
+	// wrong here, and the new key would be stored in plaintext or under a
+	// secret the bundle endpoint may not have.
+	for _, k := range active {
+		if _, err := secrets.Decrypt(k.PrivatePem); err != nil {
+			return 0, fmt.Errorf("read current %s %d: %w", role, k.KeyTag, err)
+		}
+	}
 	algo := defaultDnssecAlgorithm()
 	if len(active) > 0 {
 		algo = active[0].Algorithm
@@ -98,12 +107,7 @@ func RotateZoneKey(ctx context.Context, q RotationQuerier, zone dbq.DnsZone, rol
 	if err != nil {
 		return 0, fmt.Errorf("key generation failed: %w", err)
 	}
-	zoneID := zone.ID
-	if _, err := q.CreateDnsKey(ctx, dbq.CreateDnsKeyParams{
-		ZoneID: &zoneID, Role: material.Role, Algorithm: material.Algorithm,
-		PrivatePem: material.PrivatePem, PublicKeyB64: material.PublicKeyB64,
-		KeyTag: material.KeyTag,
-	}); err != nil {
+	if _, err := createDnsKey(ctx, q, secrets, zone.ID, material); err != nil {
 		return 0, err
 	}
 	for _, k := range active {
@@ -151,7 +155,7 @@ func (h *Handler) rotateZoneKey(w http.ResponseWriter, r *http.Request) {
 			"zone is not signed — enable DNSSEC first")
 		return
 	}
-	if _, err := RotateZoneKey(r.Context(), h.Q, zone, role); err != nil {
+	if _, err := RotateZoneKey(r.Context(), h.Q, h.Secrets, zone, role); err != nil {
 		status, msg := httpx.Mapped(err)
 		httpx.Error(w, status, msg)
 		return

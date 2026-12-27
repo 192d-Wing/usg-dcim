@@ -67,7 +67,7 @@ func (h *Handler) refresh(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusUnauthorized, "no refresh token on file; sign in again")
 		return
 	}
-	plainRefresh, err := decryptRefreshToken(*user.IdpRefreshToken, h.Fernet)
+	plainRefresh, err := h.Fernet.Decrypt(*user.IdpRefreshToken)
 	if err != nil {
 		httpx.Error(w, http.StatusUnauthorized, "refresh token unreadable")
 		return
@@ -98,7 +98,7 @@ func (h *Handler) refresh(w http.ResponseWriter, r *http.Request) {
 
 	// Keycloak rotates refresh_tokens by default — stash the new one.
 	if newTokens.RefreshToken != "" {
-		enc, err := encryptRefreshToken(newTokens.RefreshToken, h.Fernet)
+		enc, err := h.Fernet.Encrypt(newTokens.RefreshToken)
 		if err == nil {
 			_ = h.Q.UpdateUserRefreshToken(r.Context(), dbq.UpdateUserRefreshTokenParams{
 				ID: userID, IdpRefreshToken: &enc,

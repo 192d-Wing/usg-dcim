@@ -20,6 +20,9 @@
 // A separate command, `-cmd bootstrap-admin`, gives a new install its
 // first administrator. It never runs on its own; see bootstrap_admin.go.
 //
+// Another, `-cmd encrypt-dnssec-keys`, encrypts stored DNSSEC private
+// keys with DCIM_DNS_DNSSEC_SECRET; see encrypt_dnssec_keys.go.
+//
 // Run with DCIM_POSTGRES_DSN set. The DSN may be either the
 // postgresql:// driver scheme or the SQLAlchemy postgresql+asyncpg://
 // scheme — the latter is normalized to the lib/pq-compatible form so
@@ -52,7 +55,7 @@ const expectedAlembicHead = "20260531_0068"
 var migrationsFS embed.FS
 
 func main() {
-	cmd := flag.String("cmd", "up", "goose command (up | down | status | version | reset), or bootstrap-admin")
+	cmd := flag.String("cmd", "up", "goose command (up | down | status | version | reset), bootstrap-admin, or encrypt-dnssec-keys")
 	timeout := flag.Duration("timeout", 5*time.Minute, "max time to spend running migrations")
 	var admin bootstrapAdminOptions
 	flag.Var(&admin.IdpRoles, "idp-role", "bootstrap-admin: give full admin rights to everyone holding this identity provider role (repeatable)")
@@ -62,9 +65,9 @@ func main() {
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 
 	dsn := normalizeDSN(os.Getenv("DCIM_POSTGRES_DSN"))
-	if dsn == "" && *cmd == bootstrapAdminCmd {
-		// otter-go pods carry the DSN under this name, so the command
-		// works from `kubectl exec` without repeating the credentials.
+	if dsn == "" && (*cmd == bootstrapAdminCmd || *cmd == encryptKeysCmd) {
+		// otter-go pods carry the DSN under this name, so these
+		// commands work from `kubectl exec` without repeating the credentials.
 		dsn = normalizeDSN(os.Getenv("DCIM_POSTGRES_DSN_RAW"))
 	}
 	if dsn == "" {
@@ -78,6 +81,14 @@ func main() {
 	if *cmd == bootstrapAdminCmd {
 		if err := runBootstrapAdmin(ctx, dsn, admin, os.Stdin, log); err != nil {
 			log.Error("bootstrap_admin_failed", "err", err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	if *cmd == encryptKeysCmd {
+		if err := runEncryptDnssecKeys(ctx, dsn, os.Getenv("DCIM_DNS_DNSSEC_SECRET"), log); err != nil {
+			log.Error("encrypt_dnssec_keys_failed", "err", err)
 			os.Exit(1)
 		}
 		return

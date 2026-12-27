@@ -7,14 +7,13 @@
 // Output shape matches Python exactly:
 //   - public_key_b64: base64 of raw public key bytes per RFC 4034
 //     (ECDSAP256: x||y, Ed25519: raw 32 bytes, RSA: RFC 3110 wire)
-//   - private_pem: PKCS8-PEM of the private key (plaintext;
-//     Fernet-at-rest from Python is a known gap — operators
-//     concerned about at-rest must use column-level encryption
-//     or KMS)
+//   - private_pem: PKCS8-PEM of the private key. createDnsKey
+//     encrypts it before it is stored.
 //   - key_tag: RFC 4034 Appendix B keytag over the DNSKEY rdata
 package dns
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -27,10 +26,12 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
 	"github.com/usg-dcim/packages/otter-go/internal/audit"
+	"github.com/usg-dcim/packages/otter-go/internal/auth"
 	"github.com/usg-dcim/packages/otter-go/internal/httpx"
 )
 
@@ -129,6 +130,26 @@ func generateDnssecKeypair(role, algorithm string) (generatedKey, error) {
 	}, nil
 }
 
+// createDnsKey stores a generated key for a zone, encrypting the private
+// half with secrets.
+//
+// COMPLIANCE MAPPING:
+// - NIST 800-53: SC-28(1) (Protection of Information at Rest) — private keys encrypted before storage
+func createDnsKey(
+	ctx context.Context, q interface {
+		CreateDnsKey(ctx context.Context, arg dbq.CreateDnsKeyParams) (dbq.DnsKey, error)
+	}, secrets auth.FernetConfig, zoneID uuid.UUID, k generatedKey,
+) (dbq.DnsKey, error) {
+	stored, err := secrets.Encrypt(k.PrivatePem)
+	if err != nil {
+		return dbq.DnsKey{}, fmt.Errorf("encrypt private key: %w", err)
+	}
+	return q.CreateDnsKey(ctx, dbq.CreateDnsKeyParams{
+		ZoneID: &zoneID, Role: k.Role, Algorithm: k.Algorithm,
+		PrivatePem: stored, PublicKeyB64: k.PublicKeyB64, KeyTag: k.KeyTag,
+	})
+}
+
 // bigIntBytes encodes an int as the minimum-length big-endian byte
 // sequence for RFC 3110 exponent encoding. RSA exponents are
 // typically 65537 (0x010001 → 3 bytes).
@@ -198,11 +219,7 @@ func (h *Handler) enableDnssec(w http.ResponseWriter, r *http.Request) {
 			httpx.Error(w, http.StatusInternalServerError, "key generation failed: "+err.Error())
 			return
 		}
-		row, err := h.Q.CreateDnsKey(r.Context(), dbq.CreateDnsKeyParams{
-			ZoneID: &id, Role: material.Role, Algorithm: material.Algorithm,
-			PrivatePem: material.PrivatePem, PublicKeyB64: material.PublicKeyB64,
-			KeyTag: material.KeyTag,
-		})
+		row, err := createDnsKey(r.Context(), h.Q, h.Secrets, id, material)
 		if err != nil {
 			status, msg := httpx.Mapped(err)
 			httpx.Error(w, status, msg)
