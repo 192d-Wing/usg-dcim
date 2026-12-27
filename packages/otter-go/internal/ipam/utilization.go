@@ -157,6 +157,9 @@ func (h *Handler) getSubnetUtilization(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, status, msg)
 		return
 	}
+	if !h.enforceFabric(w, r, sn.FabricID, "ipam:subnets:read") {
+		return
+	}
 	used, err := h.Q.ListAddressStringsInSubnet(r.Context(), id)
 	if err != nil {
 		status, msg := httpx.Mapped(err)
@@ -202,6 +205,9 @@ func (h *Handler) getSupernetUtilization(w http.ResponseWriter, r *http.Request)
 		}
 		status, msg := httpx.Mapped(err)
 		httpx.Error(w, status, msg)
+		return
+	}
+	if !h.enforceFabric(w, r, sn.FabricID, "ipam:supernets:read") {
 		return
 	}
 	prefixes, err := h.Q.ListSubnetPrefixesBySupernet(r.Context(), id)

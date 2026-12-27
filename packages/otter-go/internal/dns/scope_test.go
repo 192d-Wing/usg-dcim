@@ -84,6 +84,7 @@ func deleteForbidden(t *testing.T, capCode, path string) {
 	other := uuid.New()
 	q := &scopedFakeQ{fabric: other}
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{Q: q}).Mount(r)
 
 	p := auth.Principal{
@@ -131,6 +132,7 @@ func TestEnforceFabric_DnsZoneDelete_InScope(t *testing.T) {
 	owned := uuid.New()
 	q := &scopedFakeQ{fabric: owned}
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{Q: q}).Mount(r)
 
 	p := auth.Principal{
@@ -155,6 +157,7 @@ func TestEnforceFabric_DnsRecordCreate_Forbidden(t *testing.T) {
 	other := uuid.New()
 	q := &scopedFakeQ{fabric: other}
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{Q: q}).Mount(r)
 
 	p := auth.Principal{
@@ -177,6 +180,7 @@ func TestEnforceFabric_DnsRecordCreate_Forbidden(t *testing.T) {
 func TestEnforceFabric_DnsGlobalPrincipalUnaffected(t *testing.T) {
 	q := &scopedFakeQ{fabric: uuid.New()}
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{Q: q}).Mount(r)
 	// Wildcard cap → global scope per FindScope contract.
 	p := auth.Principal{Capabilities: []string{"*"}}
@@ -210,6 +214,7 @@ func TestEnforceSite_BgpPeerDelete_Forbidden(t *testing.T) {
 	other := uuid.New()
 	q := &scopedSiteFakeQ{site: other}
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{Q: q}).Mount(r)
 
 	p := auth.Principal{
@@ -234,6 +239,7 @@ func TestEnforceSite_BgpPeerDelete_InScope(t *testing.T) {
 	owned := uuid.New()
 	q := &scopedSiteFakeQ{site: owned}
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{Q: q}).Mount(r)
 
 	p := auth.Principal{
@@ -256,6 +262,7 @@ func TestEnforceSite_BgpPeerCreate_Forbidden(t *testing.T) {
 	owned := uuid.New()
 	q := &fakeQ{}
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{Q: q}).Mount(r)
 
 	p := auth.Principal{
@@ -285,6 +292,7 @@ func TestEnforceFabric_AnycastBindingDelete_Forbidden(t *testing.T) {
 	other := uuid.New()
 	q := &scopedFakeQ{fabric: other}
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{Q: q}).Mount(r)
 
 	p := auth.Principal{
@@ -309,6 +317,7 @@ func TestEnforceFabric_AnycastBindingCreate_Forbidden(t *testing.T) {
 	other := uuid.New()
 	q := &scopedFakeQ{fabric: other}
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{Q: q}).Mount(r)
 
 	p := auth.Principal{

@@ -253,6 +253,25 @@ func (h *Handler) deleteDnsKey(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, status, msg)
 		return
 	}
+	// Enforce fabric scope via the key's parent: a zone or a catalog
+	// zone (ck_dns_keys_scope guarantees exactly one).
+	var fabricID uuid.UUID
+	var frozen bool
+	if key.ZoneID != nil {
+		zone, zerr := h.Q.GetDnsZone(r.Context(), *key.ZoneID)
+		fabricID, frozen, err = zone.FabricID, zone.Frozen, zerr
+	} else if key.CatalogID != nil {
+		fabricID, err = h.Q.GetDnsCatalogZoneFabricID(r.Context(), *key.CatalogID)
+	} else {
+		err = pgx.ErrNoRows
+	}
+	if err != nil {
+		mapErr(w, err, "dns key not found")
+		return
+	}
+	if !h.enforceFabric(w, r, fabricID, "dns:keys:delete") {
+		return
+	}
 	// Refuse to purge an active key — rotation flow guarantees
 	// a successor before removal. 422 nudges the operator to
 	// rotate first.
@@ -261,22 +280,10 @@ func (h *Handler) deleteDnsKey(w http.ResponseWriter, r *http.Request) {
 			"active key can't be deleted; rotate it first so the new key takes over")
 		return
 	}
-	// Enforce fabric scope via the key's parent zone. A catalog-
-	// bound key (zone_id IS NULL) falls outside this code path —
-	// the catalog DNSSEC surface (PR 2090+ in Python) will handle
-	// catalog-key delete when ported.
-	if key.ZoneID != nil {
-		zone, err := h.Q.GetDnsZone(r.Context(), *key.ZoneID)
-		if err == nil {
-			if !h.enforceFabric(w, r, zone.FabricID, "dns:keys:delete") {
-				return
-			}
-			if zone.Frozen {
-				httpx.Error(w, http.StatusUnprocessableEntity,
-					"zone is frozen — unfreeze before deleting keys")
-				return
-			}
-		}
+	if frozen {
+		httpx.Error(w, http.StatusUnprocessableEntity,
+			"zone is frozen — unfreeze before deleting keys")
+		return
 	}
 	if _, err := h.Q.DeleteDnsKey(r.Context(), id); err != nil {
 		status, msg := httpx.Mapped(err)

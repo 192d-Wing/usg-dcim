@@ -41,6 +41,13 @@ SELECT group_id FROM site_group_memberships WHERE site_id = $1;
 -- name: GetVrfFabricID :one
 SELECT fabric_id FROM vrfs WHERE id = $1;
 
+-- name: GetVrfBgpPeerFabricID :one
+-- vrf_bgp_peers → vrfs → fabric_id.
+SELECT v.fabric_id
+FROM vrf_bgp_peers p
+JOIN vrfs v ON v.id = p.vrf_id
+WHERE p.id = $1;
+
 -- name: GetOverlayFabricID :one
 SELECT fabric_id FROM overlays WHERE id = $1;
 

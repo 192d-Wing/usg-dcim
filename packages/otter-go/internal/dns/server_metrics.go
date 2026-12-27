@@ -12,13 +12,11 @@ package dns
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
 	"strconv"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
 	"github.com/usg-dcim/packages/otter-go/internal/httpx"
@@ -93,13 +91,12 @@ func (h *Handler) postServerMetrics(w http.ResponseWriter, r *http.Request) {
 	// Verify the parent server exists with a 404 distinct from
 	// "FK violation" so collectors can tell "server deleted" from
 	// "transient DB error."
-	if _, err := h.Q.GetDnsServer(r.Context(), id); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			httpx.Error(w, http.StatusNotFound, "server not found")
-			return
-		}
-		status, msg := httpx.Mapped(err)
-		httpx.Error(w, status, msg)
+	server, err := h.Q.GetDnsServer(r.Context(), id)
+	if err != nil {
+		mapErr(w, err, "server not found")
+		return
+	}
+	if !h.enforceServer(w, r, server.FabricID, server.SiteID, "dns:servers:update") {
 		return
 	}
 	// Encode top_names: nil stays NULL in DB; empty list serializes
@@ -150,13 +147,12 @@ func (h *Handler) listServerMetrics(w http.ResponseWriter, r *http.Request) {
 		}
 		minutes = n
 	}
-	if _, err := h.Q.GetDnsServer(r.Context(), id); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			httpx.Error(w, http.StatusNotFound, "server not found")
-			return
-		}
-		status, msg := httpx.Mapped(err)
-		httpx.Error(w, status, msg)
+	server, err := h.Q.GetDnsServer(r.Context(), id)
+	if err != nil {
+		mapErr(w, err, "server not found")
+		return
+	}
+	if !h.enforceFabric(w, r, server.FabricID, "dns:servers:read") {
 		return
 	}
 	cutoff := time.Now().UTC().Add(-time.Duration(minutes) * time.Minute)

@@ -83,6 +83,7 @@ FROM supernets
 WHERE (sqlc.narg(supernet_id)::uuid IS NULL OR id        = sqlc.narg(supernet_id))
   AND (sqlc.narg(fabric_id)::uuid   IS NULL OR fabric_id = sqlc.narg(fabric_id))
   AND (sqlc.narg(vrf_id)::uuid      IS NULL OR vrf_id    = sqlc.narg(vrf_id))
+  AND (sqlc.narg(scope_fabric_ids)::uuid[] IS NULL OR fabric_id = ANY(sqlc.narg(scope_fabric_ids)::uuid[]))
 ORDER BY prefix;
 
 -- name: ListSubnetPrefixesBySupernets :many

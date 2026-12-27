@@ -57,6 +57,14 @@ func (h *Handler) postServerRenderStatus(w http.ResponseWriter, r *http.Request)
 			"status must be one of: unknown, ok, error")
 		return
 	}
+	server, err := h.Q.GetDnsServer(r.Context(), id)
+	if err != nil {
+		mapErr(w, err, "server not found")
+		return
+	}
+	if !h.enforceServer(w, r, server.FabricID, server.SiteID, "dns:servers:update") {
+		return
+	}
 	n, err := h.Q.SetDnsServerRenderStatus(r.Context(), dbq.SetDnsServerRenderStatusParams{
 		ID: id, Status: req.Status, Error: req.Error,
 		Etag: req.Etag, CoreDNSVersion: req.CoreDNSVersion,

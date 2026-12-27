@@ -29,6 +29,7 @@ import (
 	"github.com/google/uuid"
 
 	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
+	"github.com/usg-dcim/packages/otter-go/internal/auth"
 	"github.com/usg-dcim/packages/otter-go/internal/httpx"
 )
 
@@ -213,31 +214,36 @@ func (h *Handler) dnsDashboard(w http.ResponseWriter, r *http.Request) {
 		fabricID = &id
 	}
 
+	// An empty non-nil set (scoped, but to no fabric) matches no rows.
+	p, _ := auth.From(r.Context())
+	scopeIDs, scoped := auth.ScopedFabricFilter(p, "dns:servers:read")
+
 	now := time.Now().UTC()
 	cutoff := now.Add(-time.Duration(minutes) * time.Minute)
 
-	servers, err := h.Q.ListDnsServersForDashboard(r.Context(), fabricID)
+	servers, err := h.Q.ListDnsServersForDashboard(r.Context(), dbq.ListDnsServersForDashboardParams{FabricID: fabricID, ScopeFabricIds: scopeIDs})
 	if err != nil {
 		status, msg := httpx.Mapped(err)
 		httpx.Error(w, status, msg)
 		return
 	}
-	zones, err := h.Q.ListDnsZonesForDashboard(r.Context(), fabricID)
+	zones, err := h.Q.ListDnsZonesForDashboard(r.Context(), dbq.ListDnsZonesForDashboardParams{FabricID: fabricID, ScopeFabricIds: scopeIDs})
 	if err != nil {
 		status, msg := httpx.Mapped(err)
 		httpx.Error(w, status, msg)
 		return
 	}
-	agCount, err := h.Q.CountAnycastGroupsForDashboard(r.Context(), fabricID)
+	agCount, err := h.Q.CountAnycastGroupsForDashboard(r.Context(), dbq.CountAnycastGroupsForDashboardParams{FabricID: fabricID, ScopeFabricIds: scopeIDs})
 	if err != nil {
 		status, msg := httpx.Mapped(err)
 		httpx.Error(w, status, msg)
 		return
 	}
 
-	// Samples: optional fabric scope filters to this fabric's servers.
+	// Samples: a fabric filter or a scoped caller limits these to the
+	// servers found above.
 	var serverIDs []uuid.UUID
-	if fabricID != nil {
+	if fabricID != nil || scoped {
 		serverIDs = make([]uuid.UUID, 0, len(servers))
 		for _, s := range servers {
 			serverIDs = append(serverIDs, s.ID)

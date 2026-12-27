@@ -110,9 +110,9 @@ type Querier interface {
 	CountIPAMRecordsInZones(ctx context.Context, zoneIDs []uuid.UUID) (int64, error)
 	CreateProjectedDnsRecord(ctx context.Context, arg dbq.CreateProjectedDnsRecordParams) (uuid.UUID, error)
 	ListDnsSamplesInWindow(ctx context.Context, arg dbq.ListDnsSamplesInWindowParams) ([]dbq.DnsServerMetricsSample, error)
-	ListDnsServersForDashboard(ctx context.Context, fabricID *uuid.UUID) ([]dbq.ListDnsServersForDashboardRow, error)
-	ListDnsZonesForDashboard(ctx context.Context, fabricID *uuid.UUID) ([]dbq.ListDnsZonesForDashboardRow, error)
-	CountAnycastGroupsForDashboard(ctx context.Context, fabricID *uuid.UUID) (int64, error)
+	ListDnsServersForDashboard(ctx context.Context, arg dbq.ListDnsServersForDashboardParams) ([]dbq.ListDnsServersForDashboardRow, error)
+	ListDnsZonesForDashboard(ctx context.Context, arg dbq.ListDnsZonesForDashboardParams) ([]dbq.ListDnsZonesForDashboardRow, error)
+	CountAnycastGroupsForDashboard(ctx context.Context, arg dbq.CountAnycastGroupsForDashboardParams) (int64, error)
 	CreateDnsRecord(ctx context.Context, arg dbq.CreateDnsRecordParams) (dbq.DnsRecord, error)
 	UpdateDnsRecord(ctx context.Context, arg dbq.UpdateDnsRecordParams) (dbq.DnsRecord, error)
 	DeleteDnsRecord(ctx context.Context, id uuid.UUID) error
@@ -213,31 +213,32 @@ func scopedListFilter(r *http.Request, capCode string) (ids []uuid.UUID, ok bool
 const (
 	capKeysRotate       = "dns:keys:rotate"
 	capBlocklistsUpdate = "dns:blocklists:update"
+	capSitesRead        = "inventory:sites:read"
 )
 
 func (h *Handler) Mount(r chi.Router) {
 	// Python mounts the dns router with prefix `/dns`.
 	r.Route("/dns", func(r chi.Router) {
-		r.Get("/zones", h.listZones)
-		r.Get("/zones/{id}", h.getZone)
-		r.Get("/records", h.listRecords)
-		r.Get("/servers", h.listServers)
-		r.Get("/servers/{id}", h.getServer)
+		r.With(auth.RequireCapability("dns:zones:read")).Get("/zones", h.listZones)
+		r.With(auth.RequireCapability("dns:zones:read")).Get("/zones/{id}", h.getZone)
+		r.With(auth.RequireCapability("dns:records:read")).Get("/records", h.listRecords)
+		r.With(auth.RequireCapability("dns:servers:read")).Get("/servers", h.listServers)
+		r.With(auth.RequireCapability("dns:servers:read")).Get("/servers/{id}", h.getServer)
 		// PR 33 cutover: bundle endpoint, collector-facing. The
 		// dns:servers:bundle capability matches Python's
 		// require_capability call at api/dns.py L1099 — separate
 		// from dns:servers:read so the collector token's grant
 		// stays narrowly scoped to bundle pulls.
 		r.With(auth.RequireCapability("dns:servers:bundle")).Get("/servers/{id}/bundle", h.getDnsServerBundle)
-		r.Get("/anycast-groups", h.listAnycastGroups)
-		r.Get("/forwarders", h.listForwarders)
-		r.Get("/catalog-zones", h.listCatalogZones)
-		r.Get("/blocklists", h.listBlocklists)
-		r.Get("/blocklists/{id}/entries", h.listBlocklistEntries)
-		r.Get("/views", h.listViews)
-		r.Get("/health-checks", h.listHealthChecks)
-		r.Get("/bgp-peers", h.listBgpPeers)
-		r.Get("/anycast-bindings", h.listAnycastBindings)
+		r.With(auth.RequireCapability("dns:anycast-groups:read")).Get("/anycast-groups", h.listAnycastGroups)
+		r.With(auth.RequireCapability("dns:forwarders:read")).Get("/forwarders", h.listForwarders)
+		r.With(auth.RequireCapability("dns:catalog-zones:read")).Get("/catalog-zones", h.listCatalogZones)
+		r.With(auth.RequireCapability("dns:blocklists:read")).Get("/blocklists", h.listBlocklists)
+		r.With(auth.RequireCapability("dns:blocklists:read")).Get("/blocklists/{id}/entries", h.listBlocklistEntries)
+		r.With(auth.RequireCapability("dns:views:read")).Get("/views", h.listViews)
+		r.With(auth.RequireCapability("dns:health-checks:read")).Get("/health-checks", h.listHealthChecks)
+		r.With(auth.RequireCapability("dns:bgp-peers:read")).Get("/bgp-peers", h.listBgpPeers)
+		r.With(auth.RequireCapability("dns:anycast-bindings:read")).Get("/anycast-bindings", h.listAnycastBindings)
 
 		// ---- Mutations (PR 43) ----
 		r.With(auth.RequireCapability("dns:zones:create")).Post("/zones", h.createZone)
@@ -615,6 +616,9 @@ func (h *Handler) getServer(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, status, msg)
 		return
 	}
+	if !h.enforceFabric(w, r, obj.FabricID, "dns:servers:read") {
+		return
+	}
 	httpx.JSON(w, http.StatusOK, obj)
 }
 
@@ -782,6 +786,9 @@ func (h *Handler) getZone(w http.ResponseWriter, r *http.Request) {
 		}
 		status, msg := httpx.Mapped(err)
 		httpx.Error(w, status, msg)
+		return
+	}
+	if !h.enforceFabric(w, r, z.FabricID, "dns:zones:read") {
 		return
 	}
 	httpx.JSON(w, http.StatusOK, z)

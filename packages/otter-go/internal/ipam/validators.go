@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 
 	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
+	"github.com/usg-dcim/packages/otter-go/internal/links"
 )
 
 // ---- Pure helpers ----
@@ -155,7 +156,9 @@ func (h *Handler) assertSupernetInsideParent(
 	return &p, nil
 }
 
-// assertSubnetInsideSupernet — same shape, supernet → subnet.
+// assertSubnetInsideSupernet — same shape, supernet → subnet. The parent
+// is returned even when containment fails, so callers can check scope
+// before showing an error that quotes the parent's prefix.
 func (h *Handler) assertSubnetInsideSupernet(
 	ctx context.Context, supernetID uuid.UUID, prefix netip.Prefix,
 ) (*dbq.GetSupernetRow, error) {
@@ -168,13 +171,14 @@ func (h *Handler) assertSubnetInsideSupernet(
 		return nil, err
 	}
 	if !cidrContains(parentPrefix, prefix) {
-		return nil, fmt.Errorf("subnet %s is not contained in supernet %s", prefix, parent.Prefix)
+		return &parent, fmt.Errorf("subnet %s is not contained in supernet %s", prefix, parent.Prefix)
 	}
 	p := parent
 	return &p, nil
 }
 
-// assertAddressInSubnet — IP must be inside subnet's prefix.
+// assertAddressInSubnet — IP must be inside subnet's prefix. Returns the
+// subnet on a containment failure, like assertSubnetInsideSupernet.
 func (h *Handler) assertAddressInSubnet(
 	ctx context.Context, subnetID uuid.UUID, addr netip.Addr,
 ) (*dbq.GetSubnetRow, error) {
@@ -187,8 +191,32 @@ func (h *Handler) assertAddressInSubnet(
 		return nil, err
 	}
 	if !addressInNetwork(addr, subnetPrefix) {
-		return nil, fmt.Errorf("address %s is not contained in subnet %s", addr, subnet.Prefix)
+		return &subnet, fmt.Errorf("address %s is not contained in subnet %s", addr, subnet.Prefix)
 	}
 	s := subnet
 	return &s, nil
+}
+
+// ---- Link checks ----
+
+const (
+	capSitesRead    = "inventory:sites:read"
+	capAssetsRead   = "inventory:assets:read"
+	capBgpPeersRead = "dns:bgp-peers:read"
+)
+
+func (h *Handler) checkVrf(ctx context.Context, id *uuid.UUID, fabricID uuid.UUID) error {
+	return links.Fabric(ctx, id, fabricID, "vrf", h.Q.GetVrfFabricID)
+}
+
+func (h *Handler) checkVni(ctx context.Context, id *uuid.UUID, fabricID uuid.UUID) error {
+	return links.Fabric(ctx, id, fabricID, "vni", h.Q.GetVniFabricID)
+}
+
+func (h *Handler) checkSite(ctx context.Context, id *uuid.UUID, capCode string) error {
+	return links.Site(ctx, h.Q, id, capCode, capSitesRead)
+}
+
+func (h *Handler) checkAsset(ctx context.Context, id *uuid.UUID, capCode string) error {
+	return links.SiteOf(ctx, h.Q, id, capCode, capAssetsRead, h.Q.GetAssetSiteID)
 }

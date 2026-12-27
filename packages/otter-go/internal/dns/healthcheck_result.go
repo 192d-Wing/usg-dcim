@@ -8,8 +8,11 @@
 package dns
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
+
+	"github.com/google/uuid"
 
 	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
 	"github.com/usg-dcim/packages/otter-go/internal/httpx"
@@ -54,6 +57,12 @@ func (h *Handler) postHealthCheckResult(w http.ResponseWriter, r *http.Request) 
 			e = e[:512]
 		}
 		errPtr = &e
+	}
+	fid, ok := h.lookupFabricID(w, r.Context(), func(ctx context.Context) (uuid.UUID, error) {
+		return h.Q.GetDnsHealthCheckFabricID(ctx, id)
+	}, "health check not found")
+	if !ok || !h.enforceFabric(w, r, fid, "dns:health-checks:update") {
+		return
 	}
 	n, err := h.Q.SetDnsHealthCheckResult(r.Context(), dbq.SetDnsHealthCheckResultParams{ID: id, Status: req.Status, LastError: errPtr})
 	if err != nil {

@@ -54,6 +54,7 @@ func TestEnforceFabric_DeleteVrf_Forbidden(t *testing.T) {
 	other := uuid.New()
 	q := &scopedFakeQ{fabric: other}
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{Q: q}).Mount(r)
 	var h http.Handler = r
 
@@ -80,6 +81,7 @@ func TestEnforceFabric_DeleteVrf_InScope(t *testing.T) {
 	owned := uuid.New()
 	q := &scopedFakeQ{fabric: owned}
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{Q: q}).Mount(r)
 	var h http.Handler = r
 
@@ -102,6 +104,7 @@ func TestEnforceFabric_DeleteVrf_InScope(t *testing.T) {
 func TestEnforceFabric_GlobalPrincipalUnaffected(t *testing.T) {
 	q := &scopedFakeQ{fabric: uuid.New()}
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{Q: q}).Mount(r)
 	var h http.Handler = r
 	// No Scopes map → wildcard cap → global per FindScope contract.
@@ -127,6 +130,7 @@ func deleteForbidden(t *testing.T, capCode, path string) {
 	other := uuid.New()
 	q := &scopedFakeQ{fabric: other}
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{Q: q}).Mount(r)
 
 	p := auth.Principal{
@@ -170,6 +174,7 @@ func TestEnforceFabric_DeleteSubnet_InScope(t *testing.T) {
 	owned := uuid.New()
 	q := &scopedFakeQ{fabric: owned}
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{Q: q}).Mount(r)
 
 	p := auth.Principal{
@@ -194,6 +199,7 @@ func TestEnforceFabric_CreateVni_Forbidden(t *testing.T) {
 	other := uuid.New()
 	q := &scopedFakeQ{fabric: other}
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{Q: q}).Mount(r)
 
 	p := auth.Principal{

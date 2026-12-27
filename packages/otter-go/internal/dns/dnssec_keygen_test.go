@@ -207,6 +207,7 @@ func (f *fakeEnableDnssecQ) SetDnsZoneSigned(_ context.Context, a dbq.SetDnsZone
 
 func mountEnableDnssec(f *fakeEnableDnssecQ) http.Handler {
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{Q: f}).Mount(r)
 	return r
 }

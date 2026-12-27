@@ -45,6 +45,7 @@ func (f *fakeZoneStateQ) ListAllRecordsInZone(_ context.Context, _ uuid.UUID) ([
 
 func mountZS(f *fakeZoneStateQ) http.Handler {
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{Q: f}).Mount(r)
 	return r
 }

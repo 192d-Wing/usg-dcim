@@ -108,14 +108,14 @@ type fakeDashboardQ struct {
 	gotMinutes  int
 }
 
-func (f *fakeDashboardQ) ListDnsServersForDashboard(_ context.Context, fid *uuid.UUID) ([]dbq.ListDnsServersForDashboardRow, error) {
-	f.gotFabricID = fid
+func (f *fakeDashboardQ) ListDnsServersForDashboard(_ context.Context, fid dbq.ListDnsServersForDashboardParams) ([]dbq.ListDnsServersForDashboardRow, error) {
+	f.gotFabricID = fid.FabricID
 	return f.servers, nil
 }
-func (f *fakeDashboardQ) ListDnsZonesForDashboard(_ context.Context, _ *uuid.UUID) ([]dbq.ListDnsZonesForDashboardRow, error) {
+func (f *fakeDashboardQ) ListDnsZonesForDashboard(_ context.Context, _ dbq.ListDnsZonesForDashboardParams) ([]dbq.ListDnsZonesForDashboardRow, error) {
 	return f.zones, nil
 }
-func (f *fakeDashboardQ) CountAnycastGroupsForDashboard(_ context.Context, _ *uuid.UUID) (int64, error) {
+func (f *fakeDashboardQ) CountAnycastGroupsForDashboard(_ context.Context, _ dbq.CountAnycastGroupsForDashboardParams) (int64, error) {
 	return f.agCount, nil
 }
 func (f *fakeDashboardQ) ListDnsSamplesInWindow(_ context.Context, _ dbq.ListDnsSamplesInWindowParams) ([]dbq.DnsServerMetricsSample, error) {
@@ -124,6 +124,7 @@ func (f *fakeDashboardQ) ListDnsSamplesInWindow(_ context.Context, _ dbq.ListDns
 
 func mountDashboard(f *fakeDashboardQ) http.Handler {
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{Q: f}).Mount(r)
 	return r
 }

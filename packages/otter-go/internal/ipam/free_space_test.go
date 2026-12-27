@@ -51,6 +51,7 @@ func (f *fakeFreeSpaceQ) ListAddressesInSubnets(_ context.Context, ids []uuid.UU
 
 func mountFreeSpace(f *fakeFreeSpaceQ) http.Handler {
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{Q: f}).Mount(r)
 	return r
 }

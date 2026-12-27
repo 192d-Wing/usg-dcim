@@ -148,6 +148,7 @@ func (f *fakeCarverQ) ListSubnetPrefixesBySupernets(_ context.Context, ids []uui
 
 func mountCarver(f *fakeCarverQ) http.Handler {
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{Q: f}).Mount(r)
 	return r
 }

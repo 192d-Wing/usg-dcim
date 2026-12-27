@@ -52,6 +52,7 @@ func (f *fakeMetricsQ) ListDnsServerMetricsSamples(_ context.Context, a dbq.List
 
 func mountMetrics(f *fakeMetricsQ) http.Handler {
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{Q: f}).Mount(r)
 	return r
 }

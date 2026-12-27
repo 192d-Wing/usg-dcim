@@ -207,6 +207,7 @@ func (f *fakeSyncQ) TouchDnsZone(_ context.Context, id uuid.UUID) (int64, error)
 
 func mountSync(f *fakeSyncQ) http.Handler {
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{Q: f}).Mount(r)
 	return r
 }

@@ -54,6 +54,7 @@ func (f *reconcileFakeQ) ListIPAddressesInSubnetForReconcile(_ context.Context, 
 
 func mountReconcile(f *reconcileFakeQ) http.Handler {
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{Q: f}).Mount(r)
 	return r
 }
@@ -188,6 +189,7 @@ func (f *reconcileSyncFakeQ) PromoteDhcpLeaseToReservation(_ context.Context, ar
 
 func mountReconcileSync(f *reconcileSyncFakeQ, rec *recordingAudit) http.Handler {
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{Q: f, Audit: rec}).Mount(r)
 	return r
 }

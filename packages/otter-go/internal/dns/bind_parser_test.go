@@ -215,6 +215,7 @@ func (f *fakeImportQ) TouchDnsZone(_ context.Context, _ uuid.UUID) (int64, error
 
 func mountImport(f *fakeImportQ) http.Handler {
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{Q: f}).Mount(r)
 	return r
 }

@@ -56,6 +56,7 @@ func (f *driftSummaryFakeQ) ListFiringDhcpDriftAlertKeys(_ context.Context) ([]s
 
 func mountDriftSummary(f *driftSummaryFakeQ) http.Handler {
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{Q: f}).Mount(r)
 	return r
 }

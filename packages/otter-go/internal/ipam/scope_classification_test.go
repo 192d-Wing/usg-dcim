@@ -42,6 +42,7 @@ func (q *classifiedFabricFakeQ) GetFabric(_ context.Context, id uuid.UUID) (dbq.
 func TestFabricCreate_EnclaveOutsideScope_403(t *testing.T) {
 	q := &fakeQ{}
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{Q: q}).Mount(r)
 
 	p := auth.Principal{
@@ -64,6 +65,7 @@ func TestFabricCreate_EnclaveOutsideScope_403(t *testing.T) {
 func TestFabricCreate_ClassificationOutsideScope_403(t *testing.T) {
 	q := &fakeQ{}
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{Q: q}).Mount(r)
 
 	p := auth.Principal{
@@ -87,6 +89,7 @@ func TestFabricUpdate_CurrentClassificationOutsideScope_403(t *testing.T) {
 	owned := uuid.New()
 	q := &classifiedFabricFakeQ{enclave: "niprnet", classification: "secret"}
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{Q: q}).Mount(r)
 
 	// Principal owns the fabric_id and 'niprnet'/'unclassified' but the
@@ -115,6 +118,7 @@ func TestFabricUpdate_ReassignToOutOfScopeClassification_403(t *testing.T) {
 	owned := uuid.New()
 	q := &classifiedFabricFakeQ{enclave: "niprnet", classification: "unclassified"}
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{Q: q}).Mount(r)
 
 	p := auth.Principal{
@@ -144,6 +148,7 @@ func TestFabricDelete_ClassificationOutsideScope_403(t *testing.T) {
 	owned := uuid.New()
 	q := &classifiedFabricFakeQ{enclave: "niprnet", classification: "secret"}
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{Q: q}).Mount(r)
 
 	p := auth.Principal{
@@ -169,6 +174,7 @@ func TestFabricDelete_ClassificationOutsideScope_403(t *testing.T) {
 func TestFabricMutations_GlobalPrincipalUnaffected(t *testing.T) {
 	q := &classifiedFabricFakeQ{enclave: "siprnet", classification: "secret"}
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{Q: q}).Mount(r)
 
 	p := auth.Principal{Capabilities: []string{"*"}}

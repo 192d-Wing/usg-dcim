@@ -66,15 +66,21 @@ func (h *Handler) bulkAddressRow(
 		return
 	}
 	subnet, err := h.assertAddressInSubnet(ctx, row.SubnetID, addr)
-	if err != nil {
-		addErr(err.Error())
-		return
-	}
 	// Per-row ABAC, gated on the shared bulk capability — matches
 	// Python's _CAP_BULK = "ipam:bulk:execute". Cross-fabric rows
 	// fail just their own row, not the batch.
 	p, _ := auth.From(ctx)
-	if err := auth.EnforceFabricScope(p, subnet.FabricID, "ipam:bulk:execute"); err != nil {
+	if subnet != nil {
+		if err := auth.EnforceFabricScope(p, subnet.FabricID, "ipam:bulk:execute"); err != nil {
+			addErr(err.Error())
+			return
+		}
+	}
+	if err != nil {
+		addErr(err.Error())
+		return
+	}
+	if err := h.checkAsset(ctx, row.AssetID, "ipam:bulk:execute"); err != nil {
 		addErr(err.Error())
 		return
 	}

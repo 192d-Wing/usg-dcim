@@ -43,12 +43,12 @@ import (
 	"net/http"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
 	"github.com/usg-dcim/packages/otter-go/internal/audit"
 	"github.com/usg-dcim/packages/otter-go/internal/dhcp/push"
 	"github.com/usg-dcim/packages/otter-go/internal/httpx"
+	"github.com/usg-dcim/packages/otter-go/internal/links"
 )
 
 // dhcpScopeCreateReq mirrors Python's DhcpScopeCreate
@@ -94,7 +94,7 @@ func (h *Handler) createDhcpScope(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusBadRequest, msg)
 		return
 	}
-	if !h.preflightCreateFKs(w, r, &req) {
+	if !h.preflightFKs(w, r, serverID, req.SubnetID, req.TemplateID, req.IPFamily) {
 		return
 	}
 	params := dbq.CreateDhcpScopeParams{
@@ -261,7 +261,7 @@ func (h *Handler) updateDhcpScope(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusBadRequest, msg)
 		return
 	}
-	if !h.preflightUpdateFKs(w, r, &req, existing.IPFamily) {
+	if !h.preflightFKs(w, r, existing.DhcpServerID, req.SubnetID, req.TemplateID, existing.IPFamily) {
 		return
 	}
 	params := buildDhcpScopeUpdateParams(id, &req)
@@ -532,77 +532,36 @@ func validateUpdatePayload(req *dhcpScopeUpdateReq, existingFamily int32) (strin
 	return "", true
 }
 
-// preflightUpdateFKs runs the subnet + template existence + template-
-// family checks Python does at api/ipam.py:2113-2124 when the
-// reassignment is non-null. Setting either to null unbinds and is
-// always fine — Python's check explicitly skips that case
-// (`if "X" in diff and diff["X"] is not None`).
-func (h *Handler) preflightUpdateFKs(w http.ResponseWriter, r *http.Request, req *dhcpScopeUpdateReq, existingFamily int32) bool {
-	if req.subnetIDSet && req.SubnetID != nil {
-		if _, err := h.Q.GetSubnet(r.Context(), *req.SubnetID); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				httpx.Error(w, http.StatusBadRequest, "subnet not found")
-				return false
-			}
-			status, msg := httpx.Mapped(err)
-			httpx.Error(w, status, msg)
-			return false
-		}
+// preflightFKs checks the subnet and template a scope is being linked to,
+// on create and update. Both must be in the DHCP server's fabric, and the
+// template must match the scope's address family. nil (omitted, or an
+// explicit null that unbinds) is always fine.
+func (h *Handler) preflightFKs(w http.ResponseWriter, r *http.Request, serverID uuid.UUID, subnetID, templateID *uuid.UUID, ipFamily int32) bool {
+	if subnetID == nil && templateID == nil {
+		return true
 	}
-	if req.templateIDSet && req.TemplateID != nil {
-		tpl, err := h.Q.GetDhcpScopeTemplate(r.Context(), *req.TemplateID)
-		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				httpx.Error(w, http.StatusBadRequest, "dhcp scope template not found")
-				return false
-			}
-			status, msg := httpx.Mapped(err)
-			httpx.Error(w, status, msg)
-			return false
-		}
-		if tpl.IPFamily != existingFamily {
-			httpx.Error(w, http.StatusBadRequest,
-				"template ip_family does not match scope ip_family")
-			return false
-		}
+	ctx := r.Context()
+	fabricID, ok := h.lookupFabricID(w, ctx, func(ctx context.Context) (uuid.UUID, error) {
+		return h.Q.GetDhcpServerFabricID(ctx, serverID)
+	}, "dhcp server not found")
+	if !ok {
+		return false
 	}
-	return true
-}
-
-// preflightCreateFKs runs the subnet + template existence + template-
-// family checks Python does at api/ipam.py:1999-2015. Writes the
-// 400 response on first failure and returns false. The subnet pre-
-// check converts pgx.ErrNoRows into a 400 (FK constraint would
-// surface as 23503 → 409 via httpx.Mapped without the pre-check;
-// Python's 400 is the actionable shape).
-func (h *Handler) preflightCreateFKs(w http.ResponseWriter, r *http.Request, req *dhcpScopeCreateReq) bool {
-	if req.SubnetID != nil {
-		if _, err := h.Q.GetSubnet(r.Context(), *req.SubnetID); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				httpx.Error(w, http.StatusBadRequest, "subnet not found")
-				return false
-			}
-			status, msg := httpx.Mapped(err)
-			httpx.Error(w, status, msg)
-			return false
-		}
+	if !links.OK(w, links.Fabric(ctx, subnetID, fabricID, "subnet", h.Q.GetSubnetFabricID)) {
+		return false
 	}
-	if req.TemplateID != nil {
-		tpl, err := h.Q.GetDhcpScopeTemplate(r.Context(), *req.TemplateID)
-		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				httpx.Error(w, http.StatusBadRequest, "dhcp scope template not found")
-				return false
-			}
-			status, msg := httpx.Mapped(err)
-			httpx.Error(w, status, msg)
-			return false
-		}
-		if tpl.IPFamily != req.IPFamily {
-			httpx.Error(w, http.StatusBadRequest,
-				"template ip_family does not match scope ip_family")
-			return false
-		}
+	var tplFamily int32
+	if !links.OK(w, links.Fabric(ctx, templateID, fabricID, "dhcp scope template",
+		func(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
+			tpl, err := h.Q.GetDhcpScopeTemplate(ctx, id)
+			tplFamily = tpl.IPFamily
+			return tpl.FabricID, err
+		})) {
+		return false
+	}
+	if templateID != nil && tplFamily != ipFamily {
+		httpx.Error(w, http.StatusBadRequest, "template ip_family does not match scope ip_family")
+		return false
 	}
 	return true
 }

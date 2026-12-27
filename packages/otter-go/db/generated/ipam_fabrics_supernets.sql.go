@@ -355,13 +355,15 @@ FROM supernets
 WHERE ($1::uuid IS NULL OR id        = $1)
   AND ($2::uuid   IS NULL OR fabric_id = $2)
   AND ($3::uuid      IS NULL OR vrf_id    = $3)
+  AND ($4::uuid[] IS NULL OR fabric_id = ANY($4::uuid[]))
 ORDER BY prefix
 `
 
 type ListSupernetsForCarverParams struct {
-	SupernetID *uuid.UUID `json:"supernet_id"`
-	FabricID   *uuid.UUID `json:"fabric_id"`
-	VrfID      *uuid.UUID `json:"vrf_id"`
+	SupernetID     *uuid.UUID  `json:"supernet_id"`
+	FabricID       *uuid.UUID  `json:"fabric_id"`
+	VrfID          *uuid.UUID  `json:"vrf_id"`
+	ScopeFabricIds []uuid.UUID `json:"scope_fabric_ids"`
 }
 
 type ListSupernetsForCarverRow struct {
@@ -377,7 +379,12 @@ type ListSupernetsForCarverRow struct {
 // fabric/vrf/id filter (unpaginated) and runs the CIDR carver
 // against each. Returns just the columns the response shape needs.
 func (q *Queries) ListSupernetsForCarver(ctx context.Context, arg ListSupernetsForCarverParams) ([]ListSupernetsForCarverRow, error) {
-	rows, err := q.db.Query(ctx, listSupernetsForCarver, arg.SupernetID, arg.FabricID, arg.VrfID)
+	rows, err := q.db.Query(ctx, listSupernetsForCarver,
+		arg.SupernetID,
+		arg.FabricID,
+		arg.VrfID,
+		arg.ScopeFabricIds,
+	)
 	if err != nil {
 		return nil, err
 	}

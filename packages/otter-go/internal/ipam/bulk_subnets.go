@@ -99,21 +99,31 @@ func (h *Handler) bulkSubnetRow(
 		return
 	}
 	supernet, err := h.assertSubnetInsideSupernet(ctx, row.SupernetID, prefix)
-	if err != nil {
-		addErr(err.Error())
-		return
-	}
 	// ABAC fabric-scope check per row, using the bulk capability
 	// (matches Python's _CAP_BULK = "ipam:bulk:execute"). A row
 	// whose parent fabric is outside the caller's scope fails just
 	// that row, not the whole batch.
 	p, _ := auth.From(ctx)
-	if err := auth.EnforceFabricScope(p, supernet.FabricID, "ipam:bulk:execute"); err != nil {
+	if supernet != nil {
+		if err := auth.EnforceFabricScope(p, supernet.FabricID, "ipam:bulk:execute"); err != nil {
+			addErr(err.Error())
+			return
+		}
+	}
+	if err != nil {
 		addErr(err.Error())
 		return
 	}
 	if perr := validatePurposeCompatible(supernet.Purpose, row.Purpose); perr != nil {
 		addErr(perr.Error())
+		return
+	}
+	if err := h.checkVni(ctx, row.VniID, supernet.FabricID); err != nil {
+		addErr(err.Error())
+		return
+	}
+	if err := h.checkSite(ctx, row.SiteID, "ipam:bulk:execute"); err != nil {
+		addErr(err.Error())
 		return
 	}
 	_, err = h.Q.CreateSubnet(ctx, dbq.CreateSubnetParams{

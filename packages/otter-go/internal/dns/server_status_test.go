@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
 	"github.com/usg-dcim/packages/otter-go/internal/auth"
@@ -27,8 +28,16 @@ func (f *fakeRenderQ) SetDnsServerRenderStatus(_ context.Context, arg dbq.SetDns
 	return f.rows, nil
 }
 
+func (f *fakeRenderQ) GetDnsServer(_ context.Context, id uuid.UUID) (dbq.GetDnsServerRow, error) {
+	if f.rows == 0 {
+		return dbq.GetDnsServerRow{}, pgx.ErrNoRows
+	}
+	return dbq.GetDnsServerRow{ID: id}, nil
+}
+
 func mountRender(f *fakeRenderQ) http.Handler {
 	r := chi.NewRouter()
+	r.Use(defaultPrincipal)
 	(&Handler{Q: f}).Mount(r)
 	return r
 }

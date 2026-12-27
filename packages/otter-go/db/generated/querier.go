@@ -108,7 +108,7 @@ type Querier interface {
 	CountAllocationsForPoolSupernet(ctx context.Context, poolSupernetID uuid.UUID) (int64, error)
 	CountAnycastBindings(ctx context.Context, arg CountAnycastBindingsParams) (int64, error)
 	CountAnycastGroups(ctx context.Context, arg CountAnycastGroupsParams) (int64, error)
-	CountAnycastGroupsForDashboard(ctx context.Context, fabricID *uuid.UUID) (int64, error)
+	CountAnycastGroupsForDashboard(ctx context.Context, arg CountAnycastGroupsForDashboardParams) (int64, error)
 	CountAsns(ctx context.Context, kind *string) (int64, error)
 	CountAsnsForOrganization(ctx context.Context, orgID uuid.UUID) (int64, error)
 	CountAssets(ctx context.Context, arg CountAssetsParams) (int64, error)
@@ -835,6 +835,8 @@ type Querier interface {
 	// vnis → overlays → fabric_id.
 	GetVniFabricID(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
 	GetVrf(ctx context.Context, id uuid.UUID) (Vrf, error)
+	// vrf_bgp_peers → vrfs → fabric_id.
+	GetVrfBgpPeerFabricID(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
 	// Parent-fabric lookups used by mutation handlers to enforce
 	// EnforceFabricScope before create/update/delete of resources that don't
 	// carry fabric_id in the request body. One per IPAM resource family.
@@ -1179,7 +1181,7 @@ type Querier interface {
 	ListDnsServerMetricsSamples(ctx context.Context, arg ListDnsServerMetricsSamplesParams) ([]DnsServerMetricsSample, error)
 	// ===== DNS servers =====
 	ListDnsServers(ctx context.Context, arg ListDnsServersParams) ([]ListDnsServersRow, error)
-	ListDnsServersForDashboard(ctx context.Context, fabricID *uuid.UUID) ([]ListDnsServersForDashboardRow, error)
+	ListDnsServersForDashboard(ctx context.Context, arg ListDnsServersForDashboardParams) ([]ListDnsServersForDashboardRow, error)
 	// ===== DNS views =====
 	ListDnsViews(ctx context.Context, arg ListDnsViewsParams) ([]DnsView, error)
 	// Split-horizon: every view bound to a fabric, ordered by priority
@@ -1196,7 +1198,7 @@ type Querier interface {
 	// frozen zones (operators freeze a zone to take it off the air
 	// without deleting it).
 	ListDnsZonesByFabric(ctx context.Context, fabricID uuid.UUID) ([]DnsZone, error)
-	ListDnsZonesForDashboard(ctx context.Context, fabricID *uuid.UUID) ([]ListDnsZonesForDashboardRow, error)
+	ListDnsZonesForDashboard(ctx context.Context, arg ListDnsZonesForDashboardParams) ([]ListDnsZonesForDashboardRow, error)
 	ListDownstreamAssetNames(ctx context.Context, pduAssetID uuid.UUID) ([]string, error)
 	// Drives push-drifted. Same filters as push-all plus the persisted
 	// drift status filter. Reads the cache populated by diff_scope /
