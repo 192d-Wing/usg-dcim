@@ -25,6 +25,7 @@ import StatusIndicator from '@cloudscape-design/components/status-indicator';
 import Table from '@cloudscape-design/components/table';
 import Tabs from '@cloudscape-design/components/tabs';
 
+import { scopesToSave, type ScopeInput } from '@/lib/assignment-scopes';
 import { hasCap } from '@/lib/caps';
 import { http } from '@/lib/http';
 import { formatDate, splitTrimmedLines } from '@/lib/utils';
@@ -46,6 +47,7 @@ type Assignment = {
 type Site = { id: string; code: string; name: string };
 type Region = { id: string; code: string; name: string };
 type Fabric = { id: string; slug: string; name: string };
+type Organization = { id: string; name: string };
 type OidcMapping = {
   id: string;
   idp_role: string;
@@ -391,13 +393,16 @@ function AssignmentsManager({ user }: Readonly<{ user: User }>) {
   // memorizes correctly.
   const regionsRes = useList<Region>({ resource: 'inventory/regions', pagination: { pageSize: 200 } });
   const fabricsRes = useList<Fabric>({ resource: 'ipam/fabrics', pagination: { pageSize: 200 } });
+  const orgsRes = useList<Organization>({ resource: 'organizations', pagination: { pageSize: 500 } });
   const roles = rolesRes.result.data ?? [];
   const sites = sitesRes.result.data ?? [];
   const regions = regionsRes.result.data ?? [];
   const fabrics = fabricsRes.result.data ?? [];
+  const orgs = orgsRes.result.data ?? [];
   const sitesById = new Map(sites.map((s) => [s.id, s]));
   const regionsById = new Map(regions.map((r) => [r.id, r]));
   const fabricsById = new Map(fabrics.map((f) => [f.id, f]));
+  const orgsById = new Map(orgs.map((o) => [o.id, o]));
 
   const roleOptions: SelectProps.Option[] = roles.map((r) => ({
     value: r.id,
@@ -412,9 +417,10 @@ function AssignmentsManager({ user }: Readonly<{ user: User }>) {
   const fabricOptions: SelectProps.Option[] = fabrics.map((f) => ({
     value: f.id, label: `${f.slug} · ${f.name}`,
   }));
+  const orgOptions: SelectProps.Option[] = orgs.map((o) => ({ value: o.id, label: o.name }));
 
   const [roleOpt, setRoleOpt] = useState<SelectProps.Option | null>(null);
-  const [scopeRows, setScopeRows] = useState<{ scope_type: string; target_id: string }[]>([]);
+  const [scopeRows, setScopeRows] = useState<ScopeInput[]>([]);
 
   function addScopeRow() {
     setScopeRows([...scopeRows, { scope_type: 'global', target_id: '' }]);
@@ -428,16 +434,13 @@ function AssignmentsManager({ user }: Readonly<{ user: User }>) {
 
   async function assign() {
     if (!roleOpt?.value) { toast.error('Pick a role'); return; }
+    const scopes = scopesToSave(scopeRows);
+    if (!scopes) { toast.error('Every scope row needs a target. Fill it in or remove the row.'); return; }
     try {
       await http.post('/admin/assignments', {
         user_id: user.id,
         role_id: roleOpt.value,
-        scopes: scopeRows
-          .filter((s) => s.scope_type === 'global' || s.target_id)
-          .map((s) => ({
-            scope_type: s.scope_type,
-            target_id: s.scope_type === 'global' ? null : s.target_id,
-          })),
+        scopes,
       });
       toast.success('Role assigned');
       setRoleOpt(null);
@@ -473,6 +476,10 @@ function AssignmentsManager({ user }: Readonly<{ user: User }>) {
     if (s.scope_type === 'fabric' && s.target_id) {
       const fabric = fabricsById.get(s.target_id);
       if (fabric) return `fabric:${fabric.slug}`;
+    }
+    if (s.scope_type === 'organization' && s.target_id) {
+      const org = orgsById.get(s.target_id);
+      if (org) return `organization:${org.name}`;
     }
     return `${s.scope_type}:${s.target_id ?? '*'}`;
   }
@@ -558,21 +565,24 @@ function AssignmentsManager({ user }: Readonly<{ user: User }>) {
                       expandToViewport
                     />
                   )}
-                  {/* site_group, enclave, organization fall through to
-                      free-text. site_group has no list endpoint yet;
-                      enclave + organization are literal strings (not
-                      UUIDs) by design — see security/scope.py. */}
+                  {row.scope_type === 'organization' && (
+                    <Select
+                      placeholder="Pick an organization"
+                      selectedOption={orgOptions.find((o) => o.value === row.target_id) ?? null}
+                      onChange={({ detail }) => updateScopeRow(idx, { target_id: detail.selectedOption.value ?? '' })}
+                      options={orgOptions}
+                      expandToViewport
+                    />
+                  )}
+                  {/* Free text: an enclave is a literal string, and
+                      site_group has no list endpoint yet, so it takes the
+                      group's ID. */}
                   {(row.scope_type === 'site_group'
-                    || row.scope_type === 'enclave'
-                    || row.scope_type === 'organization') && (
+                    || row.scope_type === 'enclave') && (
                     <Input
                       value={row.target_id}
                       onChange={({ detail }) => updateScopeRow(idx, { target_id: detail.value })}
-                      placeholder={
-                        row.scope_type === 'enclave' ? 'enclave name'
-                        : row.scope_type === 'organization' ? 'organization label'
-                        : 'site group name'
-                      }
+                      placeholder={row.scope_type === 'enclave' ? 'enclave name' : 'site group ID'}
                     />
                   )}
                   <Button iconName="close" variant="inline-icon" onClick={() => removeScopeRow(idx)} ariaLabel="Remove row" />

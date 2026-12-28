@@ -76,15 +76,30 @@ type Querier interface {
 // changes to a user.
 const capUsersUpdate = "admin:users:update"
 
+// TxBeginner is the part of *pgxpool.Pool that role assignments need.
+type TxBeginner interface {
+	BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error)
+}
+
 type Handler struct {
 	Q     Querier
 	Audit audit.Recorder
+	// Pool saves or removes a role assignment and its limits in one
+	// transaction. When nil (tests), the steps run on Q one by one.
+	Pool TxBeginner
 	// DefaultDnsRecursiveUpstreams is the env-backed fallback used by
 	// GET /admin/system/dns-settings when the system_settings row is
 	// absent (or empty). Wired from main.go from
 	// DCIM_DNS_RECURSIVE_UPSTREAMS (comma-separated); default is
 	// {"1.1.1.1", "8.8.8.8"} to match Python's settings.py.
 	DefaultDnsRecursiveUpstreams []string
+}
+
+// NewHandler returns a handler that does all its work on db. Services use
+// it, so that none can leave out Pool.
+func NewHandler(db httpx.Database) *Handler {
+	q := dbq.New(db)
+	return &Handler{Q: q, Audit: q, Pool: db}
 }
 
 func (h *Handler) Mount(r chi.Router) {

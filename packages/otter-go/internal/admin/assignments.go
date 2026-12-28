@@ -4,12 +4,8 @@
 // are ABAC dimensions (region/site/fabric/etc.) — the scope_type
 // enum is shared with oidc_role_mappings.scope_dimension.
 //
-// Multi-table writes (assignment + scope rows) run as sequential
-// inserts rather than wrapped in a transaction. The existing Go
-// codebase doesn't expose pgx transactions on the Querier
-// interface, so partial-failure semantics match the rest of the
-// surface: on a scope INSERT error, the assignment row + earlier
-// scopes are committed. Operator deletes + retries to clean up.
+// An assignment without scope rows is unlimited, so the assignment and
+// its scope rows are always written in one transaction (inTx).
 package admin
 
 import (
@@ -17,6 +13,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -148,6 +146,73 @@ type assignmentCreateReq struct {
 	Scopes []scopeRowIn `json:"scopes"`
 }
 
+// maxScopeTarget is the length of role_scopes.target_id, in characters.
+const maxScopeTarget = 255
+
+// uuidScopeTypes are the scope types whose target is the id of a row.
+// Enclaves and classifications are free text.
+var uuidScopeTypes = map[string]struct{}{
+	"region": {}, "site": {}, "site_group": {}, "organization": {}, "fabric": {},
+}
+
+// checkAssignmentScopes reports whether an assignment may be saved with
+// these scopes, and writes a 400 when it may not. It rewrites ids to their
+// usual form, the one the rest of the database uses.
+//
+// COMPLIANCE MAPPING:
+// - NIST 800-53: SI-10 (Information Input Validation) — assignment scopes must name an existing target
+func (h *Handler) checkAssignmentScopes(w http.ResponseWriter, r *http.Request, scopes []scopeRowIn) bool {
+	refuse := func(msg string) bool {
+		httpx.Error(w, http.StatusBadRequest, msg)
+		return false
+	}
+	for i, s := range scopes {
+		if _, ok := validScopeTypes[s.ScopeType]; !ok {
+			return refuse("unknown scope_type " + s.ScopeType)
+		}
+		target := ""
+		if s.TargetID != nil {
+			target = *s.TargetID
+		}
+		if utf8.RuneCountInString(target) > maxScopeTarget {
+			return refuse("target_id is longer than 255 characters")
+		}
+		if s.ScopeType == "global" {
+			continue
+		}
+		if strings.TrimSpace(target) == "" {
+			return refuse("target_id required with scope_type " + s.ScopeType)
+		}
+		if _, ok := uuidScopeTypes[s.ScopeType]; !ok {
+			continue
+		}
+		id, err := uuid.Parse(target)
+		if err != nil {
+			return refuse("target_id must be the id of a " + s.ScopeType)
+		}
+		target = id.String()
+		n, err := h.Q.CountScopeTargetMatches(r.Context(), dbq.CountScopeTargetMatchesParams{Dimension: s.ScopeType, Target: target})
+		if err != nil {
+			httpx.WriteMapped(w, err)
+			return false
+		}
+		if n == 0 {
+			return refuse("target_id does not match any " + s.ScopeType)
+		}
+		scopes[i].TargetID = &target
+	}
+	return true
+}
+
+// inTx runs fn in one transaction, so that all of its writes are kept or
+// none.
+func (h *Handler) inTx(ctx context.Context, fn func(Querier) error) error {
+	if h.Pool == nil {
+		return fn(h.Q)
+	}
+	return pgx.BeginTxFunc(ctx, h.Pool, pgx.TxOptions{}, func(tx pgx.Tx) error { return fn(dbq.New(tx)) })
+}
+
 func (h *Handler) createAssignment(w http.ResponseWriter, r *http.Request) {
 	var req assignmentCreateReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil ||
@@ -155,13 +220,8 @@ func (h *Handler) createAssignment(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusBadRequest, "user_id and role_id required")
 		return
 	}
-	// Validate scope_type up front before any writes.
-	for _, s := range req.Scopes {
-		if _, ok := validScopeTypes[s.ScopeType]; !ok {
-			httpx.Error(w, http.StatusBadRequest,
-				"unknown scope_type "+s.ScopeType)
-			return
-		}
+	if !h.checkAssignmentScopes(w, r, req.Scopes) {
+		return
 	}
 	// Verify both sides exist (separate 404s so the operator sees
 	// which one was wrong).
@@ -198,24 +258,23 @@ func (h *Handler) createAssignment(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, status, msg)
 		return
 	}
-	assignment, err := h.Q.CreateUserRole(r.Context(), dbq.CreateUserRoleParams{UserID: req.UserID, RoleID: req.RoleID})
-	if err != nil {
-		status, msg := httpx.Mapped(err)
-		httpx.Error(w, status, msg)
-		return
-	}
-	// Sequential scope inserts — see file header for partial-
-	// failure semantics. The Python doesn't expose a true
-	// transaction either; SQLAlchemy's implicit session.commit
-	// at the end is the closest equivalent.
-	for _, s := range req.Scopes {
-		if _, err := h.Q.CreateRoleScope(r.Context(), dbq.CreateRoleScopeParams{
-			AssignmentID: assignment.ID, ScopeType: s.ScopeType, TargetID: s.TargetID,
-		}); err != nil {
-			status, msg := httpx.Mapped(err)
-			httpx.Error(w, status, msg)
-			return
+	var assignment dbq.UserRole
+	err = h.inTx(r.Context(), func(q Querier) (err error) {
+		if assignment, err = q.CreateUserRole(r.Context(), dbq.CreateUserRoleParams{UserID: req.UserID, RoleID: req.RoleID}); err != nil {
+			return err
 		}
+		for _, s := range req.Scopes {
+			if _, err := q.CreateRoleScope(r.Context(), dbq.CreateRoleScopeParams{
+				AssignmentID: assignment.ID, ScopeType: s.ScopeType, TargetID: s.TargetID,
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		httpx.WriteMapped(w, err)
+		return
 	}
 	audit.Record(r.Context(), h.Audit, nil, audit.Event{
 		Action:     "role_assignment.create",
@@ -251,14 +310,14 @@ func (h *Handler) deleteAssignment(w http.ResponseWriter, r *http.Request) {
 	}
 	// Scope rows first — the FK has no ON DELETE behavior so the
 	// parent delete would error if children still existed.
-	if err := h.Q.DeleteRoleScopesForAssignment(r.Context(), id); err != nil {
-		status, msg := httpx.Mapped(err)
-		httpx.Error(w, status, msg)
-		return
-	}
-	if _, err := h.Q.DeleteUserRole(r.Context(), id); err != nil {
-		status, msg := httpx.Mapped(err)
-		httpx.Error(w, status, msg)
+	if err := h.inTx(r.Context(), func(q Querier) error {
+		if err := q.DeleteRoleScopesForAssignment(r.Context(), id); err != nil {
+			return err
+		}
+		_, err := q.DeleteUserRole(r.Context(), id)
+		return err
+	}); err != nil {
+		httpx.WriteMapped(w, err)
 		return
 	}
 	audit.Record(r.Context(), h.Audit, nil, audit.Event{
