@@ -331,6 +331,52 @@ roles as having had the DCIM role without a limit since the mapping was created
 does not store who holds which identity provider role; get that from the identity
 provider. There is no schema change. Rolling back removes the limits again.
 
+### Upgrading: limited administrators can no longer change admin records
+
+**Security fix; some administrators lose access.** An administrator whose role was
+limited to a site, organization or other scope could still make every change on the
+Admin page, including giving themselves a role without the limit. An administrator
+could also hand out roles with capabilities they did not hold. From this release:
+
+- Creating, changing or deleting users, roles, assignments, role mappings and system
+  settings needs the capability **without a scope**. Limited administrators can still
+  view all of them, but their changes get 403.
+- Assigning or mapping a role, or changing which role or scope a mapping has, also
+  needs every capability in that role without a scope. So does creating a role or
+  changing its capabilities.
+- Setting a user's password needs every capability of that user's assigned roles
+  without a scope, because it allows signing in as them.
+- Limited users can still create, list and revoke their own API tokens. Revoking
+  someone else's needs `admin:api-tokens:delete` without a scope.
+
+Before upgrading, make sure at least one active administrator holds `*` without a
+scope. This lists the directly assigned roles with admin capabilities. It only reads:
+
+```sql
+SELECT u.email, u.is_active, r.name AS dcim_role, ur.created_at AS assigned_at,
+       CASE WHEN count(s.id) = 0
+              OR bool_or(s.scope_type::text = 'global' OR COALESCE(s.target_id, '') = '')
+            THEN 'unlimited' ELSE 'LIMITED: view only after upgrade' END AS admin_access
+FROM user_roles ur
+JOIN users u ON u.id = ur.user_id
+JOIN roles r ON r.id = ur.role_id
+LEFT JOIN role_scopes s ON s.assignment_id = ur.id
+WHERE EXISTS (SELECT 1 FROM jsonb_array_elements_text(r.permission_codes::jsonb) c
+              WHERE c = '*' OR c LIKE 'admin:%' OR c LIKE '*:%')
+GROUP BY ur.id, u.email, u.is_active, r.name
+ORDER BY u.email, r.name;
+```
+
+For role mappings, check `scope_dimension` in `oidc_role_mappings`: empty means
+unlimited. To let someone keep making admin changes, have an unlimited administrator
+assign them an admin role without a scope.
+
+If any administrator was limited, or held admin capabilities without `*`, review
+`audit_log` for `role_assignment.create`, `oidc_role_mapping.create`,
+`oidc_role_mapping.update`, `role.create`, `role.update` and
+`admin.user.password_set`, and undo any grant that should not exist. There is no
+schema change. Rolling back removes the checks again.
+
 ### Cilium BGP exposure (optional)
 
 Set `bgp.enabled=true` and the chart emits four Cilium CRDs to advertise

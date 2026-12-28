@@ -198,13 +198,17 @@ func (h *Handler) createOidcMapping(w http.ResponseWriter, r *http.Request) {
 		target = nil // "" → NULL
 	}
 	// Verify the target DCIM role exists.
-	if _, err := h.Q.GetAdminRole(r.Context(), req.DcimRoleID); err != nil {
+	role, err := h.Q.GetAdminRole(r.Context(), req.DcimRoleID)
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			httpx.Error(w, http.StatusNotFound, "role not found")
 			return
 		}
 		status, msg := httpx.Mapped(err)
 		httpx.Error(w, status, msg)
+		return
+	}
+	if !mayGrantRole(w, r, role) {
 		return
 	}
 	// Pre-check idp_role uniqueness (column has UNIQUE constraint
@@ -319,6 +323,38 @@ func (h *Handler) checkUpdatedScope(w http.ResponseWriter, r *http.Request, id u
 	return h.checkMappingScope(w, r, newDim, newTarget)
 }
 
+// checkUpdatedRole applies mayGrantRole to the role the row will end up
+// with. Changing only the scope is a new grant of the current role, so that
+// is checked too; other edits are not.
+func (h *Handler) checkUpdatedRole(w http.ResponseWriter, r *http.Request, id uuid.UUID, req *oidcMappingUpdateReq) bool {
+	if req.DcimRoleID == nil && !req.scopeDimensionSet && !req.scopeTargetSet {
+		return true
+	}
+	roleID := req.DcimRoleID
+	if roleID == nil {
+		current, err := h.Q.GetOidcRoleMapping(r.Context(), id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			httpx.Error(w, http.StatusNotFound, msgMappingNotFound)
+			return false
+		}
+		if err != nil {
+			httpx.WriteMapped(w, err)
+			return false
+		}
+		roleID = &current.DcimRoleID
+	}
+	role, err := h.Q.GetAdminRole(r.Context(), *roleID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		httpx.Error(w, http.StatusNotFound, "role not found")
+		return false
+	}
+	if err != nil {
+		httpx.WriteMapped(w, err)
+		return false
+	}
+	return mayGrantRole(w, r, role)
+}
+
 func (h *Handler) updateOidcMapping(w http.ResponseWriter, r *http.Request) {
 	id, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
@@ -343,17 +379,8 @@ func (h *Handler) updateOidcMapping(w http.ResponseWriter, r *http.Request) {
 	if !h.checkUpdatedScope(w, r, id, &req, dim) {
 		return
 	}
-	// If dcim_role_id is changing, verify the target role exists.
-	if req.DcimRoleID != nil {
-		if _, err := h.Q.GetAdminRole(r.Context(), *req.DcimRoleID); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				httpx.Error(w, http.StatusNotFound, "role not found")
-				return
-			}
-			status, msg := httpx.Mapped(err)
-			httpx.Error(w, status, msg)
-			return
-		}
+	if !h.checkUpdatedRole(w, r, id, &req) {
+		return
 	}
 	out, err := h.Q.UpdateOidcRoleMapping(r.Context(), dbq.UpdateOidcRoleMappingParams{
 		ID:             id,

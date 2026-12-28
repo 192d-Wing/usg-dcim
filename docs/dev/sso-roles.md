@@ -83,6 +83,24 @@ or code from the table, or the item's ID.
 Older versions stored the scope but did not apply it: see
 [Upgrading](../DEPLOYMENT.md#upgrading-scoped-role-mappings-now-apply).
 
+## Who can change users, roles and mappings
+
+Users, roles, assignments, role mappings and system settings belong to no site or
+organization, so a scope can't limit changes to them.
+
+- Changing them needs the `admin:…` capability **without a scope**. With a scope,
+  the same capability only allows viewing, and what it shows is not filtered.
+- Nobody can pass on more than they hold. Assigning or mapping a role, or changing
+  its capabilities, needs every capability in the role without a scope, even if the
+  assignment or mapping has one.
+- Setting a password counts as granting everything the user's assigned roles allow.
+- One unlimited role is enough, even if the same person also has limited ones.
+- API tokens have their owner's scope. Anyone with `admin:api-tokens:…` can manage
+  their own; revoking someone else's needs `admin:api-tokens:delete` without a scope.
+
+These rules came with
+[an upgrade that affects limited administrators](../DEPLOYMENT.md#upgrading-limited-administrators-can-no-longer-change-admin-records).
+
 ## Which account an SSO login uses
 
 DCIM finds the account by the identity provider's `sub`. If none matches, it
@@ -140,6 +158,8 @@ request.
    - menus present but lists empty, or 403 "outside your scope": check the
      mapping's scope with the query in
      [Upgrading](../DEPLOYMENT.md#upgrading-scoped-role-mappings-now-apply).
+   - Admin page visible but changes give 403: see
+     [Who can change users, roles and mappings](#who-can-change-users-roles-and-mappings).
 3. After a change in Keycloak, sign out and back in.
 
 This does not apply when finch is embedded in usg-ops-console, which handles

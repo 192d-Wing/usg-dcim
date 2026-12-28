@@ -316,6 +316,26 @@ func RequireCapability(code string) func(http.Handler) http.Handler {
 	}
 }
 
+// RequireGlobalCapability is RequireCapability for changes to records that
+// belong to no site, organization or fabric (users, roles, mappings, system
+// settings). The capability must be held without a scope limit; otherwise a
+// limited administrator could lift their own limit.
+//
+// COMPLIANCE MAPPING:
+// - NIST 800-53: AC-3 (Access Enforcement) — deployment-wide changes need an unlimited grant
+// - NIST 800-53: AC-6(1) (Authorize Access to Security Functions)
+func RequireGlobalCapability(code string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return RequireCapability(code)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if p, _ := From(r.Context()); !HoldsGlobally(p, code) {
+				httpx.Error(w, http.StatusForbidden, code+" is limited by scope; this change needs it without a limit")
+				return
+			}
+			next.ServeHTTP(w, r)
+		}))
+	}
+}
+
 func envTruthy(v string) bool {
 	switch strings.ToLower(v) {
 	case "1", "true", "yes", "on":

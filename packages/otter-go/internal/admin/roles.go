@@ -3,8 +3,8 @@
 // Roles carry a list of permission codes that get materialized
 // into a Principal's capability set at login. The API enforces
 // **no-escalation** on create + update: the caller cannot grant
-// codes they don't themselves hold (wildcard-aware via
-// auth.HasCapability). System roles are read-only and undeletable;
+// codes they don't themselves hold without a scope limit
+// (wildcard-aware via auth.HoldsGlobally). System roles are read-only and undeletable;
 // the migration bootstrap creates them and the API protects them
 // from being mutated even by users with admin:roles:* caps.
 package admin
@@ -63,17 +63,39 @@ type roleCreateReq struct {
 	PermissionCodes []string `json:"permission_codes"`
 }
 
-// missingCaps returns the codes in `want` that the principal can't
-// already grant (no-escalation check). Wildcard semantics matched
-// to auth.HasCapability — so "admin:*" grants every admin:foo code.
-func missingCaps(held, want []string) []string {
+// missingCaps returns the codes in `want` that the caller may not pass on:
+// those they don't hold, or hold only within a scope. Roles carry no scope
+// of their own, so granting a limited capability would unlimit it.
+//
+// COMPLIANCE MAPPING:
+// - NIST 800-53: AC-6 (Least Privilege) — administrators can't grant more than they hold
+func missingCaps(p auth.Principal, want []string) []string {
 	var missing []string
 	for _, c := range want {
-		if !auth.HasCapability(held, c) {
+		if !auth.HoldsGlobally(p, c) {
 			missing = append(missing, c)
 		}
 	}
 	return missing
+}
+
+// mayGrantRole reports whether the caller may give someone this role, and
+// writes the error when not. Scopes on the assignment or mapping don't
+// relax the check.
+func mayGrantRole(w http.ResponseWriter, r *http.Request, role dbq.Role) bool {
+	var codes []string
+	if err := json.Unmarshal(role.PermissionCodes, &codes); err != nil {
+		httpx.Error(w, http.StatusInternalServerError, "role has invalid permission_codes")
+		return false
+	}
+	p, _ := auth.From(r.Context())
+	if extra := missingCaps(p, codes); len(extra) > 0 {
+		extraJSON, _ := json.Marshal(extra)
+		httpx.Error(w, http.StatusForbidden,
+			"cannot grant a role with capabilities you don't hold without a scope limit: "+string(extraJSON))
+		return false
+	}
+	return true
 }
 
 func (h *Handler) createRole(w http.ResponseWriter, r *http.Request) {
@@ -93,11 +115,11 @@ func (h *Handler) createRole(w http.ResponseWriter, r *http.Request) {
 	// No-escalation: refuse if any requested code isn't held by the
 	// caller. Sorts the missing list for stable error output.
 	p, _ := auth.From(r.Context())
-	if extra := missingCaps(p.Capabilities, req.PermissionCodes); len(extra) > 0 {
+	if extra := missingCaps(p, req.PermissionCodes); len(extra) > 0 {
 		// Stable order so the error message diffs cleanly.
 		extraJSON, _ := json.Marshal(extra)
 		httpx.Error(w, http.StatusBadRequest,
-			"cannot grant capabilities you don't hold: "+string(extraJSON))
+			"cannot grant capabilities you don't hold without a scope limit: "+string(extraJSON))
 		return
 	}
 	codes, err := json.Marshal(req.PermissionCodes)
@@ -179,10 +201,10 @@ func (h *Handler) updateRole(w http.ResponseWriter, r *http.Request) {
 		// hold every code they're granting (even ones the role
 		// already had — keeps the surface symmetric with create).
 		p, _ := auth.From(r.Context())
-		if extra := missingCaps(p.Capabilities, req.PermissionCodes); len(extra) > 0 {
+		if extra := missingCaps(p, req.PermissionCodes); len(extra) > 0 {
 			extraJSON, _ := json.Marshal(extra)
 			httpx.Error(w, http.StatusBadRequest,
-				"cannot grant capabilities you don't hold: "+string(extraJSON))
+				"cannot grant capabilities you don't hold without a scope limit: "+string(extraJSON))
 			return
 		}
 		codes, _ = json.Marshal(req.PermissionCodes)

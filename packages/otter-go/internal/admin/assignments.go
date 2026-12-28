@@ -174,13 +174,17 @@ func (h *Handler) createAssignment(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, status, msg)
 		return
 	}
-	if _, err := h.Q.GetAdminRole(r.Context(), req.RoleID); err != nil {
+	role, err := h.Q.GetAdminRole(r.Context(), req.RoleID)
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			httpx.Error(w, http.StatusNotFound, "role not found")
 			return
 		}
 		status, msg := httpx.Mapped(err)
 		httpx.Error(w, status, msg)
+		return
+	}
+	if !mayGrantRole(w, r, role) {
 		return
 	}
 	// Dup-check: a (user, role) pair can only be assigned once.

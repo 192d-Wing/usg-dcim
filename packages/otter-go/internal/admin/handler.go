@@ -35,6 +35,7 @@ type Querier interface {
 	CreateAdminUser(ctx context.Context, arg dbq.CreateAdminUserParams) (dbq.CreateAdminUserRow, error)
 	UpdateAdminUser(ctx context.Context, arg dbq.UpdateAdminUserParams) (dbq.UpdateAdminUserRow, error)
 	SetUserPasswordHash(ctx context.Context, arg dbq.SetUserPasswordHashParams) (int64, error)
+	GetUserCapabilities(ctx context.Context, userID uuid.UUID) ([]string, error)
 
 	ListAdminRoles(ctx context.Context, arg dbq.ListAdminRolesParams) ([]dbq.Role, error)
 	CountAdminRoles(ctx context.Context) (int64, error)
@@ -84,27 +85,29 @@ type Handler struct {
 
 func (h *Handler) Mount(r chi.Router) {
 	r.Route("/admin", func(r chi.Router) {
+		// Reads accept a capability limited by scope and show everything.
+		// Changes need it without a limit: see RequireGlobalCapability.
 		r.With(auth.RequireCapability("admin:users:read")).Get("/users", h.listUsers)
-		r.With(auth.RequireCapability("admin:users:create")).Post("/users", h.createUser)
-		r.With(auth.RequireCapability("admin:users:update")).Patch("/users/{id}", h.updateUser)
+		r.With(auth.RequireGlobalCapability("admin:users:create")).Post("/users", h.createUser)
+		r.With(auth.RequireGlobalCapability("admin:users:update")).Patch("/users/{id}", h.updateUser)
 		// Local password set/reset for admin-created users. Same
 		// mutation cap as updateUser — setting a password IS a user
 		// mutation, and a separate cap would just fragment role bundles.
-		r.With(auth.RequireCapability("admin:users:update")).Post("/users/{id}/password", h.setUserPassword)
+		r.With(auth.RequireGlobalCapability("admin:users:update")).Post("/users/{id}/password", h.setUserPassword)
 
 		r.With(auth.RequireCapability("admin:roles:read")).Get("/roles", h.listRoles)
-		r.With(auth.RequireCapability("admin:roles:create")).Post("/roles", h.createRole)
-		r.With(auth.RequireCapability("admin:roles:update")).Patch("/roles/{id}", h.updateRole)
-		r.With(auth.RequireCapability("admin:roles:delete")).Delete("/roles/{id}", h.deleteRole)
+		r.With(auth.RequireGlobalCapability("admin:roles:create")).Post("/roles", h.createRole)
+		r.With(auth.RequireGlobalCapability("admin:roles:update")).Patch("/roles/{id}", h.updateRole)
+		r.With(auth.RequireGlobalCapability("admin:roles:delete")).Delete("/roles/{id}", h.deleteRole)
 
 		r.With(auth.RequireCapability("admin:users:read")).Get("/users/{id}/assignments", h.listUserAssignments)
-		r.With(auth.RequireCapability("admin:users:update")).Post("/assignments", h.createAssignment)
-		r.With(auth.RequireCapability("admin:users:update")).Delete("/assignments/{id}", h.deleteAssignment)
+		r.With(auth.RequireGlobalCapability("admin:users:update")).Post("/assignments", h.createAssignment)
+		r.With(auth.RequireGlobalCapability("admin:users:update")).Delete("/assignments/{id}", h.deleteAssignment)
 
 		r.With(auth.RequireCapability("admin:oidc-mappings:read")).Get("/oidc-role-mappings", h.listOidcMappings)
-		r.With(auth.RequireCapability("admin:oidc-mappings:create")).Post("/oidc-role-mappings", h.createOidcMapping)
-		r.With(auth.RequireCapability("admin:oidc-mappings:update")).Patch("/oidc-role-mappings/{id}", h.updateOidcMapping)
-		r.With(auth.RequireCapability("admin:oidc-mappings:delete")).Delete("/oidc-role-mappings/{id}", h.deleteOidcMapping)
+		r.With(auth.RequireGlobalCapability("admin:oidc-mappings:create")).Post("/oidc-role-mappings", h.createOidcMapping)
+		r.With(auth.RequireGlobalCapability("admin:oidc-mappings:update")).Patch("/oidc-role-mappings/{id}", h.updateOidcMapping)
+		r.With(auth.RequireGlobalCapability("admin:oidc-mappings:delete")).Delete("/oidc-role-mappings/{id}", h.deleteOidcMapping)
 
 		// Static capability catalog for the role-create picker UI; gated
 		// on admin:roles:read because the picker is reachable only when
@@ -116,7 +119,7 @@ func (h *Handler) Mount(r chi.Router) {
 		// gates the GET (and feeds the "current vs default" UI affordance);
 		// system-settings:update gates the PUT (which audits + upserts).
 		r.With(auth.RequireCapability("admin:system-settings:read")).Get("/system/dns-settings", h.getSystemDnsSettings)
-		r.With(auth.RequireCapability("admin:system-settings:update")).Put("/system/dns-settings", h.putSystemDnsSettings)
+		r.With(auth.RequireGlobalCapability("admin:system-settings:update")).Put("/system/dns-settings", h.putSystemDnsSettings)
 	})
 }
 

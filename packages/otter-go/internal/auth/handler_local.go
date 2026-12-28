@@ -294,12 +294,19 @@ func (h *Handler) revokeToken(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusBadRequest, "id is not a uuid")
 		return
 	}
-	if _, err := h.Q.GetApiToken(r.Context(), id); err != nil {
+	tok, err := h.Q.GetApiToken(r.Context(), id)
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			httpx.Error(w, http.StatusNotFound, "token not found")
 			return
 		}
 		httpx.Error(w, http.StatusInternalServerError, "lookup failed")
+		return
+	}
+	// Anyone with the capability may revoke their own tokens. Other people's
+	// are not tied to a site, so that needs the capability without a limit.
+	if tok.OwnerUserID != p.Subject && !HoldsGlobally(p, "admin:api-tokens:delete") {
+		httpx.Error(w, http.StatusForbidden, "revoking another user's token needs admin:api-tokens:delete without a scope limit")
 		return
 	}
 	if err := h.Q.RevokeApiToken(r.Context(), id); err != nil {
