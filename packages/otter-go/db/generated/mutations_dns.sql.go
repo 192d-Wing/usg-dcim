@@ -1442,13 +1442,17 @@ func (q *Queries) ListDnsServerMetricsSamples(ctx context.Context, arg ListDnsSe
 }
 
 const listDnsServersForDashboard = `-- name: ListDnsServersForDashboard :many
-SELECT id, name, site_id, fabric_id, role::text AS role, host(unicast_ip) AS unicast_ip,
-       enabled, last_render_at, last_render_status, last_render_error,
-       last_render_etag, coredns_version, anycast_group_id,
-       created_at, updated_at
-FROM dns_servers
-WHERE ($1::uuid IS NULL OR fabric_id = $1)
-  AND ($2::uuid[] IS NULL OR fabric_id = ANY($2::uuid[]))
+SELECT s.id, s.name, s.site_id, s.fabric_id, s.role::text AS role, host(s.unicast_ip) AS unicast_ip,
+       s.enabled, s.last_render_at, s.last_render_status, s.last_render_error,
+       s.last_render_etag, s.coredns_version, s.anycast_group_id,
+       s.created_at, s.updated_at,
+       (CASE WHEN s.role = 'recursive' THEN f.recursive_engine::text ELSE 'coredns' END)::text AS engine,
+       st.name AS site_name
+FROM dns_servers s
+JOIN fabrics f ON f.id = s.fabric_id
+JOIN sites st ON st.id = s.site_id
+WHERE ($1::uuid IS NULL OR s.fabric_id = $1)
+  AND ($2::uuid[] IS NULL OR s.fabric_id = ANY($2::uuid[]))
 `
 
 type ListDnsServersForDashboardParams struct {
@@ -1472,8 +1476,12 @@ type ListDnsServersForDashboardRow struct {
 	AnycastGroupID   *uuid.UUID `json:"anycast_group_id"`
 	CreatedAt        time.Time  `json:"created_at"`
 	UpdatedAt        time.Time  `json:"updated_at"`
+	Engine           string     `json:"engine"`
+	SiteName         string     `json:"site_name"`
 }
 
+// engine: recursive servers run their fabric's engine; auth servers
+// always run CoreDNS.
 func (q *Queries) ListDnsServersForDashboard(ctx context.Context, arg ListDnsServersForDashboardParams) ([]ListDnsServersForDashboardRow, error) {
 	rows, err := q.db.Query(ctx, listDnsServersForDashboard, arg.FabricID, arg.ScopeFabricIds)
 	if err != nil {
@@ -1499,6 +1507,8 @@ func (q *Queries) ListDnsServersForDashboard(ctx context.Context, arg ListDnsSer
 			&i.AnycastGroupID,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Engine,
+			&i.SiteName,
 		); err != nil {
 			return nil, err
 		}

@@ -1179,6 +1179,8 @@ type Querier interface {
 	ListDnsServerMetricsSamples(ctx context.Context, arg ListDnsServerMetricsSamplesParams) ([]DnsServerMetricsSample, error)
 	// ===== DNS servers =====
 	ListDnsServers(ctx context.Context, arg ListDnsServersParams) ([]ListDnsServersRow, error)
+	// engine: recursive servers run their fabric's engine; auth servers
+	// always run CoreDNS.
 	ListDnsServersForDashboard(ctx context.Context, arg ListDnsServersForDashboardParams) ([]ListDnsServersForDashboardRow, error)
 	// ===== DNS views =====
 	ListDnsViews(ctx context.Context, arg ListDnsViewsParams) ([]DnsView, error)
