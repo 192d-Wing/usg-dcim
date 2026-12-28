@@ -11,6 +11,9 @@ spec:
   template:
     metadata:
       labels: {{- include "finch.labels" . | nindent 8 }}
+      annotations:
+        # New pods on every upgrade: nginx does not reload the ConfigMap below.
+        dcim/helm-revision: {{ .Release.Revision | quote }}
     spec:
       containers:
         - name: finch
@@ -20,6 +23,14 @@ spec:
             - { name: http, containerPort: 80 }
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - { name: locations, mountPath: /etc/nginx/dcim-locations.d, readOnly: true }
+      volumes:
+        # From the umbrella chart. Optional for finch on its own.
+        - name: locations
+          configMap:
+            name: {{ printf "%s-finch-locations" .Release.Name | trunc 63 | trimSuffix "-" }}
+            optional: true
 ---
 apiVersion: v1
 kind: Service

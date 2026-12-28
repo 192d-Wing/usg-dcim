@@ -113,6 +113,8 @@ services:
       DCIM_POSTGRES_DSN_RAW: postgres://dcim:dcim@postgres:5432/dcim
       DCIM_REDIS_DSN: redis://redis:6379/0
       DCIM_JWT_SECRET: &jwt-secret local-dev-only
+      # DCIM_TRUSTED_PROXIES is left unset, here and for lir: both then take
+      # the address finch's nginx saw, which is right for one proxy.
     ports: ["8000:8000"]
     depends_on:
       migrate: { condition: service_completed_successfully }
@@ -125,12 +127,20 @@ services:
     profiles: ["app"]
     # Rootless Podman cannot publish ports below 1024.
     ports: ["8081:80"]
-    depends_on: [api]
+    # Sends /api/v1/lir to lir and /lir to wren.
+    volumes:
+      - ./finch-locations.conf:/etc/nginx/dcim-locations.d/lir.conf:ro
+      - ./finch-resolver.conf.template:/etc/nginx/templates/resolver.conf.template:ro
+    environment:
+      NGINX_ENTRYPOINT_LOCAL_RESOLVERS: "1"
+    # nginx does not start until `api` resolves, and keeps that address:
+    # after api restarts, run `nginx -s reload` in finch. lir and wren may
+    # come and go.
+    depends_on: [api, lir, wren]
 
-  # The LIR API and web app in their own containers. Nothing is routed to
-  # them yet: the api service still serves /api/v1/lir, and finch the LIR
-  # screens. The ports are for trying them out, on this machine only.
-  # The ARIN worker is left out on purpose.
+  # The LIR API and web app. Use them through finch, at
+  # http://localhost:8081/lir/. Their own ports are for debugging, on this
+  # machine only. The ARIN worker is left out on purpose.
   lir:
     build:
       context: ../..
@@ -145,8 +155,8 @@ services:
     depends_on:
       migrate: { condition: service_completed_successfully }
 
-  # http://localhost:8082/lir/ loads the page, but it cannot sign in there:
-  # it expects the API on its own origin.
+  # On its own port the page loads but cannot sign in: it expects the API on
+  # its own origin.
   wren:
     build:
       context: ../../packages/wren

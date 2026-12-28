@@ -29,6 +29,8 @@ tasks:
         echo "  task test         run all package test suites"
         echo "  task lint         run all package linters"
         echo "  task fmt          run all package formatters"
+        echo "  task check:finch-locations"
+        echo "                    check where finch's nginx sends LIR paths"
         echo ""
         echo "Per-animal (task <animal>:<task>; run 'task --list' for the full set):"
         echo "  finch:    dev, build, test, lint, fmt, typecheck"
@@ -95,6 +97,10 @@ tasks:
     desc: Build container images
     cmds:
       - podman compose -f {{.COMPOSE_FILE}} build
+
+  check:finch-locations:
+    desc: Check where finch's nginx sends LIR paths (compose, raw manifests, chart)
+    cmds: [deploy/docker/check-finch-locations.sh]
 
   # ---- Fan-out across all packages ----
   test:

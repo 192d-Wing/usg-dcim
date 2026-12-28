@@ -69,7 +69,8 @@ ingress:
   hosts:
     - host: dcim.local
       paths:
-        - { path: /api/v1/lir,       pathType: Prefix, backend: otter-go }
+        - { path: /api/v1/lir,       pathType: Prefix, backend: lir }
+        - { path: /lir,              pathType: Prefix, backend: wren }
         - { path: /api/v1/auth,      pathType: Prefix, backend: otter-go }
         - { path: /api/v1/audit,     pathType: Prefix, backend: otter-go }
         - { path: /api/v1/telemetry, pathType: Prefix, backend: otter-go }

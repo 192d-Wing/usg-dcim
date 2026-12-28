@@ -156,7 +156,7 @@ test.describe('capability gating with a read-only principal', () => {
     for (const visible of ['/sites', '/buildings', '/racks']) {
       await expect(page.locator(`nav a[href="${visible}"]`).first()).toBeVisible();
     }
-    for (const hidden of ['/admin', '/audit', '/import', '/dns', '/ipam', '/lir', '/registrations']) {
+    for (const hidden of ['/admin', '/audit', '/import', '/dns', '/ipam', '/lir/', '/registrations']) {
       await expect(page.locator(`nav a[href="${hidden}"]`)).toHaveCount(0);
     }
 

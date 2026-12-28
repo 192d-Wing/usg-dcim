@@ -21,17 +21,15 @@ read.
 | Capability catalog | [`packages/otter-go/internal/admin/capabilities.go`](../packages/otter-go/internal/admin/capabilities.go) |
 | HTTP handlers + business logic | [`packages/otter-go/internal/lir/`](../packages/otter-go/internal/lir/) (Go) |
 | ARIN Reg-RWS client + worker | [`packages/otter-go/internal/lir/arin/`](../packages/otter-go/internal/lir/arin/) |
-| API binary (deployed, no traffic yet) | [`packages/otter-go/cmd/lir/`](../packages/otter-go/cmd/lir/) |
+| API binary | [`packages/otter-go/cmd/lir/`](../packages/otter-go/cmd/lir/) |
 | Worker binary | [`packages/otter-go/cmd/lir-worker/`](../packages/otter-go/cmd/lir-worker/) |
 | IPAM move endpoint (bridge) | [`packages/otter-go/internal/ipam/move.go`](../packages/otter-go/internal/ipam/move.go) |
-| Frontend (tenant + NIC) | [`packages/finch/src/pages/lir.tsx`](../packages/finch/src/pages/lir.tsx), [`packages/finch/src/components/lir-*.tsx`](../packages/finch/src/components/) |
-| New web app (deployed, no traffic yet) | [`packages/wren/`](../packages/wren/) |
+| Web app (tenant + NIC) | [`packages/wren/`](../packages/wren/) |
 
-Today `otter-go` serves `/api/v1/lir` and finch serves the screens. The
-`lir` service runs the same handlers on the same database, and wren
-covers the same tasks, but nothing is routed to them yet. Planned next:
-one release that switches traffic to both and removes the finch screens,
-then one that removes LIR from `otter-go`. See
+By default the `lir` service serves `/api/v1/lir`, and wren the screens at
+`/lir/`. `otter-go` runs the same handlers on the same database, for
+installations whose own ingress paths still lead there. A later release
+removes LIR from `otter-go`. See
 [LIR service and web app](DEPLOYMENT.md#lir-service-and-web-app).
 
 ## Concepts
@@ -258,7 +256,7 @@ once as `BackoffAfterAttempt` in
 
 After 5 failed attempts, or at once when it is held, the row sits
 permanently in `arin_status = 'failed'`. The NIC hits `POST /lir/allocations/{id}/arin/retry`
-(UI button on the LIR allocations tab) to reset `arin_attempts=0`
+(**Retry ARIN** under **Allocations** in the LIR app) to reset `arin_attempts=0`
 and flip status back to `'pending'`, or to `'removing'` if the row has a
 net handle. The worker picks the row up on its next tick. For an
 `unconfirmed` row, check ARIN first: a retry can register the net twice.
@@ -293,7 +291,8 @@ deploys it as its own Deployment, **off by default**
 ## Local dev
 
 Set up the database, first administrator and API as described in
-[DEPLOYMENT.md](DEPLOYMENT.md#local-development).
+[DEPLOYMENT.md](DEPLOYMENT.md#local-development), and start the
+[LIR app](dev/getting-started.md#the-lir-app).
 
 There is no sample LIR data. To try the flow, create these in DCIM:
 
@@ -303,10 +302,10 @@ There is no sample LIR data. To try the flow, create these in DCIM:
   * An enabled LIR pool that uses that supernet, for example IPv4,
     `/20`–`/29`, with no ARIN handle.
 
-Then submit a request for an IPv4 `/28` at `/lir`. The **Approval queue**
-shows it; clicking **Approve** carves a `/28` out of the supernet, and the new
-allocation appears in **My allocations**. Open `/ipam` → **Unassigned
-(LIR)** to **Move** it from the landing fabric to wherever you want
+Then open `/lir/` and send a request for an IPv4 `/28` under **Request
+space**. **Approvals** shows it; clicking **Approve** carves a `/28` out of
+the supernet, and the new allocation appears under **Allocations**. Open
+**Unassigned** to **Move** it from the landing fabric to wherever you want
 to use it.
 
 ## Operator workflows
@@ -319,7 +318,7 @@ to use it.
      with that organization as its scope.
   2. Confirm there's at least one **enabled** pool matching the
      tenant's required family with at least one source supernet
-     attached. The Approval queue won't have anything to carve from
+     attached. Approvals won't have anything to carve from
      otherwise.
 
 ### "How do I rotate the ARIN API key?"
@@ -368,8 +367,8 @@ to use it.
 
 ### "An allocation got stuck in arin_status=failed."
 
-  1. Read `arin_last_error` from `GET /lir/allocations/{id}`. The LIR
-     page shows only "Failed (5)", not the error.
+  1. Read the error under **Allocations** in the LIR app, or
+     `arin_last_error` from `GET /lir/allocations/{id}`.
   2. If it says that the net may be registered, look the range up at
      ARIN **before** you retry. If the net exists, do not retry; record
      its handle in the database instead. This is not in the audit log,
@@ -451,7 +450,7 @@ Every site that uses ARIN must hold old submissions when it upgrades, whether or
 
 ### "A tenant wants their space back."
 
-  1. Tenant clicks **Request return** in `/lir` → My allocations.
+  1. Tenant clicks **Request return** under **Allocations** in `/lir/`.
      They provide a reason.
   2. NIC sees the row flip to `return_requested`; clicks
      **Confirm return**.

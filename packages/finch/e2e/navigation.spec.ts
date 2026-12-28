@@ -13,7 +13,6 @@ const PAGES: Array<[path: string, heading: RegExp]> = [
   ['/maintenance', /Maintenance/],
   ['/collectors', /Collectors/],
   ['/ipam', /IPAM|Fabrics|Subnets/i],
-  ['/lir', /LIR/i],
   ['/registrations', /Registrations/i],
   ['/dns', /DNS/i],
   ['/import', /Import/i],

@@ -3,8 +3,8 @@
 # the Go endpoints (e.g. while the Python port is canon).
 enabled: true
 # Two-replica default so a rolling restart / node drain doesn't
-# black-hole /api/v1/lir/* and the IPAM supernet move endpoint, which
-# the umbrella's ingress routes here exclusively.
+# black-hole the API, which the umbrella's ingress routes here, except
+# /api/v1/lir.
 replicaCount: 2
 
 # PodDisruptionBudget gates voluntary disruptions (drains, upgrades).

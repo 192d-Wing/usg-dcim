@@ -1,6 +1,7 @@
 import type { AuthProvider } from '@refinedev/core';
 import { http, TOKEN_KEY } from './http';
 import { endSession, getEmbeddedIdentity, isEmbedded, setEmbeddedIdentity } from './embedded';
+import { isReturnPath } from './return-to';
 
 type Identity = {
   id: string | null;
@@ -57,7 +58,7 @@ export const embeddedAuthProvider: AuthProvider = {
 };
 
 export const standaloneAuthProvider: AuthProvider = {
-  async login({ email, password }: { email: string; password: string }) {
+  async login({ email, password, next }: { email: string; password: string; next?: string | null }) {
     try {
       const r = await http.post('/auth/login', { email, password });
       localStorage.setItem(TOKEN_KEY, r.data.access_token);
@@ -68,7 +69,9 @@ export const standaloneAuthProvider: AuthProvider = {
         capabilities: me.data.capabilities ?? [],
       };
       localStorage.setItem(IDENTITY_KEY, JSON.stringify(identity));
-      return { success: true, redirectTo: '/' };
+      // With a page to return to, the signed-in branch of /login leaves
+      // for it; a redirectTo here would route into this app first.
+      return isReturnPath(next) ? { success: true } : { success: true, redirectTo: '/' };
     } catch (err: any) {
       // The API 401s with {"detail": "invalid credentials"}, which is
       // not the {error:{...}} envelope http.ts normalizes — so the

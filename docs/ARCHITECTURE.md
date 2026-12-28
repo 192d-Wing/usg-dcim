@@ -15,13 +15,13 @@ Package names link to their paths. See
 
 | Component | Package | Role | Language |
 |---|---|---|---|
-| **otter-go** | [packages/otter-go](../packages/otter-go) | Central API, including sign-in and, today, LIR | Go |
+| **otter-go** | [packages/otter-go](../packages/otter-go) | Central API, including sign-in. Still serves the LIR API too, for installations whose own paths lead there | Go |
 | **otter-go-scheduler** | (same image) | Periodic jobs and alert notifications | Go |
 | **otter-go-migrate** | (same image) | Database migrations; the only component that runs them | Go |
-| **lir** | [packages/otter-go/cmd/lir](../packages/otter-go/cmd/lir) | LIR API on its own; **deployed, no traffic yet** | Go |
+| **lir** | [packages/otter-go/cmd/lir](../packages/otter-go/cmd/lir) | LIR API | Go |
 | **lir-worker** | [packages/otter-go/cmd/lir-worker](../packages/otter-go/cmd/lir-worker) | Registers and removes networks at ARIN; **off by default** | Go |
-| **finch** | [packages/finch](../packages/finch) | Dashboard, including the LIR screens | TypeScript (React + Vite) |
-| **wren** | [packages/wren](../packages/wren) | LIR web app; **deployed, no traffic yet** | Rust (Yew, WASM) |
+| **finch** | [packages/finch](../packages/finch) | Dashboard | TypeScript (React + Vite) |
+| **wren** | [packages/wren](../packages/wren) | LIR web app, at `/lir/` | Rust (Yew, WASM) |
 | **heron** | [packages/heron](../packages/heron) | Telemetry ingest (mTLS, :8443) | Go |
 | **magpie** | [packages/magpie](../packages/magpie) | Alert evaluator + collector sweep | Go |
 | **beagle** | [packages/beagle](../packages/beagle) | DNS health probe | Go |
@@ -31,7 +31,7 @@ Package names link to their paths. See
 
 ## Component diagram
 
-Dashed boxes are deployed but get no user traffic yet, or are off by default.
+Dashed boxes are off by default. The paths are those of the default ingress.
 
 ```mermaid
 flowchart LR
@@ -72,6 +72,9 @@ flowchart LR
 
     operator -- "HTTPS /" --> finch
     operator -- "HTTPS /api" --> otter
+    operator -- "HTTPS /lir" --> wren
+    operator -- "HTTPS /api/v1/lir" --> lir
+    finch -. "/lir, if it arrives here" .-> wren
     operator -. "OIDC redirect" .-> idp
     otter -- "OIDC code exchange" --> idp
     otter <--> pg
@@ -98,8 +101,8 @@ flowchart LR
     badger -. "device protocols" .-> devices
     badger -- "zone bundle" --> coredns
 
-    class finch,otter,sched,heron,magpie,beagle central
-    class wren,lir,lirw idle
+    class finch,otter,sched,wren,lir,heron,magpie,beagle central
+    class lirw idle
     class pg,redis store
     class badger,buf,coredns site
     class operator,idp,smtp,arin,devices,dns_t ext
@@ -108,7 +111,8 @@ flowchart LR
 ### Connections at a glance
 
 - **UI → API.** The ingress sends `/` to `finch` and `/api` to `otter-go`,
-  which also runs the OIDC sign-in with the IdP.
+  which also runs the OIDC sign-in with the IdP. `/lir` goes to `wren` and
+  `/api/v1/lir` to `lir`.
 - **Hot write path.** `badger` posts telemetry batches over **mTLS** to
   `heron:8443`, which writes the `telemetry_samples` hypertable + freshness
   rows. Without a `telemetry_url`, telemetry goes to `otter-go` instead.
@@ -126,13 +130,12 @@ flowchart LR
 
 ### LIR service and web app
 
-LIR is moving out of `otter-go` and finch in three releases. Only the first is
-done:
+LIR is moving out of `otter-go` and finch in three releases. The first two are done:
 
 | Step | State | Who serves users |
 |---|---|---|
 | 1. Add `lir`, `lir-worker` and `wren` | Done | `otter-go` and finch, as before |
-| 2. Send `/api/v1/lir` to `lir` and `/lir` to `wren`; remove the finch screens | Planned | `lir` and `wren` |
+| 2. Send `/api/v1/lir` to `lir` and `/lir` to `wren`; remove the finch screens | Done, chart 0.6.0 | `wren`, with `lir` or, where a site's own paths lead there, `otter-go` |
 | 3. Remove LIR from `otter-go` | Planned | `lir` and `wren` |
 
 - **Same code and database.** `lir` is built from the `otter-go` module and runs
@@ -142,6 +145,11 @@ done:
   or usg-ops-console issued.
 - **Moving a block** out of the landing fabric (`/ipam/supernets/{id}/move`)
   stays in `otter-go`, because it is an IPAM operation.
+- **finch passes `/lir` on.** Where the ingress sends `/lir` to finch, its nginx hands
+  the request to `wren`. In the Helm chart it leaves the LIR API with `otter-go`; in
+  compose and the raw manifests it sends that to `lir`.
+- **Sign-in from the LIR app** goes through finch's sign-in page and back. finch
+  returns only to paths under `/lir`.
 - **wren has two modes.** Standalone at `/lir/`, on the DCIM origin; and embedded
   in usg-ops-console at `/t/lir/`, where its nginx passes on the LIR API and five
   `otter-go` calls and nothing else.

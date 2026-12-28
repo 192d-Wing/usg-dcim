@@ -36,9 +36,9 @@ Run `make finch` from the repository root for the frontend.
 > podman compose -f deploy/docker/docker-compose.yml --profile app up -d --build
 > ```
 >
-> The profile also starts the [LIR service and web app](#lir-service-and-web-app)
-> on `127.0.0.1:8002` and `127.0.0.1:8082`, for trying them out. Nothing uses them
-> yet, and you cannot sign in to the web app at that address.
+> The profile also starts the [LIR service and web app](#lir-service-and-web-app).
+> Open the app at <http://localhost:8081/lir/>. Its own port, `127.0.0.1:8082`,
+> loads the page, but you cannot sign in there.
 
 Access:
 - API: http://localhost:8000
@@ -260,8 +260,7 @@ Helm chart lives at `deploy/helm/dcim/`. Provides:
 - `otter-go-scheduler` (periodic jobs) Deployment + Service
 - `finch` (frontend) Deployment + Service
 - `lir` (LIR API) and `wren` (LIR web app) Deployments + Services +
-  PodDisruptionBudgets; they get no traffic yet, see
-  [LIR service and web app](#lir-service-and-web-app)
+  PodDisruptionBudgets; see [LIR service and web app](#lir-service-and-web-app)
 - `lir-worker` (ARIN registration) Deployment, off by default
 - `heron` (telemetry ingest) Deployment + Service (mTLS terminated here)
 - `magpie` (alerts) and `beagle` (DNS probes) Deployments + Services
@@ -301,9 +300,100 @@ See `deploy/helm/dcim/values.yaml` for the full surface.
 
 | Chart version | Note |
 |---|---|
+| 0.6.0 | [LIR has its own service and web app](#upgrading-to-chart-060-lir-has-its-own-service-and-web-app) |
 | 0.5.0 | [Source addresses and API answers](#upgrading-to-chart-050-source-addresses-and-api-answers) |
 | 0.5.0, and later images for 0.4.0 | [Limited administrators can no longer change admin records](#upgrading-limited-administrators-can-no-longer-change-admin-records) |
 | 0.4.0, and later images for 0.3.0 | [Scoped role mappings now apply](#upgrading-scoped-role-mappings-now-apply) |
+
+### Upgrading to chart 0.6.0: LIR has its own service and web app
+
+The LIR screens are no longer part of finch. LIR is now a web app of its own,
+`wren`, at `/lir/`. By default the ingress also sends the LIR API to the `lir`
+service. There is no schema change. Find your case:
+
+| Your installation | What happens | What to do |
+|---|---|---|
+| Default `ingress.hosts`, `networkPolicy.enabled` is true | The chart refuses to render until it knows your ingress controller. Nothing changes on the cluster | [Set `allowFrom`](#name-the-ingress-controller) |
+| `wren.enabled=false` | **Users have no LIR screens.** The API still works | Set `wren.enabled=true`, and make sure the `dcim-wren` image can be pulled |
+| Default `ingress.hosts`, `lir` or `wren` disabled | The chart refuses to render | Enable it, or [change the paths](#your-own-ingress-paths) |
+| Your own `ingress.hosts` | Works without a change: finch passes `/lir` on to `wren`, and `otter-go` still serves the LIR API | [Change the paths](#your-own-ingress-paths) before the release that removes LIR from `otter-go` |
+| `ingress.enabled=false` | The chart does not know your routes. `/lir` works if your route leads to finch | Send `/api/v1/lir` to `<release>-lir` and `/lir` to `<release>-wren`, port 8000, and [set `allowFrom`](#name-the-ingress-controller). Never send `/t/lir` there |
+| DCIM runs inside usg-ops-console | **finch there has no LIR screens.** Its "Open LIR" button opens the console tool `lir`, and does nothing until the console has one | Before you upgrade, read [LIR in the console](#lir-in-the-console) |
+| Chart older than 0.4.0 | `lir` and `wren` start for the first time. LIR gives 502 or 503 until they are ready | Upgrade to 0.4.0 or 0.5.0 first |
+
+Also read the [notes for 0.5.0](#upgrading-to-chart-050-source-addresses-and-api-answers)
+if you skip that version: they cover sites behind two proxies and changed answers of
+the API.
+
+Afterwards, sign in, open `/lir/` and look at **Pools** or **My requests**. A few
+requests can fail while pods are replaced. A finch page that was open during the
+upgrade may need a reload.
+
+#### Name the ingress controller
+
+With network policies on, only the peers you name can reach `lir` and `wren`. Set
+the namespace your ingress controller runs in:
+
+```yaml
+lir:
+  allowFrom:
+    - namespaceSelector:
+        matchLabels: { kubernetes.io/metadata.name: ingress-nginx }
+wren:
+  allowFrom:
+    - namespaceSelector:
+        matchLabels: { kubernetes.io/metadata.name: ingress-nginx }
+```
+
+- If your values file already has a `lir:` or `wren:` block, put `allowFrom` inside
+  it. A second block replaces the first, with all its settings.
+- If you do not know the namespace, use `- namespaceSelector: {}`. It admits every
+  pod in the cluster, as the policy of `otter-go` does.
+- The chart checks only that a peer is named, not that it is the right one. With a
+  wrong namespace, LIR does not answer.
+
+#### Your own ingress paths
+
+Helm replaces lists, so if you set `ingress.hosts`, you do not get new default paths.
+A later release removes LIR from `otter-go`; `/api/v1/lir` then gives 404 there.
+Before that upgrade, change these two lines and set `allowFrom` as above:
+
+```yaml
+        - { path: /api/v1/lir, pathType: Prefix, backend: lir }
+        - { path: /lir,        pathType: Prefix, backend: wren }
+```
+
+If you use the default paths and want to disable `lir` or `wren`, copy the whole
+`ingress.hosts` list from the chart's `values.yaml` first. Then send `/api/v1/lir` to
+`otter-go` if `lir` is off, and remove `/lir` if `wren` is off.
+
+#### LIR in the console
+
+Users who open DCIM inside usg-ops-console have no LIR screens until the console has
+a tool named `lir`. If they need LIR there, keep them on the previous version until
+that is done, or have them open `/lir/` on the DCIM address, if they can sign in to
+DCIM itself.
+
+To set it up:
+
+1. In the console, add a tool with the id `lir` that leads to `/t/lir/` on `wren`.
+   Its gateway must set the framing policy ([LIR-15](compliance/POAM.md#open-entries)).
+2. Add the gateway to `wren.allowFrom`, if network policies are on.
+3. Set `global.config.console.lirToolId: lir` and upgrade.
+4. Test it, including a change of user. It has only been tested against a stand-in
+   for the console.
+
+#### Going back to chart 0.5.0 or older
+
+1. If you set `global.config.console.lirToolId` and go back to 0.4.0, clear it and
+   upgrade first. The LIR app of 0.4.0 does not check for a change of user.
+2. If the ARIN worker is on, turn it off as in [Rolling back](#rolling-back).
+3. Run `helm history dcim`, then `helm rollback dcim <revision>`. Always name the
+   revision.
+
+This also restores the old values and paths, and finch has its LIR screens again.
+Data entered with the new version stays. Users with `/lir/...` open should load
+`/lir/` again.
 
 ### Upgrading to chart 0.5.0: source addresses and API answers
 
@@ -404,35 +494,34 @@ LIR app does not check for a change of user.
 
 ### LIR service and web app
 
-The chart runs `lir`, a separate LIR API, and `wren`, a new LIR web app. **No
-ingress path leads to them yet:** `otter-go` still serves `/api/v1/lir` and finch
-the LIR screens. A later release will switch traffic over; see
+`lir` serves the LIR API, and `wren` the LIR web app at `/lir/`. The default ingress
+sends `/api/v1/lir` to `lir` and `/lir` to `wren`. Where `/lir` leads to finch
+instead, finch passes it on to `wren`. `otter-go` still serves the LIR API as well,
+for installations whose own paths lead there; a later release removes it. See
 [ARCHITECTURE.md](ARCHITECTURE.md#lir-service-and-web-app).
 
 Both are on by default, so the images `dcim-lir` and `dcim-wren` must be in your
-registry under the tag you deploy. To leave them out, set `lir.enabled=false` and
-`wren.enabled=false`.
+registry under the tag you deploy. **Without `wren` there are no LIR screens.** To
+leave one out, see [Your own ingress paths](#your-own-ingress-paths).
 
 | Value | Default | Meaning |
 |---|---|---|
 | `lir.postgresql.dsn`, `lir.postgresql.existingSecret` | empty | Database login for `lir`. Empty uses `global.postgresql.dsn` |
 | `lir.postgresql.maxConns` | 5 | Connections per pod for requests; the readiness check uses one more |
-| `lir.allowFrom`, `wren.allowFrom` | `[]` | NetworkPolicy peers that may connect. `lir` always accepts `wren`; `wren` accepts nobody by default |
+| `lir.allowFrom`, `wren.allowFrom` | `[]` | NetworkPolicy peers that may connect. `lir` always accepts `wren`, and `wren` this release's finch. **Required** for an ingress path to `lir` or `wren` while network policies are on; see [Name the ingress controller](#name-the-ingress-controller) |
 | `lir.worker.*` | off | See [The ARIN worker](#the-arin-worker) |
 | `global.config.trustedProxies` | `[]` | Which proxies may name the source address, for `otter-go` and `lir` together. See [above](#sites-behind-two-proxies-check-the-source-address) |
 | `global.config.console.*` | mode `standalone` | Sign-in through usg-ops-console, for `otter-go` and `lir` together |
-| `global.config.console.lirToolId` | empty | The LIR app's tool id in the console. Set, `otter-go` accepts it on the five calls the app needs. **Leave empty for now**, see below |
+| `global.config.console.lirToolId` | empty | The LIR app's tool id in the console. Set, `otter-go` accepts it on the five calls the app needs. Use `lir`: the button in finch opens the tool with that id. **Leave empty until the console is ready**, see below |
 
 - `lir` needs `global.config.jwtSecret`, unless the console mode is `console`.
   The chart refuses to render without it.
 - **Never expose `/t/lir/`.** That page is for the console gateway, which must set
   the framing policy. The chart refuses ingress paths to `wren` other than `/lir`.
-- **Do not use the LIR app inside the console yet.** It now checks who is signed in
-  before every change, but this has only been tested against a stand-in for the
-  console. The console also needs an entry for the app, and its gateway must set the
-  framing policy ([LIR-15](compliance/POAM.md#open-entries)). See the known limits in
-  the [wren README](../packages/wren/README.md#known-limits). Signing in to DCIM
-  itself through the console is not affected.
+- **The LIR app inside the console needs preparation**; see
+  [LIR in the console](#lir-in-the-console) and the known limits in the
+  [wren README](../packages/wren/README.md#known-limits). Signing in to DCIM itself
+  through the console is not affected.
 
 To check `lir` after an upgrade, call it directly. It must answer 200:
 
@@ -862,6 +951,8 @@ chart's default tag `0.1.0` is not published. The Ingress answers to `dcim.local
 so add `127.0.0.1 dcim.local` to your hosts file and open
 <http://dcim.local:8080>. Then
 [create the first administrator](#first-administrator).
+
+`values-k3d.yaml` turns network policies off, so it needs no `allowFrom`.
 
 CI runs `helm lint` and `helm template` on every PR (see
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)); a real

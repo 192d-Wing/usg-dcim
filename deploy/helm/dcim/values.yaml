@@ -93,10 +93,12 @@ global:
       # accepts that audience on the five endpoints the LIR app needs. Empty
       # turns that off; lir itself then uses "lir".
       #
-      # DO NOT SET THIS FOR USERS YET. It switches on the embedded LIR app,
-      # which does not notice when another person signs in to the console: an
-      # open tab still shows the first user's data, and what is done there is
-      # recorded as the second user. The next LIR release (PR B) fixes this.
+      # Setting it switches on the embedded LIR app. Before you do so for
+      # users: the console needs an entry for the app under this id, and its
+      # gateway must set the framing policy for /t/lir/, because wren does not
+      # (POAM LIR-15). Clear it again before a rollback to chart 0.4.0.
+      # Use "lir" unless you cannot: the "Open LIR" button in embedded DCIM
+      # always opens the console tool with that id.
       lirToolId: ""
       jwksRefreshSeconds: 300
       leewaySeconds: 30
@@ -155,7 +157,8 @@ otter-go:
   enabled: true
   # Endpoints currently owned by otter-go and routed via the
   # umbrella's ingress (`ingress.hosts[].paths`):
-  #   /api/v1/lir/*    LIR pools/requests/allocations
+  #   /api/v1/lir/*    only where ingress.hosts still sends it here; the
+  #                    default sends it to lir. A later release removes it.
   #   /api/v1/ipam/*   full IPAM surface (PR 18 cutover):
   #                    fabrics + vrfs + vrf-bgp-peers + supernets +
   #                    subnets + addresses + overlays + vnis + vteps +
@@ -174,8 +177,8 @@ otter-go-scheduler:
   #   ipam_utilization_sweep.
   enabled: true
 
-# LIR API in its own process. Runs beside otter-go, which still serves
-# /api/v1/lir: no ingress path leads here yet. See charts/lir/values.yaml.
+# LIR API in its own process. The default ingress sends /api/v1/lir here. See
+# charts/lir/values.yaml.
 lir:
   enabled: true
   replicaCount: 2
@@ -186,7 +189,11 @@ lir:
   postgresql:
     dsn: ""
     existingSecret: ""
-  # NetworkPolicy peers that may connect, besides wren.
+  # NetworkPolicy peers that may connect, besides wren. REQUIRED with the
+  # default ingress paths and networkPolicy.enabled: name your ingress
+  # controller's namespace, here and under wren.
+  #   - namespaceSelector:
+  #       matchLabels: { kubernetes.io/metadata.name: ingress-nginx }
   allowFrom: []
   worker:
     # The ARIN worker. If an older one (otter-go-worker) ever ran, follow its
@@ -199,12 +206,14 @@ lir:
       dsn: ""
       existingSecret: ""
 
-# LIR web app. Not in any ingress path yet. Never expose /t/lir/ publicly:
-# it is for the console gateway only. See charts/wren/values.yaml.
+# LIR web app, at /lir/. finch has no LIR screens, so without it there are
+# none. Where the ingress sends /lir to finch, finch passes it on. Never expose
+# /t/lir/ publicly: it is for the console gateway only. See
+# charts/wren/values.yaml.
 wren:
   enabled: true
   replicaCount: 2
-  # NetworkPolicy peers that may connect. Empty means nobody.
+  # NetworkPolicy peers that may connect, besides finch. As under lir.
   allowFrom: []
 
 finch:
@@ -299,9 +308,14 @@ ingress:
         - path: /api/v1/ipam
           pathType: Prefix
           backend: otter-go
+        # These two need lir.allowFrom and wren.allowFrom, see there.
         - path: /api/v1/lir
           pathType: Prefix
-          backend: otter-go
+          backend: lir
+        # Never add /t/lir: the chart refuses it.
+        - path: /lir
+          pathType: Prefix
+          backend: wren
         # PR 179 cutover: /api/v1/auth/* moves to otter-go. Every
         # authenticated request hits /auth/me, so this is the highest-
         # blast-radius cutover. Parity verified: Go and Python share

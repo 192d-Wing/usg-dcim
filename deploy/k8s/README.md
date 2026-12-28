@@ -10,7 +10,7 @@ This directory is for working without Helm:
 
 | Path | Contents |
 |---|---|
-| [`central/`](./central/) | Postgres, Redis, Keycloak, the API, finch, heron, magpie, beagle and an nginx proxy |
+| [`central/`](./central/) | Postgres, Redis, Keycloak, the API, `lir`, finch, wren, heron, magpie, beagle and an nginx proxy |
 | [`site42/`](./site42/) | Example site: badger, CoreDNS (auth), Hickory (recursive) and GoBGP in one pod |
 | [`site-base/`](./site-base/) | A namespace only; nothing uses it |
 | [`kind-config.yaml`](./kind-config.yaml) | kind cluster with ports 80, 443 and 5353 mapped to the host |
@@ -50,8 +50,10 @@ Images that use `packages/shared-go` build from the repository root:
 
 ```bash
 podman build -t dcim-finch:dev packages/finch
+podman build -t dcim-wren:dev packages/wren
 podman build -t dcim-badger:dev packages/badger
 podman build -t dcim-otter-go:dev -f packages/otter-go/Containerfile .
+podman build -t dcim-lir:dev -f packages/otter-go/Containerfile.lir .
 podman build -t dcim-heron:dev -f packages/heron/Containerfile .
 podman build -t dcim-magpie:dev -f packages/magpie/Containerfile .
 podman build -t dcim-beagle:dev -f packages/beagle/Containerfile .
@@ -60,7 +62,7 @@ podman build -t dcim-beagle:dev -f packages/beagle/Containerfile .
 Then load them into the cluster:
 
 ```bash
-for name in finch badger otter-go heron magpie beagle; do
+for name in finch wren badger otter-go lir heron magpie beagle; do
   podman save "localhost/dcim-${name}:dev" -o "/tmp/dcim-${name}.tar"
   KIND_EXPERIMENTAL_PROVIDER=podman kind load image-archive "/tmp/dcim-${name}.tar" --name kind-cluster
   rm "/tmp/dcim-${name}.tar"
@@ -95,6 +97,10 @@ Forward the frontend and open <http://localhost:8081>:
 ```bash
 kubectl port-forward svc/finch 8081:80 -n dcim
 ```
+
+LIR is at <http://localhost:8081/lir/>: finch passes `/lir` to `wren` and
+`/api/v1/lir` to `lir`. The rules are in `central/finch.yaml`. After you change them,
+restart finch.
 
 SSO is not set up here: Keycloak identifies itself as
 `https://keycloak.prod.dev.mil`, behind the nginx proxy. To try SSO, use the

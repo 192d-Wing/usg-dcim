@@ -1,4 +1,4 @@
-# LIR web app. No ingress path leads here yet.
+# LIR web app. The default ingress sends /lir here; otherwise finch does.
 #
 # It serves two copies of the app on one port:
 #   /lir/    for browsers on the DCIM origin
@@ -16,8 +16,8 @@ podDisruptionBudget:
 service:
   port: 8000
 
-# Who may connect when networkPolicy.enabled is true, as a list of
-# NetworkPolicy peers. Empty means nobody (the kubelet's probes still work).
+# Who may connect when networkPolicy.enabled is true, besides this release's
+# finch, as a list of NetworkPolicy peers. The kubelet's probes always work.
 # An ingress controller or console gateway needs an entry here, such as:
 #   - namespaceSelector:
 #       matchLabels: { kubernetes.io/metadata.name: ingress-nginx }

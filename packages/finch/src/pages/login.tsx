@@ -14,6 +14,8 @@
 
 import { useEffect, useState, type CSSProperties } from 'react';
 import { useLogin } from '@refinedev/core';
+import { NavigateToResource } from '@refinedev/react-router';
+import { useLocation } from 'react-router';
 import { applyMode, Mode } from '@cloudscape-design/global-styles';
 
 import Button from '@cloudscape-design/components/button';
@@ -23,9 +25,11 @@ import Input from '@cloudscape-design/components/input';
 import SpaceBetween from '@cloudscape-design/components/space-between';
 
 import { loginBranding } from '@/config/login-branding';
+import { isEmbedded } from '@/lib/embedded';
 import { http } from '@/lib/http';
+import { rememberReturnTo, returnToFrom } from '@/lib/return-to';
 
-type Values = { email: string; password: string };
+type Values = { email: string; password: string; next?: string | null };
 
 /** GET /auth/methods response — see otter-go internal/auth/handler_methods.go. */
 type AuthMethods = {
@@ -40,7 +44,7 @@ type AuthMethods = {
 // `--var` keys.
 type BrandVars = CSSProperties & Record<`--login-${string}`, string>;
 
-function initiateOidc(loginUrl: string) {
+function initiateOidc(loginUrl: string, next: string | null) {
   const randomB64 = (bytes = 16) => {
     const buf = new Uint8Array(bytes);
     globalThis.crypto.getRandomValues(buf);
@@ -51,12 +55,27 @@ function initiateOidc(loginUrl: string) {
   const nonce = randomB64();
   sessionStorage.setItem('dcim.oidc.state', state);
   sessionStorage.setItem('dcim.oidc.nonce', nonce);
+  rememberReturnTo(next);
   const sep = loginUrl.includes('?') ? '&' : '?';
   globalThis.location.href =
     `${loginUrl}${sep}state=${state}&nonce=${nonce}`;
 }
 
+/** /login for a user who is signed in, or has just signed in here: on to
+ *  the page they came from, else to Sites. */
+export function SignedInPage() {
+  const { search } = useLocation();
+  // Embedded, the console decides which app the frame shows.
+  const next = isEmbedded() ? null : returnToFrom(search);
+  useEffect(() => {
+    // A page load, because the target belongs to another app.
+    if (next) globalThis.location.replace(next);
+  }, [next]);
+  return next ? null : <NavigateToResource resource="inventory/sites" />;
+}
+
 export function LoginPage() {
+  const next = returnToFrom(useLocation().search);
   const { mutate: login, isPending } = useLogin<Values>();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -119,7 +138,7 @@ export function LoginPage() {
       // doesn't mount) — so failures must be read here or they render
       // nowhere and the form fails silently.
       login(
-        { email, password },
+        { email, password, next },
         {
           onSuccess: (result) => {
             if (!result.success) {
@@ -172,7 +191,7 @@ export function LoginPage() {
           <p className="login-subtitle">{loginBranding.formSubtitle}</p>
 
           {ssoEnabled && (
-            <Button variant="primary" fullWidth onClick={() => initiateOidc(ssoLoginUrl)}>
+            <Button variant="primary" fullWidth onClick={() => initiateOidc(ssoLoginUrl, next)}>
               {loginBranding.sso.label}
             </Button>
           )}

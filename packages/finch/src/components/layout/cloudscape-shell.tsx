@@ -31,6 +31,8 @@ type NavItem = {
   text: string;
   /** Required capability (string for one, array for any-of). */
   cap?: string | string[];
+  /** Another app on this origin: load the page instead of routing to it. */
+  separateApp?: boolean;
 };
 
 const NAV_ITEMS: NavItem[] = [
@@ -43,13 +45,17 @@ const NAV_ITEMS: NavItem[] = [
   { href: '/maintenance', text: 'Maintenance' },
   { href: '/collectors', text: 'Collectors' },
   { href: '/ipam',       text: 'IPAM',       cap: 'ipam:subnets:read' },
-  { href: '/lir',        text: 'LIR',        cap: ['lir:requests:create', 'lir:requests:read', 'lir:allocations:read'] },
+  { href: '/lir/',       text: 'LIR',        cap: ['lir:requests:create', 'lir:requests:read', 'lir:allocations:read'], separateApp: true },
   { href: '/registrations', text: 'Registrations', cap: ['nicreg:requests:create', 'nicreg:requests:read'] },
   { href: '/dns',        text: 'DNS',        cap: 'dns:servers:read' },
   { href: '/import',     text: 'Import',     cap: 'inventory:bulk:execute' },
   { href: '/audit',      text: 'Audit log',  cap: 'audit:events:read' },
   { href: '/admin',      text: 'Admin',      cap: ['admin:users:read', 'admin:roles:read'] },
 ];
+
+function isSeparateApp(href: string): boolean {
+  return NAV_ITEMS.some((it) => it.separateApp && it.href === href);
+}
 
 /** Mirror of the backend's find_matching_capability: a held pattern
  *  grants a code when the segment counts match and every pattern
@@ -81,7 +87,7 @@ function breadcrumbsFor(path: string): { text: string; href: string }[] {
     // /registrations → "Registrations") so the crumb isn't a raw
     // lowercase path segment; abbreviate UUID leaves; otherwise
     // title-case the segment.
-    const navLabel = NAV_ITEMS.find((it) => it.href === href)?.text;
+    const navLabel = NAV_ITEMS.find((it) => it.href === href || it.href === `${href}/`)?.text;
     const isUuid = /^[0-9a-f-]{8,}$/i.test(seg);
     const text = navLabel
       ?? (isUuid ? `${seg.slice(0, 8)}…` : seg.charAt(0).toUpperCase() + seg.slice(1));
@@ -133,7 +139,10 @@ function ShellBody() {
     items: NAV_ITEMS
       .filter((it) => hasCap(caps, it.cap))
       .map((it) => ({ id: it.href, text: it.text })),
-    onItemClick: ({ detail }) => navigate(detail.id),
+    onItemClick: ({ detail }) => {
+      if (isSeparateApp(detail.id)) globalThis.location.assign(detail.id);
+      else navigate(detail.id);
+    },
   }), [caps, navigate]);
 
   // "Region" selector — analogous to AWS's region picker. Persists in
@@ -205,7 +214,8 @@ function ShellBody() {
             header={{ href: '/', text: 'Enterprise data-center ops' }}
             activeHref={location.pathname}
             onFollow={(e) => {
-              if (!e.detail.external) {
+              // For a separate app the browser follows the link itself.
+              if (!e.detail.external && !isSeparateApp(e.detail.href)) {
                 e.preventDefault();
                 navigate(e.detail.href);
               }

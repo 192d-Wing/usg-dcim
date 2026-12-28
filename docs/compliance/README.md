@@ -13,8 +13,9 @@
 | [AUDIT_LOGGING.md](AUDIT_LOGGING.md) | What is audited, record format, known gaps |
 | [POAM.md](POAM.md) | Open gaps and proposed fixes |
 
-They describe the state after the first of three LIR releases: `lir` and `wren`
-are deployed, but get no user traffic. `otter-go` still serves the LIR API with
-the same code.
+They describe the state after the second of three LIR releases: by default, users
+reach LIR through `lir` and `wren`. `otter-go` still serves the LIR API with the
+same code, for installations whose own ingress paths lead there. The third
+release removes it.
 
 Not written yet: telemetry and audit data retention.

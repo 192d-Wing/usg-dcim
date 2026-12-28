@@ -11,8 +11,10 @@ Push-Location $root
 # Images that use packages/shared-go build from the repository root.
 $images = @(
     @{ Name = 'dcim-finch';   Context = 'packages/finch';  File = 'packages/finch/Containerfile' },
+    @{ Name = 'dcim-wren';    Context = 'packages/wren';   File = 'packages/wren/Containerfile' },
     @{ Name = 'dcim-badger';  Context = 'packages/badger'; File = 'packages/badger/Containerfile' },
     @{ Name = 'dcim-otter-go'; Context = '.'; File = 'packages/otter-go/Containerfile' },
+    @{ Name = 'dcim-lir';     Context = '.'; File = 'packages/otter-go/Containerfile.lir' },
     @{ Name = 'dcim-heron';   Context = '.'; File = 'packages/heron/Containerfile' },
     @{ Name = 'dcim-magpie';  Context = '.'; File = 'packages/magpie/Containerfile' },
     @{ Name = 'dcim-beagle';  Context = '.'; File = 'packages/beagle/Containerfile' }

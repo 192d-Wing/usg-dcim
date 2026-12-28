@@ -1,4 +1,47 @@
+{{- /* allowFrom for the given components, to paste into a values file. */ -}}
+{{- define "dcim.allowFromSnippet" -}}
+{{- range . }}
+{{ . }}:
+  allowFrom:
+    - namespaceSelector:
+        matchLabels: { kubernetes.io/metadata.name: ingress-nginx }
+{{- end }}
+
+If your file already has a block `{{ join ":` or `" . }}:`, put allowFrom inside it,
+in place of an empty one. Do not add a second block: it would replace the first,
+with all its settings.
+
+Replace ingress-nginx with the namespace your ingress controller runs in. If
+you do not know it, use `- namespaceSelector: {}` instead. That admits every pod
+in the cluster, as the policy of otter-go does.
+{{- end -}}
 {{- if .Values.ingress.enabled }}
+{{- /*
+Stop on a path that would not work, or that would make /t/lir/ public: wren
+serves that without frame protection, for the console gateway only.
+*/}}
+{{- $blocked := list }}
+{{- $disabled := list }}
+{{- range .Values.ingress.hosts }}
+{{- range .paths }}
+{{- if has .backend (list "lir" "wren") }}
+{{- if not (dig .backend "enabled" false $.Values.AsMap) }}
+{{- $disabled = append $disabled .backend | uniq }}
+{{- else if and $.Values.networkPolicy.enabled (not (index $.Values .backend "allowFrom")) }}
+{{- $blocked = append $blocked .backend | uniq }}
+{{- end }}
+{{- if and (eq .backend "wren") (not (has .path (list "/lir" "/lir/"))) }}
+{{- fail (printf "ingress path %s must not lead to wren: only /lir may, or /t/lir/ becomes public" .path) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- with $disabled }}
+{{- fail (printf "ingress.hosts leads to %s, which the chart leaves out (%s.enabled is false). Either enable it, or change ingress.hosts in your values: %s. Helm replaces lists, so first copy all of ingress.hosts from the chart's values.yaml, or every other path is lost" (join " and " .) (join ".enabled, " .) (join ", and " (concat (ternary (list "send /api/v1/lir to `backend: otter-go`") list (has "lir" .)) (ternary (list "remove /lir (without wren there is NO LIR web app)") list (has "wren" .))))) }}
+{{- end }}
+{{- with $blocked }}
+{{- fail (printf "ingress.hosts leads to %s, but the network policies would block the ingress controller, and LIR would not answer. Nothing was changed. Your values file needs this, at the start of the line:\n%s" (join " and " .) (include "dcim.allowFromSnippet" .)) }}
+{{- end }}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
