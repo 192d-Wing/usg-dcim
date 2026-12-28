@@ -1,0 +1,54 @@
+{{- if and .Values.enabled .Values.worker.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "lir.workerFullname" . }}
+  labels: {{- include "lir.workerLabels" . | nindent 4 }}
+spec:
+  # Fixed on purpose, not values: ARIN submission is not idempotent, so an
+  # update must stop the old worker before it starts a new one.
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: {{- include "lir.workerSelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "lir.workerLabels" . | nindent 8 }}
+      # No revision annotation as on the API: a stop during a submission holds
+      # that allocation for a person, so unrelated upgrades must not restart
+      # this pod. After a DSN change, restart it by hand.
+    spec:
+      automountServiceAccountToken: false
+      # One ARIN call can take 30 s.
+      terminationGracePeriodSeconds: 45
+      securityContext: {{- toYaml (mergeOverwrite (deepCopy .Values.global.podSecurityContext) .Values.podSecurityContext) | nindent 8 }}
+      containers:
+        - name: lir-worker
+          image: {{ include "lir.image" . }}
+          imagePullPolicy: {{ .Values.global.image.pullPolicy }}
+          command: ["/lir-worker"]
+          ports:
+            # 8000, as every other pod here, not the binary's 8080.
+            - { name: http, containerPort: 8000 }
+          env:
+            - { name: WORKER_HEALTH_ADDR,  value: ":8000" }
+            - { name: WORKER_TICK_SECONDS, value: {{ .Values.worker.tickSeconds | quote }} }
+            - { name: WORKER_MAX_PER_TICK, value: {{ .Values.worker.maxPerTick | quote }} }
+            - name: DCIM_POSTGRES_DSN_RAW
+              valueFrom:
+                secretKeyRef:
+                  {{- if .Values.worker.postgresql.existingSecret }}
+                  name: {{ .Values.worker.postgresql.existingSecret }}
+                  key: {{ .Values.worker.postgresql.existingSecretKey }}
+                  {{- else }}
+                  name: {{ include "lir.workerFullname" . }}-db
+                  key: dsn
+                  {{- end }}
+          readinessProbe: {{- toYaml .Values.readinessProbe | nindent 12 }}
+          livenessProbe:  {{- toYaml .Values.livenessProbe  | nindent 12 }}
+          resources:      {{- toYaml .Values.worker.resources | nindent 12 }}
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+{{- end }}

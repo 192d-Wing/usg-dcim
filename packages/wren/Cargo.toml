@@ -1,0 +1,51 @@
+[package]
+name = "wren"
+description = "LIR web app: address space requests, allocations and pool administration."
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "LicenseRef-USG-Internal"
+publish = false
+
+# The library holds everything; main.rs only mounts it. Integration tests in
+# tests/ can link a library, not a binary.
+[lib]
+name = "wren"
+
+[[bin]]
+name = "wren"
+path = "src/main.rs"
+# Same file name as the library, so rustdoc covers the library only.
+doc = false
+
+[dependencies]
+# Pinned to a full commit on the public repo's main branch. The console repo
+# has no tags; bump this only on purpose, and re-run the protocol fixtures.
+console-sdk = { version = "0.1.0", git = "https://github.com/192d-Wing/usg-ops-console.git", rev = "281ab8ca197c6183d32d0877c6174bd0a4187977", features = ["web"] }
+futures = "0.3.34"
+gloo-events = "0.2.0"
+gloo-timers = "0.3.0"
+js-sys = "0.3.107"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+# Must equal the wasm-bindgen CLI in tools/toolchain.lock and Trunk.toml.
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "0.4.80"
+web-sys = { version = "0.3.107", features = [
+  "Document", "Element", "Headers", "HtmlDialogElement", "HtmlElement", "HtmlInputElement",
+  "HtmlSelectElement", "HtmlTextAreaElement", "Location", "PageTransitionEvent", "Request",
+  "RequestCredentials", "RequestInit", "Response", "Storage", "StorageEvent", "Window",
+] }
+yew = { version = "0.23.0", features = ["csr"] }
+yew-router = "0.20.0"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = "z"

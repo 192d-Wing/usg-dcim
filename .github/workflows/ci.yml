@@ -14,7 +14,9 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # On main, let the running build finish: it publishes that commit's images.
+  # A third push still replaces one that is waiting.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   finch:
@@ -89,6 +91,91 @@ jobs:
       - name: go test
         run: go test -race -count=1 ./...
 
+  # The LIR web app: Rust compiled to WASM, served by nginx. The runner's
+  # rustup installs the toolchain rust-toolchain.toml names. No other job waits
+  # for this one, and it publishes nothing: the image is built and checked in
+  # container-build. Its crates run code at build time, so the job's token can
+  # only read. cargo-deny has its own workflow, cargo-deny.yml.
+  wren:
+    name: wren (fmt + clippy + test + build)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      CARGO_INCREMENTAL: '0'
+    defaults:
+      run:
+        working-directory: packages/wren
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # Used by this job only, never by a published image. A pull request can
+      # read main's cache but not write to it.
+      - name: Cache crates and build output
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            packages/wren/target
+          key: ${{ runner.os }}-wren-${{ hashFiles('packages/wren/rust-toolchain.toml', 'packages/wren/Cargo.lock') }}
+
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+
+      - name: Format
+        run: cargo fmt --check
+
+      # Both targets: the app runs as WASM, its tests on the host.
+      - name: Clippy
+        run: |
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --all-targets --target wasm32-unknown-unknown -- -D warnings
+
+      - name: Tests
+        run: cargo test --locked
+
+      - name: Release build
+        run: tools/build.sh
+
+      # What a first visit downloads, gzipped. index.console.html is left
+      # out: a browser loads one of the two entry pages.
+      - name: Size budget
+        env:
+          BUDGET_KIB: '380'
+        run: |
+          total=0
+          for f in dist/index.html dist/*.css dist/*.js dist/*.svg dist/*.wasm; do
+            n=$(gzip -9c "$f" | wc -c)
+            echo "$n $f"
+            total=$((total + n))
+          done
+          echo "total: $total bytes, budget: $((BUDGET_KIB * 1024))"
+          if [ "$total" -gt $((BUDGET_KIB * 1024)) ]; then
+            echo "::error::wren's first download is over its budget of $BUDGET_KIB KiB gzipped"
+            exit 1
+          fi
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: packages/wren/tests/browser/package-lock.json
+
+      # Sign-in, forms, CSP and accessibility in Chromium, against stubs.
+      - name: Install the browser tests
+        working-directory: .
+        run: |
+          npm ci --prefix packages/wren/tests/browser --ignore-scripts --no-audit --no-fund
+          packages/wren/tests/browser/node_modules/.bin/playwright install --with-deps chromium
+
+      - name: Browser tests
+        working-directory: .
+        run: packages/wren/tests/browser/run.sh
+
   # sqlc drift gate: migrate a throwaway Postgres, dump its schema,
   # regenerate db/generated with pinned sqlc, and fail on any diff.
   # This catches the whole class of silent query/schema drift the
@@ -135,10 +222,19 @@ jobs:
       # Lives here because this job already has a TimescaleDB server. The
       # tests create and drop their own empty databases; without the env
       # var (the go job) they skip.
-      - name: otter-go-migrate command tests (live Postgres)
+      # -p 1: the lir tests create and drop roles, which the whole server
+      # shares. The count at the end fails the step if a test was skipped
+      # or did not run, which `go test` reports as success.
+      - name: Live Postgres tests (otter-go-migrate, lir)
         env:
           DCIM_PG_TEST_DSN: postgres://dcim:dcim@localhost:5432/dcim
-        run: go test -race -count=1 -run '_Live$' ./cmd/otter-go-migrate
+        run: |
+          set -o pipefail
+          go test -race -count=1 -p 1 -v -run '_Live$' ./cmd/otter-go-migrate ./cmd/lir | tee /tmp/live-tests.log
+          want=$(cat cmd/otter-go-migrate/*_test.go cmd/lir/*_test.go | grep -cE '^func Test[A-Za-z0-9_]*_Live\(')
+          got=$(grep -cE '^--- PASS: Test[A-Za-z0-9_]*_Live ' /tmp/live-tests.log)
+          echo "live tests passed: $got of $want"
+          test "$want" -gt 0 && test "$got" -eq "$want"
 
       - name: Dump schema for sqlc
         # Statement-aware filter drops the TimescaleDB continuous-
@@ -349,13 +445,16 @@ jobs:
           # Go services that import packages/shared-go via an in-tree
           # replace directive — build context must be repo root so the
           # COPY of packages/shared-go resolves. The dcim-otter-go image
-          # is multi-binary (otter-go HTTP server + scheduler + worker
-          # + migrate); helm chooses the entrypoint per pod, so a Helm
-          # release pins a single image tag for every otter-go deployment.
+          # is multi-binary (otter-go HTTP server + scheduler + migrate);
+          # helm chooses the entrypoint per pod, so a Helm release pins a
+          # single image tag for every otter-go deployment.
           - { image: dcim-heron,  context: .,               containerfile: packages/heron/Containerfile,  platforms: 'linux/amd64, linux/arm64' }
           - { image: dcim-magpie, context: .,               containerfile: packages/magpie/Containerfile, platforms: 'linux/amd64, linux/arm64' }
           - { image: dcim-beagle, context: .,               containerfile: packages/beagle/Containerfile, platforms: 'linux/amd64, linux/arm64' }
           - { image: dcim-otter-go, context: .,             containerfile: packages/otter-go/Containerfile, platforms: 'linux/amd64, linux/arm64' }
+          # The LIR API and the ARIN worker, from the otter-go module.
+          - { image: dcim-lir,    context: .,               containerfile: packages/otter-go/Containerfile.lir, platforms: 'linux/amd64, linux/arm64' }
+          - { image: dcim-wren,   context: packages/wren,   containerfile: packages/wren/Containerfile,   platforms: 'linux/amd64, linux/arm64' }
           # wolf DNS images — BUILD ONLY, never pushed from here.
           #
           # These already ship on a different release track:
@@ -468,6 +567,12 @@ jobs:
           echo "arm64 variant reports: $got"
           test "$got" = "aarch64"
 
+      # Headers, CSP, paths and proxy rules, on the image about to be
+      # published.
+      - name: Check what dcim-wren serves
+        if: matrix.image == 'dcim-wren'
+        run: packages/wren/tools/test-image.sh localhost/dcim-wren-amd64:build
+
       - name: Assemble ${{ matrix.image }} manifest list
         if: ${{ matrix.platforms }}
         run: |
@@ -525,6 +630,23 @@ jobs:
           helm template dcim deploy/helm/dcim \
             -f deploy/helm/dcim/values-k3d.yaml > /tmp/dcim-k3d.yaml
 
+      # Everything that is off by default for lir and wren.
+      - name: helm template (ARIN worker, console sign-in, restricted DSNs)
+        run: |
+          helm template dcim deploy/helm/dcim \
+            --set lir.worker.enabled=true \
+            --set 'lir.worker.egressCIDRs={192.0.2.0/24}' \
+            --set lir.postgresql.dsn=postgres://dcim_lir@postgres:5432/dcim \
+            --set lir.worker.postgresql.existingSecret=lir-worker-dsn \
+            --set global.config.console.mode=both \
+            --set global.config.console.issuer=https://console.example.mil \
+            --set global.config.console.jwksUrl=https://console.example.mil/jwks.json \
+            --set global.config.console.requiredAcr=example \
+            --set global.config.console.lirToolId=lir \
+            --set 'lir.allowFrom[0].namespaceSelector.matchLabels.example=ingress' \
+            --set 'wren.allowFrom[0].namespaceSelector.matchLabels.example=console' \
+            > /tmp/dcim-lir-all.yaml
+
       - name: helm template (dhcp-site, both families)
         run: |
           for family in 4 6; do
@@ -549,4 +671,5 @@ jobs:
           tar -xzf /tmp/kc.tar.gz -C /usr/local/bin kubeconform
           kubeconform -summary -strict -kubernetes-version 1.30.0 /tmp/dcim-default.yaml
           kubeconform -summary -strict -kubernetes-version 1.30.0 /tmp/dcim-k3d.yaml
+          kubeconform -summary -strict -kubernetes-version 1.30.0 /tmp/dcim-lir-all.yaml
           kubeconform -summary -strict -kubernetes-version 1.30.0 /tmp/dhcp-site-4.yaml /tmp/dhcp-site-6.yaml

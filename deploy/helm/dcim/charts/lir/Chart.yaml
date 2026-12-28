@@ -1,0 +1,9 @@
+apiVersion: v2
+name: lir
+description: |
+  LIR service (packages/otter-go/cmd/lir) and the ARIN worker
+  (cmd/lir-worker), both from the dcim-lir image. Uses the same database
+  as otter-go. The worker is off by default.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

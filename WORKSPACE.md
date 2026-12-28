@@ -8,8 +8,9 @@ lives under `deploy/`.
 
 | Package | Animal rationale | Role | Language |
 |---|---|---|---|
-| `packages/otter-go/` | Dexterous, central | API, scheduler, ARIN worker, migrations | Go |
+| `packages/otter-go/` | Dexterous, central | API, scheduler, migrations; also the LIR service and ARIN worker (image `dcim-lir`) | Go |
 | `packages/finch/` | Small, fast, user-facing | Dashboard | TypeScript (Vite + React) |
+| `packages/wren/` | Small bird, like finch | LIR web app, not routed yet | Rust (Yew, WASM) |
 | `packages/badger/` | Persistent digger | Site collector | Go |
 | `packages/heron/` | Wades through streams | Telemetry ingest | Go |
 | `packages/magpie/` | Noisy | Alert evaluation | Go |
@@ -20,13 +21,14 @@ lives under `deploy/`.
 
 ## Conventions
 
-- Each deployable package owns its `Containerfile` and manifest (`package.json` /
-  `go.mod`). Go packages that use `packages/shared-go` build their image from the
+- Each deployable package owns its `Containerfile` and manifest (`package.json`,
+  `go.mod` or `Cargo.toml`). Go packages that use `packages/shared-go` build their image from the
   repository root.
 - Go code used by one package lives in its `internal/`; promote it to
   `packages/shared-go/` only when 2+ packages use it.
 - The root `Taskfile.yaml` delegates to per-package taskfiles, for example
   `task otter-go:test` or `task finch:build`. `task --list` shows them all.
+  wren has no taskfile of its own; its tasks are in the root one.
 - `go.work` at the repo root lists the Go packages, except
   `packages/wolf/coredns-nsec3sign`, which builds on its own (`GOWORK=off`).
 

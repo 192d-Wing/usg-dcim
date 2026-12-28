@@ -1,0 +1,13 @@
+{{- if .Values.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "wren.fullname" . }}
+  labels: {{- include "wren.labels" . | nindent 4 }}
+spec:
+  # Not a value: /t/lir/ must not be reachable from outside the cluster.
+  type: ClusterIP
+  ports:
+    - { name: http, port: {{ .Values.service.port }}, targetPort: http, protocol: TCP }
+  selector: {{- include "wren.selectorLabels" . | nindent 4 }}
+{{- end }}

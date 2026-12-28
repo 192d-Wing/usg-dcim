@@ -74,6 +74,7 @@ const (
 type ConsoleConfig struct {
 	Issuer       string        // exact console origin (iss)
 	Audience     string        // tool id (aud), "dcim"
+	LIRAudience  string        // LIR tool id, accepted only where lirMayCall allows; "" = off
 	RequiredACRs []string      // acr must equal one of these
 	Leeway       time.Duration // clamped to [0, 30s]
 	JWKS         *JWKSCache
@@ -136,6 +137,7 @@ var (
 	errAssertionHeader   = errors.New("bad_header")
 	errAssertionKey      = errors.New("unknown_kid")
 	errAssertionClaims   = errors.New("bad_claims")
+	errAssertionAudience = errors.New("audience_not_allowed_here")
 	errAssertionTTL      = errors.New("ttl_too_long")
 	errAssertionACR      = errors.New("acr_mismatch")
 	errAssertionReplay   = errors.New("replay")
@@ -154,6 +156,9 @@ func NewConsoleVerifier(cfg ConsoleConfig) (*ConsoleVerifier, error) {
 	if cfg.Issuer == "" || cfg.Audience == "" || cfg.JWKS == nil {
 		return nil, errors.New("console auth requires OTTER_CONSOLE_ISSUER, OTTER_CONSOLE_TOOL_ID and OTTER_CONSOLE_JWKS_URL")
 	}
+	if cfg.LIRAudience == cfg.Audience {
+		return nil, errors.New("OTTER_CONSOLE_LIR_TOOL_ID must differ from OTTER_CONSOLE_TOOL_ID")
+	}
 	if len(cfg.RequiredACRs) == 0 {
 		return nil, errors.New("console auth requires OTTER_CONSOLE_REQUIRED_ACR")
 	}
@@ -171,10 +176,14 @@ func NewConsoleVerifier(cfg ConsoleConfig) (*ConsoleVerifier, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
+	auds := []string{cfg.Audience}
+	if cfg.LIRAudience != "" {
+		auds = append(auds, cfg.LIRAudience)
+	}
 	p := jwt.NewParser(
 		jwt.WithValidMethods([]string{"ES256"}),
 		jwt.WithIssuer(cfg.Issuer),
-		jwt.WithAudience(cfg.Audience),
+		jwt.WithAudience(auds...), // any one of; verify checks which
 		jwt.WithLeeway(cfg.Leeway),
 		jwt.WithExpirationRequired(),
 		jwt.WithIssuedAt(),
@@ -183,9 +192,20 @@ func NewConsoleVerifier(cfg ConsoleConfig) (*ConsoleVerifier, error) {
 	return &ConsoleVerifier{cfg: cfg, parser: p, replay: newReplayCache(200_000)}, nil
 }
 
-// Verify checks one raw assertion and records its jti. Errors are the
-// errAssertion* reasons or ErrJWKSUnavailable / errReplayCacheFull.
+// Verify checks one raw assertion for the main audience and records its
+// jti. Errors are the errAssertion* reasons or ErrJWKSUnavailable /
+// errReplayCacheFull.
 func (v *ConsoleVerifier) Verify(ctx context.Context, raw string) (*ConsoleClaims, error) {
+	return v.verify(ctx, raw, false)
+}
+
+// VerifyRequest is Verify for the assertion raw sent with r. It also
+// accepts the LIR audience on the endpoints lirMayCall lists.
+func (v *ConsoleVerifier) VerifyRequest(r *http.Request, raw string) (*ConsoleClaims, error) {
+	return v.verify(r.Context(), raw, lirMayCall(r))
+}
+
+func (v *ConsoleVerifier) verify(ctx context.Context, raw string, allowLIR bool) (*ConsoleClaims, error) {
 	if raw == "" {
 		return nil, errAssertionMissing
 	}
@@ -226,6 +246,10 @@ func (v *ConsoleVerifier) Verify(ctx context.Context, raw string) (*ConsoleClaim
 	if len(claims.Audience) != 1 || claims.NotBefore == nil || claims.IssuedAt == nil {
 		return nil, errAssertionClaims
 	}
+	// The parser guarantees one of the configured audiences.
+	if claims.Audience[0] != v.cfg.Audience && !allowLIR {
+		return nil, errAssertionAudience
+	}
 	if claims.Subject == "" || len(claims.Subject) > consoleMaxSubLen ||
 		claims.ID == "" || len(claims.ID) > consoleMaxJTILen || len(claims.Roles) > consoleMaxRoles {
 		return nil, errAssertionClaims
@@ -246,9 +270,12 @@ func (v *ConsoleVerifier) Verify(ctx context.Context, raw string) (*ConsoleClaim
 // verify (exp + leeway). Bounded: when full of live entries, new
 // assertions are refused (503) rather than evicting live jtis.
 //
-// POAM: the cache is per process; with several otter-go replicas a
-// replay routed to a different replica is not detected (exp+aud still
-// bound it to ~90 s at this tool).
+// POAM: the cache is per process, so a captured assertion works once in
+// each process that accepts its audience, until exp + leeway (~90 s).
+// That is every otter-go replica for the DCIM audience. For the LIR
+// audience it is every cmd/lir replica and, when
+// OTTER_CONSOLE_LIR_TOOL_ID is set, every otter-go replica too (there
+// only for the calls in lirMayCall). A shared jti store would close it.
 type replayCache struct {
 	mu        sync.Mutex
 	m         map[string]time.Time
@@ -289,8 +316,9 @@ func (c *replayCache) check(jti string, until, now time.Time) error {
 // COMPLIANCE MAPPING:
 // - NIST 800-53: AC-2 (Account Management) — deactivation effective within 15 s, or at once via Invalidate
 //
-// POAM: deactivation in another otter-go process (or via the admin API,
-// which does not yet call Invalidate) is bounded by the 15 s TTL.
+// POAM: deactivation in another process, otter-go or cmd/lir (or via
+// the admin API, which does not yet call Invalidate), is bounded by the
+// 15 s TTL.
 type userCache struct {
 	mu  sync.Mutex
 	m   map[string]userCacheEntry
@@ -548,7 +576,7 @@ func (a *ConsoleAuth) authenticate(w http.ResponseWriter, r *http.Request) (Prin
 		a.reject(w, r, errAssertionMissing)
 		return Principal{}, false
 	}
-	claims, err := a.Verifier.Verify(r.Context(), vals[0])
+	claims, err := a.Verifier.VerifyRequest(r, vals[0])
 	if err != nil {
 		a.reject(w, r, err)
 		return Principal{}, false

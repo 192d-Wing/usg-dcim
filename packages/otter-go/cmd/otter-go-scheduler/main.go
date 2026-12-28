@@ -242,7 +242,7 @@ func main() {
 			"msg", "DCIM_REDIS_DSN empty; notify_bridge is disabled (other scheduler jobs continue)")
 	}
 
-	// /healthz + /readyz mirror the otter-go-worker shape so k8s
+	// /healthz + /readyz mirror the lir-worker shape so k8s
 	// probes can target either binary without per-pod config
 	// divergence.
 	mux := http.NewServeMux()

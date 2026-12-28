@@ -1,0 +1,81 @@
+# NIST 800-53 control mapping
+
+Scope: the LIR service, its ARIN worker and web app, and the shared mechanisms they
+use. **It does not cover the rest of DCIM**; see the [scope note](README.md).
+
+| Status | Meaning |
+|---|---|
+| Implemented | Code does it and an automated test shows it, within the scope stated in the row |
+| Partial | Some of it is implemented or tested; the gap is named |
+| Planned | Not implemented |
+| Inherited | Provided by the environment; nothing in this repository shows it |
+
+Paths are relative to `packages/otter-go`, unless they start with `packages/`,
+`deploy/` or `.github/`. Gaps link to entries in [POAM.md](POAM.md). Tests ending in
+`_Live` need a database; CI runs them in the step "Live Postgres tests" of
+[`ci.yml`](../../.github/workflows/ci.yml) and fails if one is skipped.
+
+## Access control
+
+| Control | Status | Code | Tests | Gaps |
+|---|---|---|---|---|
+| AC-2 Account management | Partial | `internal/auth/middleware.go`, `internal/auth/console.go` | `TestDisabledUser_LosesEverySignIn`, `TestDispatch_InactiveAuditedAndNotCached`, `TestRestrictedRole_Live` | LIR-05 |
+| AC-3 Access enforcement | Partial. All 19 LIR routes check a capability; requests and allocations also check the organization | `internal/lir`, `internal/auth/scope.go`, `cmd/lir/main.go` | `TestResponses_SameAsOtterGo`, `TestSubmit_OrgScopeRejectsOutOfScope`, `TestApprove_OutOfScopeIs404`, `TestListAllocations_OrgScopeFiltersDown`, `TestVerifying_ScopeQueryErrorFailsClosed` | LIR-14, LIR-17 |
+| AC-3 for the LIR console tool | Implemented. `otter-go` accepts it on five calls only, and not at all by default | `internal/auth/console_lir.go` | `TestLIRTool_ReachesOnlyFiveRoutes`, `TestLIRAudience_RefusedElsewhere`, `TestLIRAudience_UnsetRefusesEverywhere`, `TestBinaries_Live` | |
+| AC-4 Information flow | Partial. `wren` passes on listed API calls only and refuses non-canonical paths; network policies are rendered, not tested on a cluster | `packages/wren/nginx/wren.conf.template`, `deploy/helm/dcim/templates/networkpolicy.yaml` | `packages/wren/tools/check-served.sh`, run in CI on the image | LIR-03, LIR-15 |
+| AC-6 Least privilege | Partial. Optional database roles | `db/roles/lir-role.sql` | `TestRestrictedRole_Live`, `TestRestrictedRole_RefusesTheRest_Live`, `TestRoleScriptRerun_Live` | LIR-01, LIR-02 |
+| AC-7 Unsuccessful logons | Partial. Applies to sign-in in `otter-go`, counted per process; `lir` has no sign-in | `internal/auth/login_limit.go` | `TestLogin_LimitsGuessesAndAudits`, `TestLoginLimiter_AccountCeilingAndWindow` | LIR-08 |
+| AC-12 Session termination | Implemented for sign-out: both services refuse a revoked session | `internal/auth/handler_local.go`, `internal/auth/middleware.go` | `TestLogout_204AndRevokes`, `TestVerifying_RejectsRevokedJTI`, `TestRestrictedRole_Live` | |
+
+## Audit
+
+See [AUDIT_LOGGING.md](AUDIT_LOGGING.md).
+
+| Control | Status | Code | Tests | Gaps |
+|---|---|---|---|---|
+| AU-2, AU-12 Event logging, record generation | Partial. All 12 LIR changes made through the API are recorded | `internal/audit/record.go`, `internal/lir` | `TestRestrictedRole_Live`, `TestBinaries_Live` | LIR-09, LIR-10 |
+| AU-3 Record content | Partial | `internal/audit/record.go` | `TestRecord_WithUserPrincipal`, `TestRecord_CarriesConsoleSidAndJti` | LIR-08, LIR-11 |
+| AU-4 Storage capacity | Partial. Rows for refused sign-ins are limited; storage is not monitored | `internal/auth/audit_local.go`, `internal/auth/console.go` | `TestLogin_FailureAuditIsBounded`, `TestDispatch_AuditsFailuresBoundedWithoutTokenData` | |
+| AU-5 Response to failures | Partial. A failed write is logged; nobody is alerted | `internal/audit/record.go` | `TestRecord_BackendErrorSwallowed` | LIR-09 |
+| AU-9 Protection of audit information | Partial. Append-only triggers (no automated test); the optional role can only add rows | `cmd/otter-go-migrate/migrations/00050_audit_log_immutable.sql`, `db/roles/lir-role.sql` | `TestRestrictedRole_RefusesTheRest_Live` (role only) | LIR-01 |
+| AU-11 Retention | Planned. Rows are kept; there is no retention setting or export | | | |
+
+## Identification and authentication
+
+| Control | Status | Code | Tests | Gaps |
+|---|---|---|---|---|
+| IA-2 Users | Partial. `lir` accepts session tokens, API tokens and console assertions, and refuses all other requests. How users prove who they are is up to the identity provider | `internal/authwire/authwire.go`, `internal/auth` | `TestResponses_SameAsOtterGo`, `TestBuild_ConsoleModes`, `TestConsoleSignIn_Live` | |
+| IA-2(12) PIV credentials | Partial. The assertion's `acr` must be a configured value | `internal/auth/console.go` | `TestConsoleVerify_Rejections`, `TestConsoleVerifier_DevACRRequiresFlagAndIsNotMFA` | POAM-028 |
+| IA-5 Authenticators | Partial. API tokens are looked up by hash; the restricted roles are created without a password | `internal/auth/api_token.go`, `db/roles/lir-role.sql` | `TestApiTokenBearer_RejectsInactiveOwner`, `TestRestrictedRole_Live` | LIR-02, LIR-04, LIR-12, LIR-13, LIR-20 |
+
+## Configuration and supply chain
+
+| Control | Status | Code | Tests | Gaps |
+|---|---|---|---|---|
+| CM-2, CM-6 Baseline, settings | Partial. The chart refuses several inconsistent settings; CI renders valid ones only | `deploy/helm/dcim`, `internal/authwire/authwire.go` | `TestBuild_Refuses`, `TestBuildAuth_Issuer`; Helm steps in `ci.yml` | LIR-07, LIR-12 |
+| CM-7 Least functionality | Implemented for `lir`: it serves the LIR API and health checks only | `cmd/lir/main.go` | `TestRouteSet_SameAsOtterGo` | |
+| SA-11 Developer testing | Partial. CodeQL does not analyze `otter-go` or `lir` | `.github/workflows/ci.yml`, `.github/workflows/codeql.yml` | | LIR-07 |
+| SR-3, SR-11, SI-7 Supply chain, integrity | Partial. `wren`: lock file, SDK pinned to a commit, build tools checked against pinned digests, cargo-deny weekly and on changes | `packages/wren/tools/fetch-tools.sh`, `packages/wren/deny.toml`, `.github/workflows/cargo-deny.yml` | No committed test for a wrong digest | LIR-07 |
+
+## System and communications protection, integrity
+
+| Control | Status | Code | Tests | Gaps |
+|---|---|---|---|---|
+| SC-5 Denial of service | Implemented for `lir`: 1 MiB request bodies, read and idle timeouts, separate readiness connection. Not in `otter-go` | `cmd/lir/main.go` | `TestBodyLimit`, `TestServerTimeouts`, `TestReadyz_Live` | LIR-14 |
+| SC-7 Boundary protection | Partial. `wren` and the worker accept nobody by default, `lir` only `wren`; not tested on a cluster | `deploy/helm/dcim/templates/networkpolicy.yaml` | Rendered in CI | LIR-03 |
+| SC-8 Transmission | Partial. Console keys are fetched over HTTPS. TLS at the ingress and on the pod network is inherited | `internal/auth/consolejwks.go` | `TestJWKS_RequiresHTTPSOffLoopback` | LIR-06 |
+| SC-12 Key management | Partial. Console keys and session keys can be rotated | `internal/auth/consolejwks.go`, `internal/authwire/authwire.go` | `TestJWKS_KidRotationAndRateLimit`, `TestVerify_AcceptsRotatedOldSecret` | LIR-04, LIR-12 |
+| SC-13 Cryptographic protection | Planned. ES256 and HS256 are used, not from a validated module | | | LIR-06 |
+| SC-18 Mobile code | Implemented for `wren`: a content security policy without `unsafe-inline` or `unsafe-eval` | `packages/wren/nginx/headers-standalone.conf`, `packages/wren/nginx/headers-embedded.conf` | `packages/wren/tools/check-served.sh`, `packages/wren/tests/browser/run.sh`, both in CI | LIR-15 |
+| SC-23 Session authenticity | Partial. Audience, issuer, lifetime, reuse and CSRF header are checked | `internal/auth/console.go` | `TestConsoleVerify_Rejections`, `TestConsoleVerify_Replay`, `TestLIRAudience_KeepsOtherChecks` | LIR-05 |
+| SC-28 Data at rest | Partial. The chart keeps the database logins of `lir` and the worker in Secrets. Storage and etcd encryption are inherited | `deploy/helm/dcim/charts/lir/templates/secret.yaml` | Rendered in CI | LIR-13 |
+| SI-10, SI-11 Input, errors | Partial. Ids, address family and prefix lengths are validated | `internal/lir` | `TestSubmit_RejectsV4PrefixOver32`, `TestCreatePool_RejectsBadFamily`, `TestGetPool_BadUUID` | LIR-14, LIR-19 |
+
+## Evidence still needed from outside this repository
+
+- The production `acr` value, and the console gateway's framing policy and header
+  handling.
+- Encryption of the pod network, PostgreSQL connections, storage and etcd.
+- Export of the audit log to a SIEM or write-once store.
+- Approval of the `wren` base image.
+- A test of install, upgrade and network policies on a cluster.

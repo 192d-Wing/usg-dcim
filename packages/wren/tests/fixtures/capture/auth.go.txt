@@ -1,0 +1,74 @@
+package auth
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+
+	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
+)
+
+func save(t *testing.T, name string, want int, rec *httptest.ResponseRecorder) {
+	t.Helper()
+	if rec.Code != want {
+		t.Fatalf("%s: status %d, want %d: %s", name, rec.Code, want, rec.Body.String())
+	}
+	if err := os.WriteFile(filepath.Join(os.Getenv("WREN_FIXTURES"), name+".json"), rec.Body.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWrenCapture(t *testing.T) {
+	secret := []byte("wren-capture-not-a-real-secret-0123456789")
+	sub := uuid.MustParse("0b9d6c1e-0000-4000-8000-000000000001")
+	send := func(h http.Handler, method, path, bearer string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, nil)
+		if bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+bearer)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	// Behind the real JWT middleware, as in production.
+	verified := func(caps []string) http.Handler {
+		q := &fakeQ{userCaps: caps, user: dbq.User{ID: sub, Email: "op@example.test", IsActive: true}}
+		r := chi.NewRouter()
+		(&Handler{Q: q, Mint: MintConfig{Secret: secret}}).Mount(r, Verifying(nopLogger(), q, VerifierConfig{PrimarySecret: secret}))
+		return r
+	}
+	good := mintJWT(t, secret, sub, "j1", time.Now().Add(time.Hour), nil)
+	stale := mintJWT(t, secret, sub, "j2", time.Now().Add(-time.Hour), nil)
+	save(t, "me_local", 200, send(verified([]string{"lir:*:read", "ipam:subnets:read"}), "GET", "/auth/me", good))
+	save(t, "error_expired", 401, send(verified(nil), "GET", "/auth/me", stale))
+	save(t, "error_refresh_not_oidc", 400, send(verified(nil), "POST", "/auth/refresh", stale))
+
+	// Console: the principal the assertion middleware builds.
+	console := func(p Principal) http.Handler {
+		q := &fakeQ{user: dbq.User{ID: sub, Email: "op@example.test", IsActive: true}}
+		r := chi.NewRouter()
+		r.Use(func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				next.ServeHTTP(w, r.WithContext(WithPrincipal(r.Context(), p)))
+			})
+		})
+		(&Handler{Q: q}).Mount(r)
+		return r
+	}
+	save(t, "me_console", 200, send(console(Principal{Subject: sub, Method: MethodConsole, Capabilities: []string{"*"}}), "GET", "/auth/me", ""))
+	save(t, "me_no_capabilities", 200, send(console(Principal{Subject: sub, Method: MethodConsole}), "GET", "/auth/me", ""))
+
+	// Console write without the CSRF header.
+	env := newDispatchEnv(t, ModeConsole)
+	req := httptest.NewRequest("POST", "/x", nil)
+	req.Header.Set(ConsoleAssertionHeader, sign(t, env.k, baseClaims(), nil))
+	rec := httptest.NewRecorder()
+	env.h.ServeHTTP(rec, req)
+	save(t, "error_missing_csrf", 403, rec)
+}

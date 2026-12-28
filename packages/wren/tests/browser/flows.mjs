@@ -1,0 +1,828 @@
+// Every task a user can do, in both modes. They run against the in-memory API
+// (checks.mjs) and against the real services (real.mjs).
+import assert from 'node:assert/strict';
+import { SHOTS, axe, heading, open, state, stub, tool } from './harness.mjs';
+import { ALLOC, FABRIC, NET, POOL, REQ, ORG, UNKNOWN, memory } from './world.mjs';
+
+/** The in-memory API; the user comes from the token or from the console. */
+export const inMemory = {
+  token: (user) => `tok-${user}`,
+  async reset(options) {
+    const call = memory(options);
+    return ({ embedded, user, method, path, headers, text }) => {
+      const name = embedded ? user : headers.authorization?.replace('Bearer tok-', '');
+      if (embedded && method !== 'GET' && headers['x-dcim-csrf'] !== '1') return [403, { detail: 'missing X-DCIM-CSRF header' }];
+      const [status, body] = call(name, method, new URL(path, 'http://x'), text ? JSON.parse(text) : null);
+      if (path === '/api/v1/auth/me' && embedded) body.auth_mode = 'console';
+      return [status, body];
+    };
+  },
+};
+
+export function flows(modes, services = inMemory) {
+  const checks = {};
+  const flow = (name, check) => {
+    for (const mode of modes) {
+      checks[`${mode} flow: ${name}`] = async () => check(await setup(mode));
+    }
+  };
+
+  async function setup(mode, options) {
+    const embedded = mode === 'embedded';
+    const start = async (seed) => (state.backend = await services.reset(seed));
+    await start(options);
+    /** Opens a screen as a user. */
+    const as = async (user, path, more = {}) => {
+      state.user = user;
+      const opened = await open({ ...more, token: embedded ? undefined : await services.token(user), frameTheme: more.theme });
+      const { page } = opened;
+      await page.goto(embedded ? stub.console + path : `${tool}/lir${path}`);
+      const frame = embedded ? await (await page.waitForSelector('iframe')).contentFrame() : page.mainFrame();
+      await frame.locator('h1').first().waitFor();
+      return { ...opened, ui: frame };
+    };
+    /** A change by someone else, behind the page's back. */
+    const other = async (user, method, path, body) => {
+      const r = await fetch(tool + path, {
+        method, body: body && JSON.stringify(body),
+        headers: { authorization: `Bearer ${await services.token(user)}`, 'content-type': 'application/json' },
+      });
+      assert.ok(r.ok, `${method} ${path}: ${r.status}`);
+      return r.status === 204 ? null : r.json();
+    };
+    return { mode, embedded, as, other, start };
+  }
+
+  const writes = (path = '') => state.log.filter((r) => r.method !== 'GET' && !r.path.includes('/auth/') && r.path.includes(path));
+  const said = (ui, text) => ui.getByRole('status').filter({ hasText: text }).waitFor();
+  const problem = (ui, text) => ui.getByRole('alert').filter({ hasText: text }).waitFor();
+  const row = (ui, name) => ui.getByRole('row').filter({ has: ui.getByRole('rowheader').filter({ hasText: name }) });
+  const button = (scope, name) => scope.getByRole('button', { name, exact: true });
+  const focus = (ui, test, arg) => ui.waitForFunction(test, arg, { timeout: 3000 });
+  const shot = (ui, name) => SHOTS && ui === ui.page().mainFrame() && ui.page().screenshot({ path: `${SHOTS}/${name}.png` });
+  const onMain = (ui) => focus(ui, () => document.activeElement.id === 'main');
+  const detail = (ui, name) => ui.getByRole('region', { name });
+  const nav = (ui) => ui.locator('nav li');
+  const option = (ui, text) => ui.locator('option', { hasText: text }).first().waitFor({ state: 'attached' });
+
+  /** Waits until a screen shows all its data, names and choices included. */
+  async function settled(ui, path) {
+    await ({
+      '/request': async () => (await option(ui, '192d Airlift Wing'), await option(ui, 'No preference')),
+      '/requests': () => row(ui, '/27').first().getByText('192d Airlift Wing').waitFor(),
+      '/allocations': () => row(ui, '198.51.100.0/27').getByText('192d Airlift Wing').waitFor(),
+      '/approvals': async () => {
+        await ui.locator('#request', { hasText: '192d Airlift Wing' }).waitFor();
+        await option(ui, 'Enterprise');
+      },
+      '/pools': () => row(ui, 'Enterprise').waitFor(),
+      '/unassigned': () => row(ui, '198.51.100.0/27').getByText('192d Airlift Wing').waitFor(),
+    }[path] ?? (async () => (await row(ui, '203.0.113.0/24').waitFor(), await option(ui, 'Campus'))))();
+    const approvals = nav(ui).filter({ hasText: 'Approvals' });
+    // Folded away on narrow screens.
+    if (await approvals.count()) await approvals.getByText('4 waiting').waitFor({ state: 'attached' });
+    // No list is still being loaded, and none failed.
+    await ui.waitForFunction(() => !document.querySelector('main [aria-disabled=true], main .animate-pulse'));
+    assert.equal(await ui.locator('main [role=alert] p').count(), 0, `${path} shows an error`);
+  }
+
+  /** The number of times the screens asked how many requests wait. */
+  const counted = () => state.log.filter((r) => r.path.endsWith('/lir/requests?status=pending_approval&limit=1')).length;
+
+  /** Clicks twice while the write is held back, then lets it go. */
+  async function twice(target) {
+    let release;
+    state.hold = new Promise((ok) => (release = ok));
+    const before = writes().length;
+    await target.click();
+    await target.click({ force: true, timeout: 1000 }).catch(() => {});
+    await target.press('Enter', { timeout: 1000 }).catch(() => {});
+    await new Promise((ok) => setTimeout(ok, 150));
+    assert.equal(writes().length, before + 1, 'sent once');
+    state.hold = null;
+    release();
+  }
+
+  flow('request space', async ({ as }) => {
+    const { ui, done } = await as('tenant', '/request', { allow: ['status of 503', 'status of 413'] });
+    await heading(ui, 'Request space');
+    const field = (name) => ui.getByLabel(name, { exact: false });
+    await ui.getByLabel('Organization').selectOption('');
+    assert.equal(await field('IP version').inputValue(), '4');
+    assert.equal(await field('Prefix length').inputValue(), '28');
+    await ui.getByText('IPv4, 16 addresses').waitFor();
+    // Enabled pools of the version, whatever their sizes.
+    const pools = () => field('Preferred pool').locator('option').allInnerTexts();
+    await field('Preferred pool').locator('option', { hasText: 'Enterprise' }).waitFor({ state: 'attached' });
+    assert.deepEqual(await pools(), ['No preference, the registry picks', 'Enterprise (/24 to /29)', 'Point to point (/30 to /31)']);
+
+    await button(ui, 'Send request').click();
+    const summary = ui.getByRole('group', { name: 'Problems in this form' });
+    await summary.waitFor();
+    assert.equal(await summary.getByRole('button').count(), 2);
+    assert.equal(writes().length, 0);
+    await axe(ui, 'request errors');
+    await shot(ui, 'request-errors');
+
+    await field('Organization').selectOption({ label: '192d Airlift Wing' });
+    await field('Preferred pool').selectOption({ label: 'Enterprise (/24 to /29)' });
+    await field('IP version').selectOption('6');
+    assert.equal(await field('Preferred pool').inputValue(), '', 'the version clears the pool');
+    await field('Prefix length').fill('129');
+    await field('Why you need it').fill('  Guest network trial  ');
+    await button(ui, 'Send request').click();
+    await ui.getByText('Enter a whole number from 0 to 128 for IPv6').first().waitFor();
+    await field('IP version').selectOption('4');
+    await field('Prefix length').fill('27');
+    await field('Purpose').fill('data');
+    await ui.getByText('IPv4, 32 addresses').waitFor();
+
+    // A failure keeps every field.
+    state.overrides['POST /api/v1/lir/requests'] = [503, { detail: 'try again soon' }];
+    await button(ui, 'Send request').click();
+    await problem(ui, 'try again soon');
+    assert.equal(await field('Why you need it').inputValue(), '  Guest network trial  ');
+    // A proxy may refuse more than 1 MiB with a page of its own.
+    state.overrides['POST /api/v1/lir/requests'] = [413, '<html><title>413 Request Entity Too Large</title></html>'];
+    await button(ui, 'Send request').click();
+    await problem(ui, 'the limit is 1 MiB');
+    state.overrides = {};
+
+    await twice(button(ui, 'Send request'));
+    await said(ui, 'Request sent');
+    assert.deepEqual(
+      await Promise.all(['Organization', 'Prefix length', 'Purpose', 'Why you need it'].map((n) => field(n).inputValue())),
+      [ORG.wing, '27', '', ''],
+      'keeps the size for the next one',
+    );
+    // What is typed survives a look at another screen.
+    await field('Why you need it').fill('Half a thought');
+    await nav(ui).getByText('My requests').click();
+    await heading(ui, 'My requests');
+    await ui.getByText('Guest network trial').waitFor();
+    await row(ui, '/27').first().waitFor();
+    await nav(ui).getByText('Request space').click();
+    assert.equal(await field('Why you need it').inputValue(), 'Half a thought');
+    await done();
+  });
+
+  flow('request outside the tenant scope is refused', async ({ as }) => {
+    const { ui, done } = await as('tenant', '/request', { allow: ['status of 403'] });
+    await ui.getByLabel('Organization').selectOption({ label: 'Harbor Logistics Group' });
+    await ui.getByLabel('Why you need it').fill('Not ours');
+    await button(ui, 'Send request').click();
+    await problem(ui, 'outside your');
+    assert.equal(await ui.getByLabel('Why you need it').inputValue(), 'Not ours');
+    await done();
+  });
+
+  flow('my requests and cancel', async ({ as, other }) => {
+    const { ui, done } = await as('tenant', '/requests', { allow: ['status of 409'] });
+    await heading(ui, 'My requests');
+    await row(ui, '/27').first().waitFor();
+    // Only their own organization's.
+    assert.equal(await ui.getByText('Harbor Logistics Group').count(), 0);
+    await ui.getByText('Use the existing training network').waitFor();
+    assert.equal(await ui.getByRole('button', { name: /^Cancel/ }).count(), 2, 'pending rows only');
+
+    const open27 = button(ui, 'Cancel request for /27');
+    await open27.click();
+    const dialog = ui.getByRole('dialog', { name: /Cancel this request/ });
+    await dialog.waitFor();
+    await axe(ui, 'cancel dialog');
+    await button(dialog, 'Keep request').click();
+    await focus(ui, () => document.activeElement.innerText.startsWith('Cancel'));
+
+    await open27.click();
+    await dialog.getByLabel('Notes').fill('Found space');
+    await twice(button(dialog, 'Cancel request'));
+    await said(ui, 'Request for /27 cancelled');
+    await dialog.waitFor({ state: 'detached' });
+    await onMain(ui);
+    await row(ui, '/27').first().getByText('Cancelled').waitFor();
+
+    // Decided by someone else in the meantime.
+    await button(ui, 'Cancel request for /64').click();
+    await other('operator', 'POST', `/api/v1/lir/requests/${REQ.v6}/reject`, { reason: 'Later' });
+    await button(dialog, 'Cancel request').click();
+    await problem(ui, 'cannot cancel');
+    await row(ui, '/64').first().getByText('Rejected').waitFor({ state: 'attached' });
+    assert.ok(await dialog.isVisible(), 'the reason stays on screen');
+    await button(dialog, 'Keep request').click();
+    await onMain(ui);
+    await done();
+  });
+
+  flow('allocations of a tenant', async ({ as }) => {
+    const { ui, done } = await as('tenant', '/allocations');
+    await ui.getByRole('table', { name: 'Allocations (3)' }).waitFor();
+    // No retry or confirm without the capability, the error is still shown.
+    assert.equal(await ui.getByRole('button', { name: /Retry|Confirm/ }).count(), 0);
+    await row(ui, '198.51.100.32/28').getByText('check ARIN before retrying').waitFor();
+    await button(ui, 'Request return 198.51.100.0/27').click();
+    const dialog = ui.getByRole('dialog', { name: /Give this block back/ });
+    await button(dialog, 'Request return').click();
+    await dialog.getByText('Say why the block is no longer needed').first().waitFor();
+    assert.equal(writes().length, 0);
+    await axe(ui, 'return dialog');
+    await dialog.getByLabel('Reason').fill('Moved to building 9');
+    await twice(button(dialog, 'Request return'));
+    await said(ui, 'Return of 198.51.100.0/27 requested');
+    await onMain(ui);
+    await row(ui, '198.51.100.0/27').getByText('Moved to building 9').waitFor();
+    assert.equal(await button(ui, 'Request return 198.51.100.0/27').count(), 0);
+    await done();
+  });
+
+  flow('confirm a return', async ({ as, other }) => {
+    const { ui, done } = await as('operator', '/allocations', { allow: ['status of 409'] });
+    const dialog = ui.getByRole('dialog', { name: /Confirm the return/ });
+    await button(ui, 'Confirm return 198.51.100.176/28').click();
+    await dialog.getByText('unfinished and is not sent again after the return').waitFor();
+    await button(dialog, 'Not yet').click();
+    await button(ui, 'Confirm return 198.51.100.64/26').click();
+    await dialog.getByText('Harbor Logistics Group loses this block').waitFor();
+    await dialog.getByText('The pier office has closed').waitFor();
+    await dialog.getByText('ARIN is then asked to remove NET-198-51-100-64-1').waitFor();
+    await axe(ui, 'confirm return');
+    await shot(ui, 'dialog-confirm-return');
+    await twice(button(dialog, 'Confirm return'));
+    await said(ui, '198.51.100.64/26 returned');
+    await row(ui, '198.51.100.64/26').getByText(/^\W*Returned$/).waitFor();
+
+    await button(ui, 'Confirm return 198.51.100.176/28').click();
+    await other('operator', 'POST', `/api/v1/lir/allocations/${ALLOC.returning2}/return-confirm`);
+    await button(dialog, 'Confirm return').click();
+    await problem(ui, "must be 'return_requested'");
+    await row(ui, '198.51.100.176/28').getByText(/^\W*Returned$/).waitFor({ state: 'attached' });
+    await done();
+  });
+
+  flow('ARIN retry asks first', async ({ as }) => {
+    const { ui, done } = await as('operator', '/allocations', { allow: ['status of 503'] });
+    const failed = row(ui, '198.51.100.32/28');
+    await failed.getByText(UNKNOWN).waitFor();
+    await failed.getByText('No automatic tries left').waitFor();
+    // Not for a returned block that ARIN never registered.
+    await row(ui, '198.51.100.224/28').getByText('it is not submitted again').waitFor();
+    assert.equal(await ui.getByRole('button', { name: /^Retry ARIN/ }).count(), 2, 'failed rows only');
+    await button(failed, 'Retry ARIN 198.51.100.32/28').click();
+    const dialog = ui.getByRole('dialog', { name: /Try ARIN again/ });
+    await dialog.getByText('a retry can register it a second time').waitFor();
+    await dialog.getByText(UNKNOWN).waitFor();
+    await focus(ui, () => document.activeElement.innerText === 'Do not retry');
+    await axe(ui, 'retry dialog');
+    await shot(ui, 'dialog-retry-arin');
+    await ui.page().keyboard.press('Escape');
+    await dialog.waitFor({ state: 'detached' });
+    assert.equal(writes().length, 0);
+
+    await button(failed, 'Retry ARIN 198.51.100.32/28').click();
+    const path = `POST /api/v1/lir/allocations/${ALLOC.unknown}/arin/retry`;
+    state.overrides[path] = [503, { detail: 'not now' }];
+    await button(dialog, 'Retry ARIN').click();
+    await problem(ui, 'not now');
+    state.overrides = {};
+    await twice(button(dialog, 'Retry ARIN'));
+    await said(ui, 'ARIN retry for 198.51.100.32/28 queued');
+    assert.equal(await button(failed, 'Retry ARIN 198.51.100.32/28').count(), 0);
+
+    // With a handle, a retry asks for the removal again.
+    await button(ui, 'Retry ARIN 198.51.100.160/28').click();
+    await dialog.getByText('asked again to remove NET-198-51-100-160-1').waitFor();
+    assert.equal(await dialog.getByText('second time').count(), 0);
+    await button(dialog, 'Retry ARIN').click();
+    await said(ui, 'ARIN retry for 198.51.100.160/28 queued');
+    await done();
+  });
+
+  flow('ARIN retry refused: the new state, and a new decision', async ({ as, other }) => {
+    const { ui, page, done } = await as('operator', '/allocations', { allow: ['status of 409', 'status of 503', 'ERR_'] });
+    const name = 'Retry ARIN 198.51.100.32/28';
+    const one = `/api/v1/lir/allocations/${ALLOC.unknown}`;
+    const retries = () => writes(`${ALLOC.unknown}/arin/retry`).length;
+    await button(ui, name).click();
+    const dialog = ui.getByRole('dialog');
+    await dialog.getByText('a retry can register it a second time').waitFor();
+    await button(dialog, 'Retry ARIN').waitFor();
+
+    // The state changes while the server handles the retry.
+    const before = await other('operator', 'GET', one);
+    state.overrides[`POST ${one}/arin/retry`] = () => {
+      state.overrides[`GET ${one}`] = [200, { ...before, arin_last_error: 'arin http 400: net already exists' }];
+      return [409, { detail: 'allocation changed while the retry was being queued; reload it and read arin_last_error before retrying' }];
+    };
+    await button(dialog, 'Retry ARIN').click();
+    await problem(dialog, 'allocation changed while the retry was being queued');
+    await dialog.getByText('net already exists').waitFor();
+    await dialog.getByText('choose Retry ARIN in the list').waitFor();
+    assert.equal(await dialog.getByText(UNKNOWN).count(), 0, 'the old error is gone');
+    assert.equal(await button(dialog, 'Retry ARIN').count(), 0, 'no second retry from here');
+    await focus(ui, () => document.activeElement.innerText === 'Close');
+    await axe(ui, 'retry refused');
+    await shot(ui, 'dialog-retry-refused');
+    await page.keyboard.press('Enter');
+    await dialog.waitFor({ state: 'detached' });
+    assert.equal(retries(), 1);
+
+    // A new decision starts from the new state. If it cannot be read, there is
+    // nothing to decide on.
+    state.overrides[`GET ${one}`] = [503, { detail: 'not now' }];
+    await button(ui, name).click();
+    await dialog.getByText('The current state could not be read').waitFor();
+    assert.equal(await button(dialog, 'Retry ARIN').count(), 0);
+    state.overrides = {};
+    await button(dialog, 'Try again').click();
+    await button(dialog, 'Retry ARIN').waitFor();
+
+    // Someone else retries first.
+    await other('operator', 'POST', `${one}/arin/retry`);
+    await button(dialog, 'Retry ARIN').click();
+    await problem(dialog, 'no retry was sent');
+    await dialog.getByText('Current state').waitFor();
+    assert.equal(await dialog.getByText('choose Retry ARIN').count(), 0);
+    await button(dialog, 'Close').click();
+    await dialog.waitFor({ state: 'detached' });
+    await button(ui, name).waitFor({ state: 'detached' });
+    assert.equal(retries(), 2, 'one from the dialog, one by someone else');
+    await done();
+  });
+
+  flow('ARIN retry is not sent for a state the user has not seen', async ({ as, other }) => {
+    const { ui, done } = await as('operator', '/allocations');
+    const name = 'Retry ARIN 198.51.100.32/28';
+    const one = `/api/v1/lir/allocations/${ALLOC.unknown}`;
+    const dialog = ui.getByRole('dialog');
+    const before = await other('operator', 'GET', one);
+    // The worker tried again while the user was looking at ARIN's records.
+    // Each of these alone must stop the retry.
+    for (const change of [
+      { arin_last_error: 'arin http 400: net already exists' },
+      { arin_attempts: 4 },
+      { arin_last_attempt_at: '2026-12-26T18:00:00Z' },
+      { arin_net_handle: 'NET-198-51-100-32-1' },
+      { status: 'return_requested' },
+      { arin_status: 'pending' },
+    ]) {
+      const what = JSON.stringify(change);
+      state.overrides = {};
+      await button(ui, name).click();
+      await button(dialog, 'Retry ARIN').waitFor();
+      state.overrides[`GET ${one}`] = [200, { ...before, ...change }];
+      await button(dialog, 'Retry ARIN').click();
+      await problem(dialog, 'no retry was sent');
+      await dialog.getByText('Current state').waitFor();
+      if (change.arin_last_error) {
+        await dialog.getByText('net already exists').waitFor();
+        await axe(ui, 'retry on a changed block');
+        await shot(ui, 'dialog-retry-changed');
+      }
+      assert.equal(await button(dialog, 'Retry ARIN').count(), 0, what);
+      await focus(ui, () => document.activeElement.innerText === 'Close');
+      await button(dialog, 'Close').click();
+      await dialog.waitFor({ state: 'detached' });
+      assert.equal(writes().length, 0, what);
+    }
+    await done();
+  });
+
+  flow('ARIN retry answered with a 500: the state is read again', async ({ as, other }) => {
+    const { ui, done } = await as('operator', '/allocations', { allow: ['status of 500'] });
+    const one = `/api/v1/lir/allocations/${ALLOC.unknown}`;
+    const before = await other('operator', 'GET', one);
+    const dialog = ui.getByRole('dialog');
+    state.overrides[`POST ${one}/arin/retry`] = () => {
+      state.overrides[`GET ${one}`] = [200, { ...before, arin_status: 'pending', arin_attempts: 0, arin_last_error: null }];
+      return [500, { detail: 'internal error' }];
+    };
+    await button(ui, 'Retry ARIN 198.51.100.32/28').click();
+    await button(dialog, 'Retry ARIN').click();
+    await problem(dialog, 'internal error');
+    await dialog.getByRole('heading', { name: /The retry may not have arrived/ }).waitFor();
+    await dialog.getByText('Queued').waitFor();
+    assert.equal(await dialog.getByText(UNKNOWN).count(), 0, 'the old state is gone');
+    assert.equal(await button(dialog, 'Retry ARIN').count(), 0);
+    await button(dialog, 'Close').click();
+    assert.equal(writes().length, 1);
+    await done();
+  });
+
+  flow('approve', async ({ as, other }) => {
+    const { ui, done } = await as('operator', '/', { allow: ['status of 409'] });
+    await heading(ui, 'Approvals');
+    await nav(ui).filter({ hasText: 'Approvals' }).getByText('4 waiting').waitFor();
+    assert.equal(counted(), 0, 'the list has the number');
+    // The newest is open. Its organization named no pool, so one must be chosen.
+    await detail(ui, /27 for 192d Airlift Wing/).waitFor();
+    const pool = ui.getByLabel('Take the block from');
+    await pool.locator('option', { hasText: 'Enterprise' }).waitFor({ state: 'attached' });
+    assert.deepEqual(await pool.locator('option').allInnerTexts(), ['Choose a pool', 'Enterprise (/24 to /29)']);
+    await button(ui, 'Approve').click();
+    await ui.getByText('Choose a pool to take the block from').first().waitFor();
+    assert.equal(writes().length, 0);
+    await axe(ui, 'approve errors');
+
+    // Notes on one request do not show up on another, and are kept.
+    await ui.getByLabel('Notes').fill('Desk opens Monday');
+    await ui.getByRole('button', { name: /Harbor Logistics Group/ }).click();
+    await focus(ui, () => document.activeElement.id === 'request' && document.activeElement.innerText.includes('/31'));
+    assert.equal(await ui.getByLabel('Notes').inputValue(), '');
+    await ui.getByText('The preferred pool, Point to point').waitFor({ state: 'attached' });
+    await ui.getByRole('button', { name: /27.*192d Airlift Wing/s }).click();
+    assert.equal(await ui.getByLabel('Notes').inputValue(), 'Desk opens Monday');
+
+    await pool.selectOption({ label: 'Enterprise (/24 to /29)' });
+    await twice(button(ui, 'Approve'));
+    // The lowest free /27 after the blocks already given out.
+    await said(ui, 'Approved. 192d Airlift Wing gets 198.51.100.192/27.');
+    await focus(ui, () => document.activeElement.id === 'request' && document.activeElement.innerText.includes('/31'));
+    await nav(ui).filter({ hasText: 'Approvals' }).getByText('3 waiting').waitFor();
+
+    // Someone else was faster.
+    await other('operator', 'POST', `/api/v1/lir/requests/${REQ.links}/approve`, {});
+    await button(ui, 'Approve').click();
+    await nav(ui).filter({ hasText: 'Approvals' }).getByText('2 waiting').waitFor();
+    await ui.getByText('/31 for Harbor Logistics Group is no longer waiting').waitFor();
+    await problem(ui, 'cannot approve');
+    await focus(ui, () => document.activeElement.id === 'request');
+    await axe(ui, 'someone was faster');
+    await shot(ui, 'approvals-conflict');
+    await ui.getByRole('button', { name: /^Dismiss message about/ }).click();
+    assert.equal(await ui.getByText('cannot approve').count(), 0);
+    assert.equal(await ui.getByRole('button', { name: /Harbor Logistics Group/ }).count(), 0);
+    await done();
+  });
+
+  flow('approve several at once', async ({ as }) => {
+    const { ui, done } = await as('operator', '/approvals');
+    let release;
+    state.hold = new Promise((ok) => (release = ok));
+    await ui.getByRole('button', { name: /Harbor Logistics Group/ }).click();
+    await button(ui, 'Approve').click();
+    await ui.getByRole('button', { name: /Harbor Logistics Group/ }).getByText('Approving').waitFor();
+    // The next one can be worked on, and is sent after the first.
+    await ui.getByRole('button', { name: /Range Operations Center/ }).click();
+    await button(ui, 'Approve').click();
+    await ui.getByRole('button', { name: /Range Operations Center/ }).getByText('Approving').waitFor();
+    assert.equal(writes('/approve').length, 1);
+    // A third one stays open and untouched while they finish.
+    await ui.getByRole('button', { name: /27.*192d Airlift Wing/s }).click();
+    await ui.getByLabel('Notes').fill('Still reading');
+    state.hold = null;
+    release();
+    await ui.getByText('Waiting (2)').waitFor();
+    assert.equal(writes('/approve').length, 2);
+    assert.equal(await ui.getByLabel('Notes').inputValue(), 'Still reading');
+    assert.equal(await ui.evaluate(() => document.activeElement.id), 'approve-notes', 'focus stays');
+    await done();
+  });
+
+  flow('approval refused by the server', async ({ as, other }) => {
+    // The only /30 of this pool is taken by two /31.
+    for (let i = 0; i < 2; i++) {
+      const r = await other('operator', 'POST', '/api/v1/lir/requests', { organization_id: ORG.range, pool_id: POOL.links, ip_family: 4, prefix_length: 31, justification: 'Link' });
+      await other('operator', 'POST', `/api/v1/lir/requests/${r.id}/approve`, {});
+    }
+    state.log = [];
+    const { ui, done } = await as('operator', '/approvals', { allow: ['status of 409'] });
+    await ui.getByRole('button', { name: /Harbor Logistics Group/ }).click();
+    await ui.getByLabel('Notes').fill('Pier link');
+    await button(ui, 'Approve').click();
+    await problem(ui, 'pool exhausted');
+    assert.equal(await ui.getByLabel('Notes').inputValue(), 'Pier link');
+    assert.ok(await button(ui, 'Approve').isEnabled());
+    // Its failure stays with it.
+    await ui.getByRole('button', { name: /27.*192d Airlift Wing/s }).click();
+    assert.equal(await ui.getByText('pool exhausted').count(), 0);
+    await done();
+  });
+
+  flow('reject', async ({ as }) => {
+    const { ui, done } = await as('operator', '/approvals');
+    await ui.getByRole('button', { name: /Range Operations Center/ }).click();
+    await button(ui, 'Reject').click();
+    const dialog = ui.getByRole('dialog', { name: /Reject this request/ });
+    await dialog.getByText('This is final').waitFor();
+    await button(dialog, 'Reject request').click();
+    await dialog.getByText('Say why the request is rejected').first().waitFor();
+    await axe(ui, 'reject dialog');
+    await shot(ui, 'dialog-reject');
+    await dialog.getByLabel('Reason').fill('Use the existing block');
+    await twice(button(dialog, 'Reject request'));
+    await said(ui, 'Request for /25 from Range Operations Center rejected');
+    // It was the last in the list, so the one before it follows.
+    await focus(ui, () => document.activeElement.id === 'request' && document.activeElement.innerText.includes('/64'));
+    for (const length of ['/64', '/31', '/27']) {
+      await detail(ui, new RegExp(`${length} for`)).waitFor();
+      await button(ui, 'Reject').click();
+      await dialog.getByLabel('Reason').fill('Not this year');
+      await button(dialog, 'Reject request').click();
+      await dialog.waitFor({ state: 'detached' });
+    }
+    await ui.getByText('Nothing to decide.').waitFor();
+    await onMain(ui);
+    assert.equal(await nav(ui).getByText('waiting').count(), 0);
+    await done();
+  });
+
+  flow('pools', async ({ as }) => {
+    const { ui, page, done } = await as('operator', '/pools', { allow: ['status of 409', 'status of 422', 'status of 404'] });
+    await ui.getByRole('table', { name: 'Pools (4)' }).waitFor();
+    await row(ui, 'Retired range').getByText('Disabled').waitFor();
+    await row(ui, 'Site IPv6').getByText('Internal, not registered').waitFor();
+    const link = await ui.getByRole('link', { name: 'Enterprise' }).getAttribute('href');
+    assert.ok(link.endsWith(`/lir/pools/${POOL.enterprise}`), link);
+
+    await button(ui, 'New pool').click();
+    const dialog = ui.getByRole('dialog', { name: 'New pool' });
+    const field = (name) => ui.getByLabel(name);
+    assert.deepEqual(await Promise.all(['IP version', 'Largest block', 'Smallest block'].map((n) => field(n).inputValue())), ['4', '24', '29']);
+    assert.ok(await field('Enabled').isChecked());
+    await field('Largest block').fill('30');
+    await button(dialog, 'Create pool').click();
+    assert.equal(await ui.getByRole('group', { name: 'Problems in this form' }).getByRole('button').count(), 3);
+    await axe(ui, 'new pool');
+    await shot(ui, 'dialog-new-pool');
+    await field('Largest block').fill('26');
+    await field('Name', { exact: true }).first().fill(' Enterprise ');
+    await field('Short name').fill('annex');
+    await button(dialog, 'Create pool').click();
+    await problem(dialog, /./);
+    assert.equal(await field('Short name').inputValue(), 'annex');
+    await field('Name', { exact: true }).first().fill('Annex');
+    await twice(button(dialog, 'Create pool'));
+    await said(ui, 'Pool Annex created');
+    await heading(ui, /Annex/);
+    await onMain(ui);
+    await ui.getByText('No source blocks.').waitFor();
+
+    // Source blocks.
+    const attach = field('Add a source block by supernet id');
+    await button(ui, 'Add source block').click();
+    await ui.getByText('Paste the full id').first().waitFor();
+    await attach.fill(NET.spare6);
+    await button(ui, 'Add source block').click();
+    await problem(ui, 'family');
+    assert.equal(await attach.inputValue(), NET.spare6);
+    await attach.fill(NET.links);
+    await button(ui, 'Add source block').click();
+    await problem(ui, 'already attached');
+    await attach.fill(` ${NET.spare4} `);
+    await twice(button(ui, 'Add source block'));
+    await said(ui, 'Source block added to Annex');
+    await row(ui, '192.0.2.0/25').waitFor();
+    assert.equal(await attach.inputValue(), '');
+    await button(ui, 'Detach 192.0.2.0/25').click();
+    const detach = ui.getByRole('dialog', { name: /Detach from Annex/ });
+    await axe(ui, 'detach');
+    await twice(button(detach, 'Detach block'));
+    await said(ui, '192.0.2.0/25 detached');
+    await ui.getByText('No source blocks.').waitFor();
+
+    await button(ui, 'Delete pool').click();
+    await twice(button(ui.getByRole('dialog', { name: /Delete pool Annex/ }), 'Delete pool'));
+    await said(ui, 'Pool Annex deleted');
+    await heading(ui, 'Pools');
+    await ui.getByRole('table', { name: 'Pools (4)' }).waitFor();
+    assert.equal(page.isClosed(), false);
+    await done();
+  });
+
+  flow('pool settings', async ({ as }) => {
+    const { ui, done } = await as('operator', `/pools/${POOL.enterprise}`, { allow: ['status of 409', 'status of 503'] });
+    const field = (name) => ui.getByLabel(name);
+    assert.ok(await field('IP version').isDisabled());
+    await field('Fabric').locator('option', { hasText: 'Campus' }).waitFor({ state: 'attached' });
+    await button(ui, 'Save changes').click();
+    await said(ui, 'Nothing to save');
+    assert.equal(writes().length, 0);
+    await field('Description').fill('');
+    await field('Smallest block').fill('28');
+    let sent;
+    const path = `PATCH /api/v1/lir/pools/${POOL.enterprise}`;
+    ui.page().on('request', (r) => r.method() === 'PATCH' && (sent = r.postDataJSON()));
+    state.overrides[path] = [503, { detail: 'not now' }];
+    await button(ui, 'Save changes').click();
+    await problem(ui, 'not now');
+    assert.equal(await field('Smallest block').inputValue(), '28');
+    state.overrides = {};
+    await twice(button(ui, 'Save changes'));
+    await said(ui, 'Pool Enterprise saved');
+    // Only what changed.
+    assert.deepEqual(sent, { description: null, max_prefix_length: 28 });
+    await ui.getByRole('heading', { level: 1, name: /24 to .28/ }).waitFor();
+
+    await button(ui, 'Detach 198.51.100.0/24').click();
+    const detach = ui.getByRole('dialog', { name: /Detach from/ });
+    await button(detach, 'Detach block').click();
+    await problem(ui, 'live allocations');
+    await button(detach, 'Keep block').click();
+    await button(ui, 'Delete pool').click();
+    const remove = ui.getByRole('dialog', { name: /Delete pool/ });
+    await button(remove, 'Delete pool').click();
+    await problem(ui, 'pool still has allocations');
+    await button(remove, 'Keep pool').click();
+    await focus(ui, () => document.activeElement.innerText === 'Delete pool');
+    await done();
+  });
+
+  flow('a refused delete loads the pool and its source blocks again', async ({ as, other }) => {
+    const { ui, done } = await as('operator', `/pools/${POOL.links}`, { allow: ['status of 409'] });
+    await row(ui, '192.0.2.252/30').waitFor();
+    await ui.getByText('Only possible if no request has ever named this pool').waitFor();
+    await button(ui, 'Delete pool').click();
+    const dialog = ui.getByRole('dialog', { name: /Delete pool/ });
+    await dialog.getByText('even one that was cancelled or rejected').waitFor();
+    // What the server leaves behind when it refuses.
+    await other('operator', 'DELETE', `/api/v1/lir/pools/${POOL.links}/supernets/${NET.links}`);
+    await other('operator', 'PATCH', `/api/v1/lir/pools/${POOL.links}`, { description: 'Changed meanwhile' });
+    state.overrides[`DELETE /api/v1/lir/pools/${POOL.links}`] = [409, { detail: 'pool is still named by requests' }];
+    await button(dialog, 'Delete pool').click();
+    await problem(ui, 'still named by requests');
+    await ui.getByText('No source blocks.').waitFor({ state: 'attached' });
+    await button(dialog, 'Keep pool').click();
+    await focus(ui, () => document.activeElement.innerText === 'Delete pool');
+    await done();
+  });
+
+  flow('pools for a reader', async ({ as }) => {
+    const { ui, done } = await as('reader', '/pools', { allow: ['status of 404'] });
+    await ui.getByRole('table', { name: 'Pools (4)' }).waitFor();
+    assert.equal(await button(ui, 'New pool').count(), 0);
+    await ui.getByRole('link', { name: 'Enterprise' }).click();
+    await heading(ui, /Enterprise/);
+    await row(ui, '203.0.113.0/24').waitFor();
+    assert.equal(await ui.locator('main button').count(), 0);
+    assert.equal(await ui.getByRole('textbox').count(), 0);
+    await ui.getByText('NET-198-51-100-0-1').waitFor();
+    await axe(ui, 'pool, read only');
+    assert.ok(!(await nav(ui).allInnerTexts()).some((t) => /Approvals|Request space/.test(t)));
+    await done();
+  });
+
+  flow('unknown pool', async ({ as }) => {
+    const { ui, done } = await as('operator', '/pools/00000000-0000-4000-8000-000000000000', { allow: ['status of 404'] });
+    await heading(ui, 'No such pool');
+    await ui.getByRole('link', { name: 'All pools' }).click();
+    await heading(ui, 'Pools');
+    await done();
+  });
+
+  flow('move an unassigned block', async ({ as }) => {
+    const { ui, done } = await as('operator', '/unassigned', { allow: ['status of 409'] });
+    await ui.getByRole('table', { name: 'Active allocations (4)' }).waitFor();
+    await button(ui, 'Move 198.51.100.0/27').click();
+    const dialog = ui.getByRole('dialog', { name: /Move this block/ });
+    const fabric = dialog.getByLabel('Fabric');
+    const vrf = dialog.getByLabel('VRF');
+    await fabric.locator('option', { hasText: 'Campus' }).waitFor({ state: 'attached' });
+    assert.ok(!(await fabric.locator('option').allInnerTexts()).some((t) => /landing/i.test(t)), 'no system fabric');
+    assert.ok(await vrf.isDisabled());
+    await button(dialog, 'Move block').click();
+    assert.equal(await dialog.getByRole('group', { name: 'Problems in this form' }).getByRole('button').count(), 2);
+    assert.equal(writes().length, 0);
+    await fabric.selectOption({ label: 'Campus (campus)' });
+    await vrf.locator('option', { hasText: 'management' }).waitFor({ state: 'attached' });
+    assert.deepEqual(await vrf.locator('option').allInnerTexts(), ['Choose a VRF', 'main (default)', 'management']);
+    await vrf.selectOption({ label: 'management' });
+    await fabric.selectOption({ label: 'Lab (lab)' });
+    await vrf.locator('option', { hasText: 'management' }).waitFor({ state: 'detached' });
+    assert.equal(await vrf.inputValue(), '', 'a new fabric clears the VRF');
+    await axe(ui, 'move dialog');
+    await shot(ui, 'dialog-move');
+    await vrf.selectOption({ label: 'main (default)' });
+    await twice(button(dialog, 'Move block'));
+    await said(ui, '198.51.100.0/27 moved to Lab (lab)');
+    await focus(ui, () => document.activeElement.innerText?.startsWith('Move'));
+
+    // It stays listed (existing behaviour) and cannot move again.
+    await button(ui, 'Move 198.51.100.0/27').click();
+    await fabric.selectOption({ label: 'Campus (campus)' });
+    await vrf.selectOption({ label: 'main (default)' });
+    await button(dialog, 'Move block').click();
+    await problem(ui, 'nothing to move');
+    assert.equal(await vrf.locator('option:checked').innerText(), 'main (default)');
+    await done();
+  });
+
+  flow('unassigned without the right to move', async ({ as }) => {
+    const { ui, done } = await as('tenant', '/unassigned');
+    await ui.getByRole('table', { name: 'Active allocations (3)' }).waitFor();
+    assert.equal(await ui.getByRole('button', { name: /^Move/ }).count(), 0);
+    await done();
+  });
+
+  flow('a list that is cut off says so', async ({ as, start }) => {
+    await start({ many: 205 });
+    const { ui, done } = await as('operator', '/requests');
+    await ui.getByText('Showing the first 200 of 219').waitFor();
+    await nav(ui).getByText('Approvals').click();
+    await ui.getByText('Showing the first 200 of 209').waitFor();
+    await ui.getByText('Waiting (209)').waitFor();
+    await done();
+  });
+
+  flow('a choice list that is cut off says so', async ({ as, other }) => {
+    const cut = async (path) => {
+      const all = await other('operator', 'GET', path);
+      state.overrides[`GET ${path.split('?')[0]}`] = [200, { ...all, total: 900 }];
+      return `Showing the first ${all.items.length} of 900`;
+    };
+    const pools = await cut('/api/v1/lir/pools');
+    const fabrics = await cut('/api/v1/ipam/fabrics');
+    const vrfs = await cut(`/api/v1/ipam/vrfs?fabric_id=${FABRIC.campus}`);
+    const { ui, done } = await as('operator', '/request');
+    await ui.getByText(`${pools}. The registry may use a different pool`).waitFor();
+    await nav(ui).getByText('Approvals').click();
+    await ui.getByText(`${pools}. The organization has no preference`).waitFor();
+    await nav(ui).getByText('Pools').click();
+    await button(ui, 'New pool').click();
+    await ui.getByText(`${fabrics}. For information`).waitFor();
+    await ui.page().keyboard.press('Escape');
+    await nav(ui).getByText('Unassigned').click();
+    await button(ui, 'Move 198.51.100.0/27').click();
+    await ui.getByText(`${fabrics}. Fabrics that the system manages`).waitFor();
+    await option(ui, 'Campus');
+    await ui.getByLabel('Fabric').selectOption({ label: 'Campus (campus)' });
+    await ui.getByText(`${vrfs}. VRFs of the chosen fabric`).waitFor();
+    await done();
+  });
+
+  flow('the number of waiting requests is asked for once', async ({ as }) => {
+    const waiting = (ui) => nav(ui).filter({ hasText: 'Approvals' }).getByText('4 waiting').waitFor();
+    const first = await as('operator', '/pools');
+    await waiting(first.ui);
+    await nav(first.ui).getByText('Unassigned').click();
+    await nav(first.ui).getByText('Approvals').click();
+    await detail(first.ui, /27 for 192d Airlift Wing/).waitFor();
+    assert.equal(counted(), 1);
+    await first.done();
+
+    // Without the list, the number is asked for on the next screen.
+    state.log = [];
+    state.overrides['GET /api/v1/lir/requests'] = [503, { detail: 'not now' }];
+    const { ui, done } = await as('operator', '/approvals', { allow: ['status of 503'] });
+    await ui.getByText('not now').waitFor();
+    assert.equal(counted(), 0);
+    state.overrides = {};
+    await nav(ui).getByText('Pools').click();
+    await waiting(ui);
+    assert.equal(counted(), 1);
+    await done();
+  });
+
+  flow('one failed list leaves the rest usable', async ({ as }) => {
+    state.overrides['GET /api/v1/lir/pools'] = [503, { detail: 'pools are down' }];
+    const { ui, done } = await as('operator', '/approvals', { allow: ['status of 503'] });
+    await ui.getByText('Pools could not be loaded').waitFor();
+    await ui.getByRole('button', { name: /Harbor Logistics Group/ }).click();
+    await button(ui, 'Approve').click();
+    await said(ui, 'Approved. Harbor Logistics Group gets 192.0.2.252/31.');
+    await done();
+  });
+
+  flow('tables fit at every width', async ({ as }) => {
+    for (const path of ['/requests', '/allocations', '/pools', '/unassigned', `/pools/${POOL.enterprise}`, '/approvals']) {
+      const { ui, page, done } = await as('operator', path);
+      await settled(ui, path);
+      for (let width = 320; width <= 1300; width += 20) {
+        await page.setViewportSize({ width, height: 800 });
+        const wide = await ui.evaluate(() =>
+          [document.documentElement, ...document.querySelectorAll('main, div:has(> table)')]
+            .filter((e) => e.scrollWidth > e.clientWidth + 1)
+            .map((e) => `${e.tagName} ${e.scrollWidth} > ${e.clientWidth}: ${e.innerText.slice(0, 60)}`));
+        assert.deepEqual(wide, [], `${path} at ${width}`);
+      }
+      await done();
+    }
+  });
+
+  flow('every screen: axe, light and dark, wide and narrow', async ({ as, mode }) => {
+    const screens = [
+      ['tenant', '/request', 'Request space'], ['tenant', '/requests', 'My requests'], ['operator', '/allocations', 'Allocations'],
+      ['operator', '/approvals', 'Approvals'], ['operator', '/pools', 'Pools'], ['operator', `/pools/${POOL.enterprise}`, /Enterprise/],
+      ['operator', '/unassigned', 'Unassigned'],
+    ];
+    for (const theme of ['light', 'dark']) {
+      for (const mobile of [false, true]) {
+        for (const [user, path, title] of screens) {
+          const { ui, page, done } = await as(user, path, { theme, mobile });
+          const what = `${path.split('/')[1]}${path.split('/').length > 2 ? '-detail' : ''}-${theme}-${mobile ? 'narrow' : 'wide'}`;
+          await heading(ui, title);
+          await settled(ui, path);
+          if (path === '/request') {
+            await ui.getByLabel('Organization').selectOption({ label: '192d Airlift Wing' });
+            await ui.getByLabel('Why you need it').fill('Cameras and badge readers for the new gate house');
+          }
+          const background = await ui.evaluate(() => getComputedStyle(document.body).backgroundColor);
+          assert.equal(background, theme === 'light' ? 'rgb(245, 247, 248)' : 'rgb(16, 23, 28)', what);
+          await axe(ui, what);
+          assert.ok(await ui.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${what}: no sideways scroll`);
+          if (SHOTS && mode === 'standalone') await page.screenshot({ path: `${SHOTS}/${what}.png`, fullPage: true });
+          await done();
+        }
+      }
+    }
+  });
+  return checks;
+}

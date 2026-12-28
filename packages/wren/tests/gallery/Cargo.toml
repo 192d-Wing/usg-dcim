@@ -1,0 +1,19 @@
+# Every component on one page, plus buttons that drive the API client.
+# tests/browser/run.sh builds and checks it. A crate of its own, so that
+# nothing of it reaches the app or its image.
+[package]
+name = "wren-gallery"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+console-sdk = { version = "0.1.0", git = "https://github.com/192d-Wing/usg-ops-console.git", rev = "281ab8ca197c6183d32d0877c6174bd0a4187977", features = ["web"] }
+futures = "0.3.34"
+wren = { path = "../.." }
+yew = { version = "0.23.0", features = ["csr"] }
+
+[profile.release]
+opt-level = 1

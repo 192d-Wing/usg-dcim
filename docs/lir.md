@@ -17,16 +17,22 @@ read.
 
 | Concern | Package |
 |---|---|
-| Schema | Alembic migration `20260528_0065_lir_module.py` in [`packages/otter`](../packages/otter/src/dcim/migrations/versions/) — landing fabric, lir_pools, lir_requests, lir_allocations, `supernets.lir_pool_id` + `supernets.owner_organization_id` |
-| Capability catalog + role bundles | [`packages/otter/src/dcim/security/capabilities.py`](../packages/otter/src/dcim/security/capabilities.py) |
+| Schema | Migration [`00064_lir_module.sql`](../packages/otter-go/cmd/otter-go-migrate/migrations/00064_lir_module.sql) — landing fabric, lir_pools, lir_requests, lir_allocations, `supernets.lir_pool_id` + `supernets.owner_organization_id` |
+| Capability catalog | [`packages/otter-go/internal/admin/capabilities.go`](../packages/otter-go/internal/admin/capabilities.go) |
 | HTTP handlers + business logic | [`packages/otter-go/internal/lir/`](../packages/otter-go/internal/lir/) (Go) |
 | ARIN Reg-RWS client + worker | [`packages/otter-go/internal/lir/arin/`](../packages/otter-go/internal/lir/arin/) |
-| Worker binary | [`packages/otter-go/cmd/otter-go-worker/`](../packages/otter-go/cmd/otter-go-worker/) |
+| API binary (deployed, no traffic yet) | [`packages/otter-go/cmd/lir/`](../packages/otter-go/cmd/lir/) |
+| Worker binary | [`packages/otter-go/cmd/lir-worker/`](../packages/otter-go/cmd/lir-worker/) |
 | IPAM move endpoint (bridge) | [`packages/otter-go/internal/ipam/move.go`](../packages/otter-go/internal/ipam/move.go) |
 | Frontend (tenant + NIC) | [`packages/finch/src/pages/lir.tsx`](../packages/finch/src/pages/lir.tsx), [`packages/finch/src/components/lir-*.tsx`](../packages/finch/src/components/) |
+| New web app (deployed, no traffic yet) | [`packages/wren/`](../packages/wren/) |
 
-Schema is the Python side's sole responsibility. Everything else
-(handlers, worker, frontend) is Go + TypeScript.
+Today `otter-go` serves `/api/v1/lir` and finch serves the screens. The
+`lir` service runs the same handlers on the same database, and wren
+covers the same tasks, but nothing is routed to them yet. Planned next:
+one release that switches traffic to both and removes the finch screens,
+then one that removes LIR from `otter-go`. See
+[LIR service and web app](DEPLOYMENT.md#lir-service-and-web-app).
 
 ## Concepts
 
@@ -115,7 +121,7 @@ presence of `arin_net_handle` — submit when null, remove when set.
 ## API surface
 
 All endpoints under `/api/v1`, capability-gated under the `lir`
-domain in [`capabilities.py`](../packages/otter/src/dcim/security/capabilities.py).
+domain in [`capabilities.go`](../packages/otter-go/internal/admin/capabilities.go).
 
 ### Pools (NIC)
 
@@ -185,7 +191,7 @@ them; set them in the database:
 | `arin.regrws.enabled` | bool | `false` | Master switch. Worker is a no-op until set to `true`. |
 
 The worker reads these every tick, so a changed key takes effect
-without restarting `otter-go-worker`. Changes made in the database are
+without restarting `lir-worker`. Changes made in the database are
 not in the audit log.
 
 ### Failures: retry or hold
@@ -263,14 +269,16 @@ and wants prior allocations to register.
 
 ### Worker process
 
-Separate `cmd/otter-go-worker` binary, deployed as its own k8s
-Deployment so its lifecycle is independent of the API:
+Separate `cmd/lir-worker` binary in the `dcim-lir` image. The Helm chart
+deploys it as its own Deployment, **off by default**
+(`lir.worker.enabled`); see
+[the ARIN worker](DEPLOYMENT.md#the-arin-worker) before turning it on.
 
   * Tick: 30 s by default (`WORKER_TICK_SECONDS`).
   * Per tick: up to `WORKER_MAX_PER_TICK` (default 10) jobs across
     both directions (submit first, then remove).
   * Concurrency: `FOR UPDATE OF lir_allocations SKIP LOCKED` —
-    safe to scale replicas > 1; two workers pick disjoint rows.
+    two workers pick disjoint rows. The chart still runs exactly one.
   * Crash recovery: row locks release with the aborting tx, so
     the next tick re-claims the row automatically.
 
@@ -297,9 +305,10 @@ to use it.
 
 ### "How do I let a tenant request space?"
 
-  1. Grant the tenant's principal `lir:requests:create` and
-     `lir:requests:read` scoped to the right `organization_id`
-     (typically via OIDC role mapping).
+  1. Assign the tenant's user a role with `lir:requests:create` and
+     `lir:requests:read`, limited to the right organization. Assign it
+     to the user directly: a scope set on an identity provider role
+     mapping is not applied yet.
   2. Confirm there's at least one **enabled** pool matching the
      tenant's required family with at least one source supernet
      attached. The Approval queue won't have anything to carve from
@@ -379,11 +388,13 @@ removal; if the net is not registered, there is nothing to do.
 
 ### Upgrading from an older ARIN worker
 
+The older worker is `otter-go-worker`, from a `dcim-otter-go` image. The new one is `lir-worker`, from the `dcim-lir` image, which the Helm chart deploys with `lir.worker.enabled=true`.
+
 Every site that uses ARIN must hold old submissions when it upgrades, whether or not a key was exposed. The new worker holds a submission that ARIN may already have accepted; older workers retried it. Rows an older worker left behind would therefore be sent again and could register a net twice.
 
 **Stop the old worker completely before the new one starts. Do not use a rolling update.** An older worker that is stopped in the middle of a call loses the result.
 
-**If the old worker ever ran with an API key and a call to ARIN failed, do not use these steps.** The key may have been exposed. Follow the key-exposure procedure in the release notes of this change instead, which already includes the hold in step 4. The steps here delete the old worker's logs, which are evidence, and leave the exposed key valid and readable in `arin_last_error`.
+**If the old worker ever ran with an API key and a call to ARIN failed, do not use these steps.** The key may have been exposed. Follow the key-exposure procedure in the description of [PR 477](https://github.com/192d-Wing/usg-dcim/pull/477) instead, which already includes the hold in step 4. The steps here delete the old worker's logs, which are evidence, and leave the exposed key valid and readable in `arin_last_error`.
 
 1. Note the value of `arin.regrws.enabled`, then turn it off. Until step 6 is done, nobody should use **Retry ARIN**.
 
@@ -443,7 +454,7 @@ Every site that uses ARIN must hold old submissions when it upgrades, whether or
 
 ## Schema reference
 
-Migration `20260528_0065_lir_module.py` is the source of truth.
+Migration `00064_lir_module.sql` is the source of truth.
 Highlights:
 
   * `lir_pools` — pool definition. `CHECK` ensures `min_prefix_length

@@ -1,0 +1,83 @@
+package ipam
+
+import (
+	"context"
+	"encoding/json"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
+)
+
+func save(t *testing.T, name string, want int, rec *httptest.ResponseRecorder) {
+	t.Helper()
+	if rec.Code != want {
+		t.Fatalf("%s: status %d, want %d: %s", name, rec.Code, want, rec.Body.String())
+	}
+	if err := os.WriteFile(filepath.Join(os.Getenv("WREN_FIXTURES"), name+".json"), rec.Body.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type wrenQ struct {
+	moveFakeQ
+	fabrics []dbq.Fabric
+	vrfs    []dbq.Vrf
+}
+
+func (q *wrenQ) ListFabrics(context.Context, dbq.ListFabricsParams) ([]dbq.Fabric, error) {
+	return q.fabrics, nil
+}
+func (q *wrenQ) CountFabrics(context.Context, dbq.CountFabricsParams) (int64, error) {
+	return int64(len(q.fabrics)), nil
+}
+func (q *wrenQ) ListVrfs(context.Context, dbq.ListVrfsParams) ([]dbq.Vrf, error) { return q.vrfs, nil }
+func (q *wrenQ) CountVrfs(context.Context, dbq.CountVrfsParams) (int64, error) {
+	return int64(len(q.vrfs)), nil
+}
+
+func TestWrenCapture(t *testing.T) {
+	at := time.Date(2026, 12, 1, 14, 30, 5, 123456000, time.UTC)
+	id := func(n byte) uuid.UUID {
+		u := uuid.MustParse("0b9d6c1e-0000-4000-8000-000000000000")
+		u[15] = n
+		return u
+	}
+	list := json.RawMessage("[]")
+	text := "Blue network"
+	q := &wrenQ{
+		fabrics: []dbq.Fabric{
+			{ID: id(30), Name: "NIPR", Slug: "nipr", Description: &text, CreatedAt: at, UpdatedAt: at,
+				DnsRecursiveUpstreams: list, RecursiveEngine: "unbound", DnsDenyNetworks: list,
+				DnsAllowNetworks: list, CatalogTransferAcl: list},
+			{ID: id(32), Name: "LIR unassigned", Slug: "lir-unassigned", CreatedAt: at, UpdatedAt: at,
+				DnsRecursiveUpstreams: list, RecursiveEngine: "unbound", DnsDenyNetworks: list,
+				DnsAllowNetworks: list, CatalogTransferAcl: list, IsSystem: true},
+		},
+		vrfs: []dbq.Vrf{
+			{ID: id(33), FabricID: id(30), Name: "mgmt", CreatedAt: at, UpdatedAt: at},
+			{ID: id(31), FabricID: id(30), Name: "default", IsDefault: true, CreatedAt: at, UpdatedAt: at},
+		},
+	}
+	q.supernet = happySupernet(id(2))
+	q.vrf = &dbq.GetVrfForMoveRow{ID: id(31), FabricID: id(30)}
+	// Postgres returns this column as text.
+	q.moveResult = dbq.MoveSupernetRow{ID: id(60), FabricID: id(30), VrfID: id(31),
+		Prefix: "198.51.100.0/28", CreatedAt: at, UpdatedAt: at}
+	h := mountMove(q)
+	get := func(path string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+		return rec
+	}
+	save(t, "fabrics", 200, get("/ipam/fabrics?page_size=200"))
+	save(t, "vrfs", 200, get("/ipam/vrfs?page_size=200&fabric_id="+id(30).String()))
+	move := map[string]any{"fabric_id": id(30), "vrf_id": id(31)}
+	save(t, "move", 200, sendMove(t, h, id(60), move, globalPrincipal()))
+	save(t, "error_out_of_scope", 403, sendMove(t, h, id(60), move, orgScopedPrincipal(id(9))))
+}

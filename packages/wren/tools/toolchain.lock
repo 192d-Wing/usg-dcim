@@ -1,0 +1,26 @@
+# Build tools for packages/wren. tools/fetch-tools.sh is the only reader.
+# Every file comes from the project's official GitHub release and is checked
+# against the SHA-256 here before it is unpacked or run.
+#
+# To bump: change version, URL and digest together, keep Trunk.toml [tools] in
+# step, and keep wasm-bindgen equal to the version in Cargo.toml/Cargo.lock.
+# Dependabot does not read this file. Look for new releases whenever the Rust
+# toolchain changes, and at least every three months.
+#
+# tool          version        platform     sha256                                                            url
+trunk           0.22.3         macos-arm64  776623d7dc86ee370eac8314d5ff1a09a63386cedd19005f768be20df34330b6  https://github.com/trunk-rs/trunk/releases/download/v0.22.3/trunk-aarch64-apple-darwin.tar.gz
+trunk           0.22.3         macos-x64    0865976d89c349a3ee7bb87f4f4310dd86f7f86c106f513ba30718b5346e2576  https://github.com/trunk-rs/trunk/releases/download/v0.22.3/trunk-x86_64-apple-darwin.tar.gz
+trunk           0.22.3         linux-arm64  019e6cf750622bdf6c3e56da1d0913ac63cf0a303a532aa46ad9d61c1b9252a0  https://github.com/trunk-rs/trunk/releases/download/v0.22.3/trunk-aarch64-unknown-linux-musl.tar.gz
+trunk           0.22.3         linux-x64    8c2ace46d7aac385096fee7e6905047a6b449b7917031f2b91e9a1caf437b827  https://github.com/trunk-rs/trunk/releases/download/v0.22.3/trunk-x86_64-unknown-linux-musl.tar.gz
+tailwindcss     4.3.5          macos-arm64  f3f4f5d1727e2b693b8f1c9a1492b5dd87008c86ea286bee1589cb458e6235fc  https://github.com/tailwindlabs/tailwindcss/releases/download/v4.3.5/tailwindcss-macos-arm64
+tailwindcss     4.3.5          macos-x64    a63702686a3ed048b3135d84a73be49ea9d47f880c9b20e54b3ef60934ad8cdf  https://github.com/tailwindlabs/tailwindcss/releases/download/v4.3.5/tailwindcss-macos-x64
+tailwindcss     4.3.5          linux-arm64  ffcd0d21dbd7c605dc12743ff0c0b47debc963c86b399674084c1c8f2c96ecad  https://github.com/tailwindlabs/tailwindcss/releases/download/v4.3.5/tailwindcss-linux-arm64
+tailwindcss     4.3.5          linux-x64    e47695cee3f0d90623a91f3939b08bdee610eb5ad99340adff9d4145b284d6cc  https://github.com/tailwindlabs/tailwindcss/releases/download/v4.3.5/tailwindcss-linux-x64
+wasm-bindgen    0.2.130        macos-arm64  b90ddb9357f584b1af897d58ad77e4cce2b48fc17e2a967bc249a87f72809444  https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-aarch64-apple-darwin.tar.gz
+wasm-bindgen    0.2.130        macos-x64    eb209c115b7cb95832423c1aa3f4d06d6c53f63ef74fc4b6fb79ef0b2eea5f10  https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-apple-darwin.tar.gz
+wasm-bindgen    0.2.130        linux-arm64  99ffc93ce80081b91632e2b539b782821a8f3439ab0fddc645287462b2f55d3d  https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-aarch64-unknown-linux-musl.tar.gz
+wasm-bindgen    0.2.130        linux-x64    9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f  https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz
+binaryen        version_133    macos-arm64  ad66da82ac13f163e424b1643f16c6dfcccc98b5966296b43e52d3cab04f84a8  https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-arm64-macos.tar.gz
+binaryen        version_133    macos-x64    13a9b90be775c6389ce3d1f879cb8627bea56708ba8c122983941d53a8199b95  https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-x86_64-macos.tar.gz
+binaryen        version_133    linux-arm64  89c07ea56faf38d0fbecf36ca8ec0721756716185f265b568e133d427f299bf8  https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-aarch64-linux.tar.gz
+binaryen        version_133    linux-x64    2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489  https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-x86_64-linux.tar.gz

@@ -10,23 +10,28 @@
 
 ## Component map
 
-Animal names link to package paths. See
-[`WORKSPACE.md`](../WORKSPACE.md) for the full naming rationale.
+Package names link to their paths. See
+[`WORKSPACE.md`](../WORKSPACE.md) for the naming rationale.
 
-| Animal | Package | Role | Language |
+| Component | Package | Role | Language |
 |---|---|---|---|
-| **otter** | [packages/otter](../packages/otter) | Central API (FastAPI) | Python |
-| **otter-worker** | (same image) | arq async worker — notifications, bulk ops | Python |
-| **finch** | [packages/finch](../packages/finch) | React + Vite dashboard | TypeScript |
+| **otter-go** | [packages/otter-go](../packages/otter-go) | Central API, including sign-in and, today, LIR | Go |
+| **otter-go-scheduler** | (same image) | Periodic jobs and alert notifications | Go |
+| **otter-go-migrate** | (same image) | Database migrations; the only component that runs them | Go |
+| **lir** | [packages/otter-go/cmd/lir](../packages/otter-go/cmd/lir) | LIR API on its own; **deployed, no traffic yet** | Go |
+| **lir-worker** | [packages/otter-go/cmd/lir-worker](../packages/otter-go/cmd/lir-worker) | Registers and removes networks at ARIN; **off by default** | Go |
+| **finch** | [packages/finch](../packages/finch) | Dashboard, including the LIR screens | TypeScript (React + Vite) |
+| **wren** | [packages/wren](../packages/wren) | LIR web app; **deployed, no traffic yet** | Rust (Yew, WASM) |
 | **heron** | [packages/heron](../packages/heron) | Telemetry ingest (mTLS, :8443) | Go |
 | **magpie** | [packages/magpie](../packages/magpie) | Alert evaluator + collector sweep | Go |
 | **beagle** | [packages/beagle](../packages/beagle) | DNS health probe | Go |
 | **badger** | [packages/badger](../packages/badger) | Site collector (SNMP/Redfish/Modbus/REST/IPMI) | Go |
-| **mole** | [packages/mole](../packages/mole) | Legacy Python collector (deprecated) | Python |
-| **wolf** | [packages/wolf](../packages/wolf) | CoreDNS NSEC3 plugin + Hickory Prom exporter | Go |
+| **wolf** | [packages/wolf](../packages/wolf) | CoreDNS NSEC3 plugin + Hickory Prom exporter | mixed |
 | **shared-go** | [packages/shared-go](../packages/shared-go) | Shared Go utilities (env helpers) | Go |
 
 ## Component diagram
+
+Dashed boxes are deployed but get no user traffic yet, or are off by default.
 
 ```mermaid
 flowchart LR
@@ -34,20 +39,23 @@ flowchart LR
     classDef site fill:#e7f3e0,stroke:#4a7c3a,color:#000
     classDef store fill:#f7eedd,stroke:#a08a2c,color:#000
     classDef ext fill:#f3dde7,stroke:#a02c5c,color:#000
-    classDef dep fill:#eeeeee,stroke:#888888,color:#666666
+    classDef idle fill:#eeeeee,stroke:#888888,color:#444444,stroke-dasharray:5 5
 
     operator(("Operator"))
     idp["Keycloak<br/>OIDC IdP"]
     smtp["SMTP / Webhook"]
-    s3[("Object Storage<br/>S3-compatible")]
-    devices["Device protocols<br/>SNMP · Redfish · Modbus<br/>REST · IPMI · syslog"]
+    arin["ARIN Reg-RWS"]
+    devices["Device protocols<br/>SNMP · Redfish · Modbus<br/>REST · IPMI"]
     dns_t["DNS targets"]
 
     subgraph central["Central Cluster"]
         direction LR
         finch["finch<br/>React UI"]
-        otter["otter<br/>FastAPI API"]
-        worker["otter-worker<br/>arq"]
+        otter["otter-go<br/>API"]
+        sched["otter-go-scheduler"]
+        wren["wren<br/>LIR web app"]
+        lir["lir<br/>LIR API"]
+        lirw["lir-worker"]
         heron["heron<br/>Go ingest · mTLS 8443"]
         magpie["magpie<br/>Go alerts"]
         beagle["beagle<br/>Go DNS probe"]
@@ -59,64 +67,87 @@ flowchart LR
         direction TB
         badger["badger<br/>collector"]
         buf[("SQLite buffer")]
-        mole["mole<br/>deprecated"]
         coredns["wolf/coredns-nsec3sign<br/>auth zone signer"]
-        hickory["wolf/hickory-prom<br/>metrics exporter"]
     end
 
     operator -- "HTTPS /" --> finch
+    operator -- "HTTPS /api" --> otter
     operator -. "OIDC redirect" .-> idp
-    finch -- "HTTPS /api" --> otter
-    finch -. "OIDC token" .-> idp
+    otter -- "OIDC code exchange" --> idp
     otter <--> pg
-    otter <--> redis
-    worker <--> redis
-    worker --> pg
-    worker -- "email / webhook" --> smtp
-    otter -- "reports / exports" --> s3
+    sched <--> pg
+    sched -- "email / webhook" --> smtp
+
+    wren -. "embedded mode only" .-> lir
+    wren -. "embedded mode only" .-> otter
+    lir <--> pg
+    lirw <--> pg
+    lirw -. "HTTPS 443" .-> arin
 
     magpie <--> pg
     magpie -- "LPUSH dcim:notify:bridge" --> redis
-    redis -- "bridge queue" --> worker
+    redis -- "bridge queue" --> sched
 
     beagle <--> pg
-    beagle -. "ICMP · DNS · HTTPS" .-> dns_t
+    beagle -. "probes" .-> dns_t
 
     heron --> pg
-    badger -- "POST telemetry mTLS" --> heron
-    badger -- "bundle poll · heartbeats" --> otter
+    badger -- "telemetry mTLS" --> heron
+    badger -- "heartbeats · DNS bundle" --> otter
     badger <--> buf
     badger -. "device protocols" .-> devices
+    badger -- "zone bundle" --> coredns
 
-    mole -. "legacy path" .-> heron
-    otter -- "zone bundle" --> coredns
-    hickory -. "metrics scrape" .-> dns_t
-
-    class finch,otter,worker,heron,magpie,beagle central
+    class finch,otter,sched,heron,magpie,beagle central
+    class wren,lir,lirw idle
     class pg,redis store
-    class badger,buf,coredns,hickory site
-    class mole dep
-    class operator,idp,smtp,s3,devices,dns_t ext
+    class badger,buf,coredns site
+    class operator,idp,smtp,arin,devices,dns_t ext
 ```
 
 ### Connections at a glance
 
-- **UI → API.** `finch` calls `otter` via the ingress (`/api`); the
-  OIDC dance lives between `finch` and the IdP.
-- **Hot write path.** `badger` (and legacy `mole`) post telemetry
-  batches over **mTLS** to `heron:8443`, which writes the
-  `telemetry_samples` hypertable + freshness rows on PG concurrently.
-- **Cold write path.** `badger` also talks to `otter` for low-volume
-  endpoints (bundle polling, heartbeats, config fetch).
+- **UI → API.** The ingress sends `/` to `finch` and `/api` to `otter-go`,
+  which also runs the OIDC sign-in with the IdP.
+- **Hot write path.** `badger` posts telemetry batches over **mTLS** to
+  `heron:8443`, which writes the `telemetry_samples` hypertable + freshness
+  rows. Without a `telemetry_url`, telemetry goes to `otter-go` instead.
+- **Cold write path.** `badger` also talks to `otter-go` for low-volume
+  endpoints (heartbeats, DNS bundles).
 - **Alerting.** `magpie` polls `pg`, fires/resolves alerts, LPUSHes
-  notify jobs into `redis:dcim:notify:bridge`; `otter-worker` consumes
-  that bridge and dispatches email/webhook via SMTP.
+  notify jobs into `redis:dcim:notify:bridge`; `otter-go-scheduler` consumes
+  that bridge and sends email and webhooks.
 - **DNS health.** `beagle` reads `dns_health_checks` from `pg`, probes
   targets, writes back status. The `wolf` family handles authoritative
   zone signing (CoreDNS plugin) and Hickory metrics export.
 - **Site → central is outbound-only.** No inbound ports on a site;
   every connection originates from `badger`. WAN outage → SQLite
   buffer drains on reconnect with idempotent batch posts.
+
+### LIR service and web app
+
+LIR is moving out of `otter-go` and finch in three releases. Only the first is
+done:
+
+| Step | State | Who serves users |
+|---|---|---|
+| 1. Add `lir`, `lir-worker` and `wren` | Done | `otter-go` and finch, as before |
+| 2. Send `/api/v1/lir` to `lir` and `/lir` to `wren`; remove the finch screens | Planned | `lir` and `wren` |
+| 3. Remove LIR from `otter-go` | Planned | `lir` and `wren` |
+
+- **Same code and database.** `lir` is built from the `otter-go` module and runs
+  the same LIR handlers and sign-in checks on the same PostgreSQL database, so
+  both can run side by side. It never runs migrations.
+- **Sign-in stays in `otter-go`.** `lir` only checks credentials that `otter-go`
+  or usg-ops-console issued.
+- **Moving a block** out of the landing fabric (`/ipam/supernets/{id}/move`)
+  stays in `otter-go`, because it is an IPAM operation.
+- **wren has two modes.** Standalone at `/lir/`, on the DCIM origin; and embedded
+  in usg-ops-console at `/t/lir/`, where its nginx passes on the LIR API and five
+  `otter-go` calls and nothing else.
+
+See [lir.md](lir.md) for how LIR works and
+[DEPLOYMENT.md](DEPLOYMENT.md#lir-service-and-web-app) for how to run it.
 
 ## Data planes
 
@@ -127,7 +158,9 @@ flowchart LR
 - Users, roles, permissions, scopes (RBAC + ABAC)
 - API tokens, scoped to site/role/integration
 - Alert rules (enterprise + site overrides), maintenance windows, suppressions
-- Audit log (every enterprise-impacting action)
+- Audit log. Not complete yet: ARIN registrations and removals and most
+  refused requests are missing, among others. See
+  [AUDIT_LOGGING.md](compliance/AUDIT_LOGGING.md)
 - Collector registry (id, site, mTLS cert fingerprint, last seen)
 
 Indexes are designed around: `site_id`, `rack_id`, `device_id`, `collector_id`, `timestamp`, alert state, lifecycle state.
@@ -142,8 +175,8 @@ Indexes are designed around: `site_id`, `rack_id`, `device_id`, `collector_id`, 
 
 ### Cache / queue
 
-- Redis backs **arq** queues for: scheduled polling sync, alert evaluation, report generation, bulk imports.
-- Redis also caches RBAC scope expansions and dashboard rollups.
+- Redis holds the alert notification queue between `magpie` and
+  `otter-go-scheduler`.
 
 ## Scopes & authorization
 
@@ -165,7 +198,8 @@ Indexes are designed around: `site_id`, `rack_id`, `device_id`, `collector_id`, 
 | Component        | Scaling model                          |
 |------------------|----------------------------------------|
 | API              | Stateless, behind ingress; HPA on CPU  |
-| Workers          | Stateless arq workers; HPA on queue depth |
+| lir, wren        | Stateless; 2 replicas by default, not autoscaled |
+| lir-worker       | One replica, fixed in the chart        |
 | Ingest           | Stateless; sticky-less; mTLS terminated at ingress or app |
 | PostgreSQL       | HA (Patroni / cloud-managed); read replicas for reports |
 | Redis            | Sentinel or cluster                    |

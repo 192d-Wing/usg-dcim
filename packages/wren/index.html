@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <!-- tools/finish-dist.sh writes index.console.html with /t/lir/ here.
+         Must stay before anything that has a URL. -->
+    <base href="/lir/" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>LIR</title>
+    <link data-trunk rel="icon" type="image/svg+xml" href="styles/favicon.svg" />
+    <link data-trunk rel="tailwind-css" href="styles/app.css" />
+    <link data-trunk rel="rust" data-bin="wren" data-wasm-opt="z" />
+  </head>
+  <body>
+    <div id="app"><p class="boot">Loading…</p></div>
+    <noscript>LIR needs JavaScript and WebAssembly.</noscript>
+  </body>
+</html>

@@ -5,7 +5,13 @@ dependencies:
 - name: otter-go-scheduler
   repository: ""
   version: 0.1.0
+- name: lir
+  repository: ""
+  version: 0.1.0
 - name: finch
+  repository: ""
+  version: 0.1.0
+- name: wren
   repository: ""
   version: 0.1.0
 - name: heron
@@ -20,5 +26,5 @@ dependencies:
 - name: badger
   repository: ""
   version: 0.1.0
-digest: sha256:0bd714424cea2a2efa2f32d45c23a147fed1601273b8bb77a0030a06585ff267
-generated: "2026-06-03T08:13:21.425438-05:00"
+digest: sha256:7afc85efa642ed0f3779dd53e1848ce18fecd67dd201506e4e49d401068a990d
+generated: "2026-12-27T21:15:45.962753-06:00"

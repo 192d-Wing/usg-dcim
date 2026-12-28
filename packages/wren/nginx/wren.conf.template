@@ -1,0 +1,104 @@
+# LIR_UPSTREAM and API_UPSTREAM are filled in at container start; both
+# may be empty. They serve the embedded API only: standalone, the ingress
+# sends /api/v1 to lir and otter-go directly.
+
+# The path exactly as sent, or "" if it has anything but plain characters.
+# wren needs no percent-encoding in a path, only in queries.
+map $request_uri $raw_path {
+    default "";
+    "~^(?<plain_path>/[A-Za-z0-9/._~-]*)(?:\?|$)" $plain_path;
+}
+
+server {
+    listen 8000;
+    server_name _;
+    root /srv/wren;
+    gzip_static on;
+    gzip_vary on;
+
+    # Upstream names are resolved per request, not at start, so wren starts
+    # and serves the standalone app without them. The resolver does not use
+    # search domains: give fully qualified names in Kubernetes.
+    ${WREN_RESOLVER}
+
+    # Serve only paths that are already canonical. $uri is the path after nginx
+    # decoded it, merged slashes and resolved dots; if that changed anything,
+    # the ingress or gateway in front may have routed a different path than the
+    # one matched below, such as /lir/..%2ft/lir/. tools/check-served.sh tests
+    # this. Compliance: NIST 800-53 AC-4, SC-7.
+    if ($raw_path != $uri) {
+        return 404;
+    }
+
+    location = /healthz {
+        access_log off;
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+
+    # 302, not 301: browsers would keep a permanent redirect past a rollback.
+    location = /lir {
+        return 302 /lir/$is_args$args;
+    }
+    location = /t/lir {
+        return 302 /t/lir/$is_args$args;
+    }
+
+    # Every asset name carries a content hash (checked at build time). A miss
+    # is a 404, never the HTML shell.
+    location ~ ^/(?:t/)?lir/(?<asset>.+\.(?:css|js|svg|wasm))$ {
+        include /etc/nginx/wren/headers-asset.conf;
+        # Also for a request that came through a proxy (Via) or over HTTP/1.0,
+        # which nginx otherwise answers with the uncompressed file.
+        gzip_proxied any;
+        gzip_http_version 1.0;
+        try_files /$asset =404;
+    }
+
+    location /lir/ {
+        include /etc/nginx/wren/headers-standalone.conf;
+        try_files /index.html =404;
+    }
+
+    location /t/lir/ {
+        include /etc/nginx/wren/headers-embedded.conf;
+        try_files /index.console.html =404;
+    }
+
+    # Embedded API. Only what the app needs; anything else is a 404. The
+    # services verify the assertion and decide access, not nginx.
+    location ^~ /t/lir/api/ {
+        error_page 413 @too_large;
+        location ^~ /t/lir/api/v1/lir/ {
+            set $upstream "${LIR_UPSTREAM}";
+            include /etc/nginx/wren/proxy.conf;
+        }
+        location ~ ^/t/lir/api/v1/(?:auth/me|organizations|ipam/fabrics|ipam/vrfs)$ {
+            if ($request_method != GET) {
+                return 404;
+            }
+            set $upstream "${API_UPSTREAM}";
+            include /etc/nginx/wren/proxy.conf;
+        }
+        location ~ "^/t/lir/api/v1/ipam/supernets/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}/move$" {
+            if ($request_method != POST) {
+                return 404;
+            }
+            set $upstream "${API_UPSTREAM}";
+            include /etc/nginx/wren/proxy.conf;
+        }
+        return 404;
+    }
+
+    # client_max_body_size, with the same body lir sends for its own limit.
+    location @too_large {
+        default_type application/json;
+        add_header X-Content-Type-Options "nosniff" always;
+        return 413 '{"detail":"request body is larger than 1 MiB"}';
+    }
+
+    # Includes /_console/, which only the console gateway answers.
+    location / {
+        return 404;
+    }
+}
