@@ -5,9 +5,7 @@
 // the HS256 signature against the active or any rotated old secret,
 // rejects revoked JTIs, and resolves the principal's capabilities from
 // {user_roles assignments} ∪ {oidc_role_mappings matching idp_roles
-// claim}. ABAC scope (per-site/fabric/region) is intentionally NOT
-// enforced in PR 35 — every matched capability is treated as global.
-// PR 36 layers scope on top.
+// claim}, each with its ABAC scope (see scope.go).
 //
 // Stub path (MustStub): unchanged. Still env-gated by
 // OTTER_GO_INSECURE_AUTH_STUB and still grants `*`. Available only so
@@ -51,7 +49,12 @@ type Principal struct {
 	// role_scopes. nil = no scope info (treat caps as global).
 	// Handlers that enforce ABAC call auth.FindScope(p, code).
 	Scopes map[string]Scope
-	MFA    bool
+	// IdpScopes is the same for capabilities that come from
+	// oidc_role_mappings. Every such capability has an entry, so a mapping
+	// whose scope can't be resolved matches nothing. FindScope unions it
+	// with Scopes.
+	IdpScopes map[string]Scope
+	MFA       bool
 	// Label is the audit-trail-friendly identifier. Today it's
 	// "user:<uuid>"; once API tokens land it'll be "token:<id>".
 	Label string
@@ -80,7 +83,7 @@ const (
 // tests swap in an in-memory fake without a real Postgres pool.
 type Querier interface {
 	GetUserCapabilities(ctx context.Context, userID uuid.UUID) ([]string, error)
-	GetCapabilitiesForIdpRoles(ctx context.Context, idpRoles []string) ([]string, error)
+	GetIdpRoleScopedCapabilities(ctx context.Context, idpRoles []string) ([]dbq.GetIdpRoleScopedCapabilitiesRow, error)
 	GetUserScopedCapabilities(ctx context.Context, userID uuid.UUID) ([]dbq.GetUserScopedCapabilitiesRow, error)
 	IsJtiRevoked(ctx context.Context, jti string) (bool, error)
 	GetUser(ctx context.Context, id uuid.UUID) (dbq.User, error)
@@ -153,7 +156,7 @@ func Verifying(log *slog.Logger, q Querier, cfg VerifierConfig) func(http.Handle
 				httpx.Error(w, http.StatusUnauthorized, "account disabled or removed")
 				return
 			}
-			caps, err := resolveCaps(r.Context(), q, claims)
+			caps, idpScopes, err := resolveCaps(r.Context(), q, claims)
 			if err != nil {
 				log.Error("caps_resolve_failed", "err", err.Error())
 				httpx.Error(w, http.StatusInternalServerError, "auth backend unavailable")
@@ -175,6 +178,7 @@ func Verifying(log *slog.Logger, q Querier, cfg VerifierConfig) func(http.Handle
 				Subject:      claims.Subject,
 				Capabilities: caps,
 				Scopes:       resolveUserScopes(scopeRows),
+				IdpScopes:    idpScopes,
 				MFA:          claims.MFA,
 				Label:        "user:" + claims.Subject.String(),
 			}
@@ -187,32 +191,38 @@ func Verifying(log *slog.Logger, q Querier, cfg VerifierConfig) func(http.Handle
 	}
 }
 
-// resolveCaps unions user-assigned and IdP-mapped capability codes.
+// resolveCaps unions user-assigned and IdP-mapped capability codes, and
+// returns the scopes of the mapped ones for Principal.IdpScopes. Both come
+// from the same rows, so a mapped capability can't lose its scope.
 // An empty IdP roles claim means we only resolve via user_roles.
-func resolveCaps(ctx context.Context, q Querier, c *SessionClaims) ([]string, error) {
+//
+// COMPLIANCE MAPPING:
+// - NIST 800-53: AC-3 (Access Enforcement) — identity provider roles bounded by the mapping's ABAC scope
+func resolveCaps(ctx context.Context, q Querier, c *SessionClaims) ([]string, map[string]Scope, error) {
 	seen := map[string]struct{}{}
-	add := func(codes []string) {
-		for _, code := range codes {
-			seen[code] = struct{}{}
-		}
-	}
 	userCaps, err := q.GetUserCapabilities(ctx, c.Subject)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	add(userCaps)
+	for _, code := range userCaps {
+		seen[code] = struct{}{}
+	}
+	var idpScopes map[string]Scope
 	if len(c.IdpRoles) > 0 {
-		idpCaps, err := q.GetCapabilitiesForIdpRoles(ctx, c.IdpRoles)
+		rows, err := q.GetIdpRoleScopedCapabilities(ctx, c.IdpRoles)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		add(idpCaps)
+		idpScopes = resolveIdpScopes(rows)
+		for code := range idpScopes {
+			seen[code] = struct{}{}
+		}
 	}
 	out := make([]string, 0, len(seen))
 	for code := range seen {
 		out = append(out, code)
 	}
-	return out, nil
+	return out, idpScopes, nil
 }
 
 func bearerToken(r *http.Request) (string, bool) {

@@ -56,6 +56,33 @@ mapping is added. Create both with the `bootstrap-admin` command: see
 [First administrator](../DEPLOYMENT.md#first-administrator). Add mappings for
 other roles on the Admin page.
 
+### Limiting a mapping
+
+A mapping can carry a scope: one dimension and one target. The target is a name
+or code from the table, or the item's ID.
+
+| Dimension | Target | Reaches |
+| --- | --- | --- |
+| `region` | region code | the region and its sites |
+| `site` | site code | the site |
+| `site_group` | site group name | the group's sites |
+| `organization` | organization name | the organization's sites, and its LIR and NIC records |
+| `fabric` | fabric slug | the fabric's IPAM and DNS data |
+| `enclave`, `classification` | the label itself | only the label checks when sites and fabrics are created or changed; no site or fabric lists |
+
+- A mapping without a scope is unlimited.
+- A user reaches everything that any of their roles allows, whether mapped or
+  assigned directly. For two regions, map two identity provider roles.
+- Matching is exact and case-sensitive. A target that names nothing, or more than
+  one item, is refused when the mapping is saved. Site codes can repeat in
+  different regions; use the site's ID for those.
+- Targets are looked up on every request. If the item is renamed or deleted, the
+  mapping reaches nothing until it is corrected.
+- API tokens never use mappings, only roles assigned directly to their owner.
+
+Older versions stored the scope but did not apply it: see
+[Upgrading](../DEPLOYMENT.md#upgrading-scoped-role-mappings-now-apply).
+
 ## Which account an SSO login uses
 
 DCIM finds the account by the identity provider's `sub`. If none matches, it
@@ -110,6 +137,9 @@ request.
      role in Keycloak.
    - `idp_roles` present: check that a mapping exists for that exact name
      (case matters) and that its DCIM role has the capability.
+   - menus present but lists empty, or 403 "outside your scope": check the
+     mapping's scope with the query in
+     [Upgrading](../DEPLOYMENT.md#upgrading-scoped-role-mappings-now-apply).
 3. After a change in Keycloak, sign out and back in.
 
 This does not apply when finch is embedded in usg-ops-console, which handles

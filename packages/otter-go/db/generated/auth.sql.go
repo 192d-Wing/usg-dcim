@@ -11,29 +11,65 @@ import (
 	"github.com/google/uuid"
 )
 
-const getCapabilitiesForIdpRoles = `-- name: GetCapabilitiesForIdpRoles :many
-SELECT DISTINCT jsonb_array_elements_text(r.permission_codes::jsonb) AS code
-FROM oidc_role_mappings m
-JOIN roles r ON r.id = m.dcim_role_id
-WHERE m.idp_role = ANY($1::text[])
+const getIdpRoleScopedCapabilities = `-- name: GetIdpRoleScopedCapabilities :many
+WITH mappings AS MATERIALIZED (
+    SELECT m.dcim_role_id,
+           CASE WHEN m.scope_dimension IS NULL AND m.scope_target <> '' THEN 'invalid'
+                ELSE COALESCE(m.scope_dimension::text, '') END AS scope_type,
+           COALESCE(CASE m.scope_dimension::text
+               WHEN 'region' THEN (SELECT min(x.id::text) FROM regions x
+                   WHERE x.code = m.scope_target OR x.id::text = lower(m.scope_target) HAVING count(*) = 1)
+               WHEN 'site' THEN (SELECT min(x.id::text) FROM sites x
+                   WHERE x.code = m.scope_target OR x.id::text = lower(m.scope_target) HAVING count(*) = 1)
+               WHEN 'site_group' THEN (SELECT min(x.id::text) FROM site_groups x
+                   WHERE x.name = m.scope_target OR x.id::text = lower(m.scope_target) HAVING count(*) = 1)
+               WHEN 'organization' THEN (SELECT min(x.id::text) FROM organizations x
+                   WHERE x.name = m.scope_target OR x.id::text = lower(m.scope_target) HAVING count(*) = 1)
+               WHEN 'fabric' THEN (SELECT min(x.id::text) FROM fabrics x
+                   WHERE x.slug = m.scope_target OR x.id::text = lower(m.scope_target) HAVING count(*) = 1)
+               WHEN 'enclave' THEN m.scope_target
+               WHEN 'classification' THEN m.scope_target
+           END, '') AS target_id
+    FROM oidc_role_mappings m
+    WHERE m.idp_role = ANY($1::text[])
+)
+SELECT jsonb_array_elements_text(r.permission_codes::jsonb) AS code,
+       mappings.scope_type::text AS scope_type,
+       mappings.target_id::text AS target_id
+FROM mappings
+JOIN roles r ON r.id = mappings.dcim_role_id
 `
 
-// Resolve OIDC-asserted role names to DCIM permission codes via
-// oidc_role_mappings. scope_dimension/target are read but PR 35
-// treats every matched cap as global.
-func (q *Queries) GetCapabilitiesForIdpRoles(ctx context.Context, dollar_1 []string) ([]string, error) {
-	rows, err := q.db.Query(ctx, getCapabilitiesForIdpRoles, dollar_1)
+type GetIdpRoleScopedCapabilitiesRow struct {
+	Code      string `json:"code"`
+	ScopeType string `json:"scope_type"`
+	TargetID  string `json:"target_id"`
+}
+
+// One row per (mapping, capability code) for the role names an identity
+// provider asserted, with the mapping's scope resolved to the form
+// role_scopes uses: a UUID, or a literal enclave or classification.
+//
+// An empty scope_type, or 'global', means no limit. Any other scope_type
+// with an empty target_id could not be resolved and must match nothing.
+// That covers a target that names no row, or more than one (site codes
+// are unique only within a region), and a target without a dimension.
+//
+// CountScopeTargetMatches (admin.sql) checks targets when a mapping is
+// saved. Keep the two in step.
+func (q *Queries) GetIdpRoleScopedCapabilities(ctx context.Context, idpRoles []string) ([]GetIdpRoleScopedCapabilitiesRow, error) {
+	rows, err := q.db.Query(ctx, getIdpRoleScopedCapabilities, idpRoles)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []string
+	var items []GetIdpRoleScopedCapabilitiesRow
 	for rows.Next() {
-		var code string
-		if err := rows.Scan(&code); err != nil {
+		var i GetIdpRoleScopedCapabilitiesRow
+		if err := rows.Scan(&i.Code, &i.ScopeType, &i.TargetID); err != nil {
 			return nil, err
 		}
-		items = append(items, code)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

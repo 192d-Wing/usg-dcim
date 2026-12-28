@@ -377,3 +377,43 @@ func TestLoginLimiter_AccountCeilingAndWindow(t *testing.T) {
 		t.Error("still limited after the window")
 	}
 }
+
+// The token issued by an SSO sign-in, and the one a refresh replaces it
+// with, both carry the mapping's limit.
+func TestSSO_MappingScopeLimitsSession(t *testing.T) {
+	const code = "inventory:sites:read"
+	e := newSignInEnv(t)
+	site := uuid.New()
+	e.q.idpRows = []dbq.GetIdpRoleScopedCapabilitiesRow{{Code: code, ScopeType: "site", TargetID: site.String()}}
+
+	status, tok := e.sso(jwt.MapClaims{"sub": "s", "email": "a@example.test", "roles": []string{"r"}})
+	if status != http.StatusOK {
+		t.Fatalf("callback = %d", status)
+	}
+	for id, u := range e.q.users {
+		u.IdpRefreshToken = ptr("idp-refresh-token")
+		e.q.users[id] = u
+	}
+	rec := e.do("POST", "/auth/refresh", tok, "", "")
+	var refreshed tokenOut
+	if err := json.Unmarshal(rec.Body.Bytes(), &refreshed); rec.Code != http.StatusOK || err != nil {
+		t.Fatalf("refresh = %d %s", rec.Code, rec.Body)
+	}
+	for name, tok := range map[string]string{"callback": tok, "refresh": refreshed.AccessToken} {
+		var s *Scope
+		h := Verifying(nopLogger(), e.q, VerifierConfig{PrimarySecret: e.h.Mint.Secret})(
+			http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				p, _ := From(r.Context())
+				s = FindScope(p, code)
+			}))
+		req := httptest.NewRequest("GET", "/x", nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		h.ServeHTTP(httptest.NewRecorder(), req)
+		if s == nil || s.IsGlobal || len(s.SiteIDs) != 1 {
+			t.Fatalf("%s: scope = %+v, want one site", name, s)
+		}
+		if _, ok := s.SiteIDs[site]; !ok {
+			t.Errorf("%s: scope = %+v, want site %s", name, s, site)
+		}
+	}
+}

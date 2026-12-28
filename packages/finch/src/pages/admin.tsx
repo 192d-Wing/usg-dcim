@@ -64,8 +64,11 @@ const SCOPE_DIMENSION_OPTIONS: SelectProps.Option[] = [
   { value: 'site', label: 'site (target = Site.code)' },
   { value: 'site_group', label: 'site_group (target = SiteGroup.name)' },
   { value: 'enclave', label: 'enclave (target = literal string)' },
-  { value: 'organization', label: 'organization (target = literal string)' },
+  { value: 'organization', label: 'organization (target = Organization.name)' },
   { value: 'fabric', label: 'fabric (target = Fabric.slug; gates DNS + IPAM)' },
+  // Every dimension the API accepts must be listed: the edit form falls back
+  // to 'global' for one it doesn't know, and saving would lift the limit.
+  { value: 'classification', label: 'classification (target = literal string)' },
 ];
 
 // Direct user-role assignment dimensions. Mirrors backend ScopeType
@@ -1204,7 +1207,7 @@ function MappingForm({
           {dimIsScoped && (
             <FormField
               label="Scope target"
-              description="Resolved at sign-in against the matching column (e.g. 'EUCOM' against Region.code)."
+              description="Must match exactly one existing item (e.g. 'EUCOM' against Region.code), or be its ID. If the item is later renamed or deleted, users with this mapping lose access until you fix it."
               errorText={errors.scope_target}
             >
               <Input
@@ -1214,6 +1217,7 @@ function MappingForm({
                   scopeDim.value === 'region' ? 'e.g. EUCOM' :
                   scopeDim.value === 'site' ? 'e.g. EUCOM-001' :
                   scopeDim.value === 'site_group' ? 'site group name' :
+                  scopeDim.value === 'organization' ? 'organization name' :
                   scopeDim.value === 'fabric' ? 'e.g. prod (Fabric.slug)' :
                   'literal string value'
                 }
