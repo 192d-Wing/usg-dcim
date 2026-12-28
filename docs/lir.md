@@ -175,16 +175,52 @@ no upstream call; `arin_status` stays `none`.
 
 ### Config
 
-Three `system_settings` rows, settable via the admin Settings panel:
+Three `system_settings` rows. There is no settings screen or API endpoint for
+them; set them in the database:
 
 | Key | Value type | Default | Notes |
 |---|---|---|---|
-| `arin.regrws.endpoint` | string | `https://reg.ote.arin.net` | OT&E test environment. Flip to `https://reg.arin.net` to go live. |
+| `arin.regrws.endpoint` | string | `https://reg.ote.arin.net` | OT&E test environment. Flip to `https://reg.arin.net` to go live. Must be the final URL: the worker refuses redirects, so a 3xx fails the attempt. |
 | `arin.regrws.api_key` | string | `""` (disabled) | The Reg-RWS API key. Sent as `?apikey=…`. Rotation = upsert. |
 | `arin.regrws.enabled` | bool | `false` | Master switch. Worker is a no-op until set to `true`. |
 
-The worker reads these every tick, so an admin can rotate the key
-without restarting `otter-go-worker`.
+The worker reads these every tick, so a changed key takes effect
+without restarting `otter-go-worker`. Changes made in the database are
+not in the audit log.
+
+### Failures: retry or hold
+
+The worker retries a failure only when sending the request again is safe
+and could help. Otherwise it holds the row for a person. The class is in
+the worker log (`class`, `held`) and starts `arin_last_error`.
+
+| Class | When | Worker |
+|---|---|---|
+| `transient` | Not sent (DNS, connect or TLS failure); 408, 429, 5xx. For a removal, also a lost response | Backoff |
+| `config` | Integration off, missing key, bad endpoint, 3xx, 401, 403 | Backoff |
+| `permanent` | Any other 4xx, or unusable data in the row | Hold |
+| `unconfirmed` | Submissions only: sent but no response, or a 2xx without a usable net handle | Hold. **The net may be registered at ARIN** |
+
+A 404 on a removal counts as success: the net is already gone.
+
+**A wrong setting affects the whole queue.** With a `config` failure,
+every row uses up its 5 attempts in about 2 h 36 min and then waits for a
+manual retry. An endpoint with a wrong path or host is worse: its 404s and
+odd replies hold up to 10 submissions per tick at once, and removals can
+be recorded as done although the net is still registered. Test a new
+endpoint with one allocation, and set `arin.regrws.enabled` to `false`
+as soon as something looks wrong.
+
+Each attempt sends the request at most once: the client uses HTTP/1.1,
+because Go's HTTP/2 client resends a refused request by itself.
+
+A held row is set to `arin_attempts = 5`, so the field is not a true
+count for it. The worker log has the real attempt number.
+
+Two cases can still submit a net twice: a 5xx (above all 502 or 504 from
+a proxy) that hides a request ARIN accepted, and a worker that is killed,
+or loses the database, between ARIN's answer and its own commit. A normal
+shutdown is safe.
 
 ### Backoff
 
@@ -202,16 +238,24 @@ Backoff is encoded twice — once as a SQL `CASE` in
 [`lir_arin.sql`](../packages/otter-go/db/queries/lir_arin.sql),
 once as `BackoffAfterAttempt` in
 [`backoff.go`](../packages/otter-go/internal/lir/arin/backoff.go).
-A test pins the two together so a refactor of one without the other
-fails CI.
+`TestArinHold_Live` checks the two against each other.
 
 ### Manual retry
 
-After 5 failed attempts the row sits permanently in `arin_status =
-'failed'`. The NIC hits `POST /lir/allocations/{id}/arin/retry`
+After 5 failed attempts, or at once when it is held, the row sits
+permanently in `arin_status = 'failed'`. The NIC hits `POST /lir/allocations/{id}/arin/retry`
 (UI button on the LIR allocations tab) to reset `arin_attempts=0`
-and flip status back to `'pending'`. The worker picks the row up on
-its next tick.
+and flip status back to `'pending'`, or to `'removing'` if the row has a
+net handle. The worker picks the row up on its next tick. For an
+`unconfirmed` row, check ARIN first: a retry can register the net twice.
+
+The endpoint resets only the state it has just read. If the worker
+finishes an attempt at the same moment, it answers 409: reload the
+allocation and read `arin_last_error` before you try again.
+
+A returned allocation that never got a net handle is not submitted any
+more, and a retry is refused. On its next tick the worker marks such a row
+`failed` with the reason in `arin_last_error`.
 
 The retry endpoint also accepts `arin_status='none'` rows — useful
 when an operator wires a previously-blank pool with an ARIN handle
@@ -263,18 +307,128 @@ to use it.
 
 ### "How do I rotate the ARIN API key?"
 
-  1. Admin Settings → ARIN.
-  2. Paste the new key. (Existing requests in `arin_status=pending`
-     pick the new key up on the next worker tick.)
-  3. If any rows are sitting in `arin_status=failed` from the old
-     key, hit Retry on each from the LIR allocations tab.
+  1. If the old key may have been exposed, set `arin.regrws.enabled`
+     to `false`, then revoke the key at ARIN right away, unless your
+     incident process says to wait. Older worker versions exposed it by
+     putting the ARIN request URL in `arin_last_error`. Upgrade such a
+     worker before you set a new key, and do not roll back to it later.
+  2. Create a new key at ARIN. In `bash` or `zsh`, make a private
+     directory, run the `read` line, paste the key and press Enter. The
+     key is not shown and does not reach the shell history.
+
+     ```sh
+     umask 077
+     mkdir arin-key && cd arin-key
+     IFS= read -rs KEY && printf '%s\n' "$KEY" > arin-key.txt; unset KEY
+     ```
+
+  3. Load it with `psql`, started from that directory. The key travels
+     as `COPY` data, so it is not in any SQL statement that the server
+     could log. Keep the `\copy` options: with the defaults, a stray tab
+     makes the load fail, and the server then logs the line.
+
+     ```sql
+     CREATE TEMP TABLE arin_key_in (v text);
+     \copy arin_key_in FROM 'arin-key.txt' WITH (FORMAT csv, DELIMITER E'\x01', QUOTE E'\x02')
+     INSERT INTO system_settings (key, value, updated_at)
+     SELECT 'arin.regrws.api_key', to_json(btrim(v, E' \t\r\n')), NOW()
+     FROM arin_key_in WHERE btrim(v, E' \t\r\n') ~ '^[A-Za-z0-9-]+$'
+     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW();
+     DROP TABLE arin_key_in;
+     ```
+
+     It must print `INSERT 0 1`. `INSERT 0 0` means the key was not
+     changed, because the file is empty or has something other than
+     letters, digits and hyphens.
+  4. Delete the file, including any copy in a pod or on a jump host, and
+     record who changed the key and when. If you turned
+     `arin.regrws.enabled` off, set it back to `true`. Requests in
+     `arin_status=pending` use the new key on the next worker tick.
+  5. Revoke the old key at ARIN, if you have not already.
+  6. If any rows are sitting in `arin_status=failed` from the old
+     key, read `arin_last_error` before you retry them; see the next
+     section.
 
 ### "An allocation got stuck in arin_status=failed."
 
-  1. Read `arin_last_error` in the allocation detail row.
-  2. Fix the upstream cause (bad parent handle, throttling, etc.).
-  3. Click **Retry ARIN** in the UI, or
+  1. Read `arin_last_error` from `GET /lir/allocations/{id}`. The LIR
+     page shows only "Failed (5)", not the error.
+  2. If it says that the net may be registered, look the range up at
+     ARIN **before** you retry. If the net exists, do not retry; record
+     its handle in the database instead. This is not in the audit log,
+     so note who did it and when.
+
+     ```sql
+     UPDATE lir_allocations
+     SET arin_status = CASE WHEN status = 'returned' THEN 'removing' ELSE 'registered' END,
+         arin_net_handle = '<net handle>', arin_attempts = 0,
+         arin_last_attempt_at = NULL, arin_last_error = NULL, updated_at = NOW()
+     WHERE id = '<allocation id>'
+       AND arin_status = 'failed' AND arin_net_handle IS NULL;
+     ```
+
+  3. Otherwise fix the upstream cause (bad parent handle, bad address
+     or contact data, etc.).
+  4. Click **Retry ARIN** in the UI, or
      `POST /lir/allocations/{id}/arin/retry`.
+
+Resolve an `unconfirmed` row before you confirm a return of the
+allocation. Without a net handle the worker does not remove the net at
+ARIN. If it has already been returned, the statement above queues the
+removal; if the net is not registered, there is nothing to do.
+
+### Upgrading from an older ARIN worker
+
+Every site that uses ARIN must hold old submissions when it upgrades, whether or not a key was exposed. The new worker holds a submission that ARIN may already have accepted; older workers retried it. Rows an older worker left behind would therefore be sent again and could register a net twice.
+
+**Stop the old worker completely before the new one starts. Do not use a rolling update.** An older worker that is stopped in the middle of a call loses the result.
+
+**If the old worker ever ran with an API key and a call to ARIN failed, do not use these steps.** The key may have been exposed. Follow the key-exposure procedure in the release notes of this change instead, which already includes the hold in step 4. The steps here delete the old worker's logs, which are evidence, and leave the exposed key valid and readable in `arin_last_error`.
+
+1. Note the value of `arin.regrws.enabled`, then turn it off. Until step 6 is done, nobody should use **Retry ARIN**.
+
+   ```sql
+   SELECT value FROM system_settings WHERE key = 'arin.regrws.enabled';
+
+   UPDATE system_settings SET value = 'false', updated_at = NOW()
+   WHERE key = 'arin.regrws.enabled';
+   ```
+
+2. Wait for the tick in progress to finish: with default settings, up to about 5 minutes.
+3. Scale the old worker to zero and confirm that no pod is left.
+4. Hold the submissions the old worker left unfinished. This covers failed ones that wait for a retry, and ones someone has retried by hand:
+
+   ```sql
+   UPDATE lir_allocations a
+   SET arin_status = 'failed', arin_attempts = 5, updated_at = NOW(),
+       arin_last_error = COALESCE(arin_last_error, 'held at upgrade; check ARIN before retrying')
+   WHERE a.arin_net_handle IS NULL
+     AND ((a.arin_status = 'failed' AND a.arin_attempts < 5)
+       OR (a.arin_status = 'pending' AND EXISTS (
+             SELECT 1 FROM audit_log l
+             WHERE l.action = 'lir.allocation.arin.retry'
+               AND l.target_type = 'lir_allocation' AND l.target_id = a.id::text)))
+   RETURNING a.id, a.prefix, a.status;
+   ```
+
+   If the old worker stopped before its tick ended, or you are not sure, also hold every submission that is still pending. One of them may have been sent without a record:
+
+   ```sql
+   UPDATE lir_allocations
+   SET arin_status = 'failed', arin_attempts = 5, updated_at = NOW(),
+       arin_last_error = 'held at upgrade; check ARIN before retrying'
+   WHERE arin_net_handle IS NULL AND arin_status = 'pending'
+   RETURNING id, prefix, status;
+   ```
+
+5. Deploy the new API and worker. If `arin.regrws.enabled` was `true` in step 1, turn it back on:
+
+   ```sql
+   UPDATE system_settings SET value = 'true', updated_at = NOW()
+   WHERE key = 'arin.regrws.enabled';
+   ```
+
+6. Look up each held submission at ARIN and resolve it as described in "An allocation got stuck in arin_status=failed" above.
 
 ### "A tenant wants their space back."
 

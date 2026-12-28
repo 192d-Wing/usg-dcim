@@ -9,7 +9,8 @@
 -- Job eligibility:
 --   * arin_status='pending'         → never tried, claim immediately
 --   * arin_status='failed' AND      → retry per backoff schedule
---     arin_attempts < $max AND      → cap at 5 attempts total
+--     arin_attempts < $max AND      → cap at 5 attempts total; a held
+--                                     row is set straight to the cap
 --     arin_last_attempt_at + b < NOW
 -- Excluded:
 --   * pool's arin_parent_net_handle IS NULL (LIR-internal pool, no
@@ -17,6 +18,8 @@
 --   * allocation already has arin_net_handle (already registered;
 --     a 'failed' row with a handle means the removal failed, which
 --     is phase 6)
+--   * allocation has been returned: its range may already belong to
+--     another tenant. StopReturnedArinSubmits closes these rows
 --
 -- Concurrency: FOR UPDATE OF a SKIP LOCKED inside the worker's
 -- transaction means two worker pods running concurrently get
@@ -81,6 +84,7 @@ JOIN organizations  o ON o.id = a.organization_id
 JOIN lir_pools      p ON p.id = a.pool_id
 WHERE p.arin_parent_net_handle IS NOT NULL
   AND a.arin_net_handle IS NULL
+  AND a.status <> 'returned'
   AND (
         a.arin_status = 'pending'
         OR (
@@ -105,6 +109,32 @@ ORDER BY a.arin_status, a.allocated_at
 FOR UPDATE OF a SKIP LOCKED
 LIMIT 1;
 
+-- name: StopReturnedArinSubmits :execrows
+-- Confirming a return leaves an unfinished submission as it is, and the
+-- claim above skips it, so without this it would show as pending for
+-- good. Marks up to 100 such rows as failed at max_attempts, with the
+-- reason, keeping the previous error. Rows already at max_attempts keep
+-- their own explanation. SKIP LOCKED leaves a row that is being
+-- submitted right now to its worker.
+UPDATE lir_allocations
+SET arin_status     = 'failed',
+    arin_attempts   = GREATEST(arin_attempts, sqlc.arg(max_attempts)::int),
+    arin_last_error = left(
+        'allocation returned before its ARIN registration finished; it is not submitted again. '
+        'If an earlier attempt reached ARIN, check there for a leftover net.'
+        || COALESCE(' Last error: ' || arin_last_error, ''), 2048),
+    updated_at      = NOW()
+WHERE id IN (
+    SELECT id FROM lir_allocations
+    WHERE status = 'returned'
+      AND arin_net_handle IS NULL
+      AND (arin_status = 'pending'
+           OR (arin_status = 'failed' AND arin_attempts < sqlc.arg(max_attempts)::int))
+    ORDER BY id
+    LIMIT 100
+    FOR UPDATE SKIP LOCKED
+);
+
 -- name: MarkArinRegistered :exec
 -- Records a successful ARIN reassignment. arin_attempts still bumps
 -- so the row carries a true success count for ops dashboards.
@@ -122,15 +152,20 @@ WHERE id = sqlc.arg(id);
 -- once arin_attempts < max AND the backoff interval elapses; once
 -- arin_attempts hits the max the row sits in 'failed' indefinitely
 -- and only the manual retry endpoint can reset it.
+--
+-- min_attempts holds a row that must not be sent again (ARIN rejected
+-- it, or may already have accepted it): the worker passes the max, so
+-- the claim queries skip the row at once. arin_attempts is then not a
+-- true count; the worker log has the real attempt number. 0 = no hold.
 UPDATE lir_allocations
 SET arin_status        = 'failed',
-    arin_attempts      = arin_attempts + 1,
+    arin_attempts      = GREATEST(arin_attempts + 1, sqlc.arg(min_attempts)::int),
     arin_last_attempt_at = NOW(),
     arin_last_error    = sqlc.arg(error)::text,
     updated_at         = NOW()
 WHERE id = sqlc.arg(id);
 
--- name: ResetArinJobForRetry :exec
+-- name: ResetArinJobForRetry :execrows
 -- Operator-triggered retry. Routes by direction (inferred from
 -- arin_net_handle): rows with no handle were submit failures and
 -- get flipped back to 'pending' for the submit claim; rows with a
@@ -142,7 +177,13 @@ WHERE id = sqlc.arg(id);
 --
 -- Refuses if the allocation is already 'registered' or in-flight
 -- ('pending'/'removing') — that case isn't a retry; the worker
--- is either already handling it or it succeeded.
+-- is either already handling it or it succeeded. Also refuses a
+-- returned allocation without a handle: there is nothing to register.
+--
+-- Resets only the state the caller read (the seen_* arguments); 0 rows
+-- means it changed. A row stays 'failed' while the worker retries it,
+-- so this statement can wait for the worker's row lock and then find a
+-- hold that nobody has read yet.
 UPDATE lir_allocations
 SET arin_status        = CASE
         WHEN arin_net_handle IS NULL THEN 'pending'
@@ -152,4 +193,10 @@ SET arin_status        = CASE
     arin_last_attempt_at = NULL,
     arin_last_error    = NULL,
     updated_at         = NOW()
-WHERE id = $1 AND arin_status IN ('failed', 'none');
+WHERE id = sqlc.arg(id)
+  AND arin_status IN ('failed', 'none')
+  AND (status <> 'returned' OR arin_net_handle IS NOT NULL)
+  AND arin_status   = sqlc.arg(seen_status)::text
+  AND arin_attempts = sqlc.arg(seen_attempts)::int
+  AND arin_net_handle      IS NOT DISTINCT FROM sqlc.narg(seen_net_handle)::text
+  AND arin_last_attempt_at IS NOT DISTINCT FROM sqlc.narg(seen_last_attempt_at)::timestamptz;

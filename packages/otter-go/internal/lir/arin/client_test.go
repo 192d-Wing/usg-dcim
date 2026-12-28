@@ -241,7 +241,7 @@ func TestParseNetHandle_BadXML(t *testing.T) {
 
 func TestClassify_2xxWithHandleIsSuccess(t *testing.T) {
 	body := []byte(`<net><handle>NET-1</handle></net>`)
-	res, err := classifyResponse(200, body)
+	res, err := new(Client).classifyResponse(200, body)
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
@@ -250,23 +250,23 @@ func TestClassify_2xxWithHandleIsSuccess(t *testing.T) {
 	}
 }
 
-func TestClassify_2xxWithoutHandleIsTransient(t *testing.T) {
+func TestClassify_2xxWithoutHandleIsUnconfirmed(t *testing.T) {
 	body := []byte(`<ticketedRequest>...</ticketedRequest>`)
-	_, err := classifyResponse(200, body)
-	if !errors.Is(err, ErrTransient) {
-		t.Errorf("expected transient, got %v", err)
+	_, err := new(Client).classifyResponse(200, body)
+	if !errors.Is(err, ErrUnconfirmed) {
+		t.Errorf("expected unconfirmed, got %v", err)
 	}
 }
 
 func TestClassify_5xxIsTransient(t *testing.T) {
-	_, err := classifyResponse(503, []byte("upstream is down"))
+	_, err := new(Client).classifyResponse(503, []byte("upstream is down"))
 	if !errors.Is(err, ErrTransient) {
 		t.Errorf("5xx should be transient, got %v", err)
 	}
 }
 
 func TestClassify_4xxIsPermanent(t *testing.T) {
-	_, err := classifyResponse(400, []byte(`<error><message>bad payload</message></error>`))
+	_, err := new(Client).classifyResponse(400, []byte(`<error><message>bad payload</message></error>`))
 	if !errors.Is(err, ErrPermanent) {
 		t.Errorf("4xx should be permanent, got %v", err)
 	}
@@ -280,7 +280,7 @@ func TestClassify_4xxIsPermanent(t *testing.T) {
 // shape lumped 429 into the 4xx permanent bucket, which burned the
 // 5-attempt cap on short throttle bursts.
 func TestClassify_429IsTransient(t *testing.T) {
-	_, err := classifyResponse(429, []byte("Rate limit exceeded"))
+	_, err := new(Client).classifyResponse(429, []byte("Rate limit exceeded"))
 	if !errors.Is(err, ErrTransient) {
 		t.Errorf("429 should be transient, got %v", err)
 	}
@@ -291,7 +291,7 @@ func TestClassify_LongBodyTruncated(t *testing.T) {
 	for i := range huge {
 		huge[i] = 'x'
 	}
-	_, err := classifyResponse(400, huge)
+	_, err := new(Client).classifyResponse(400, huge)
 	if !strings.Contains(err.Error(), "truncated") {
 		t.Errorf("expected truncated marker, got %v", err)
 	}
@@ -299,18 +299,18 @@ func TestClassify_LongBodyTruncated(t *testing.T) {
 
 // ---- Submit guards ----
 
-func TestSubmit_DisabledIsPermanent(t *testing.T) {
+func TestSubmit_DisabledIsConfig(t *testing.T) {
 	c := NewClient(Config{Enabled: false, APIKey: "k"}, nil)
 	_, err := c.SubmitReassignDetailed(t.Context(), sampleJob())
-	if !errors.Is(err, ErrPermanent) {
-		t.Errorf("disabled should be permanent, got %v", err)
+	if !errors.Is(err, ErrConfig) {
+		t.Errorf("disabled should be a config error, got %v", err)
 	}
 }
 
-func TestSubmit_MissingAPIKeyIsPermanent(t *testing.T) {
+func TestSubmit_MissingAPIKeyIsConfig(t *testing.T) {
 	c := NewClient(Config{Enabled: true, APIKey: ""}, nil)
 	_, err := c.SubmitReassignDetailed(t.Context(), sampleJob())
-	if !errors.Is(err, ErrPermanent) {
-		t.Errorf("missing key should be permanent, got %v", err)
+	if !errors.Is(err, ErrConfig) {
+		t.Errorf("missing key should be a config error, got %v", err)
 	}
 }

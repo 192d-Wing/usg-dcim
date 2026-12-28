@@ -7,6 +7,7 @@ package arin
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"testing"
 
@@ -114,18 +115,21 @@ func TestProcessOne_TransientMarksFailed(t *testing.T) {
 }
 
 func TestProcessOne_PermanentAlsoMarksFailed(t *testing.T) {
-	// Permanent errors hit MarkArinFailed too; the difference is
-	// only in the *next* claim: with attempts>=MaxAttempts the row
-	// stops being eligible, and the operator hits /arin/retry.
+	// Permanent errors hit MarkArinFailed too, but with attempts raised
+	// to MaxAttempts: the row stops being eligible at once, and the
+	// operator hits /arin/retry. TestFailureClasses covers every class.
 	allocID := uuid.New()
 	q := &fakeJobQ{jobs: []dbq.ClaimNextArinSubmitJobRow{{AllocationID: allocID}}}
-	c := &fakeSubmit{err: errors.New("arin permanent error: 400 bad payload")}
+	c := &fakeSubmit{err: fmt.Errorf("%w: 400 bad payload", ErrPermanent)}
 	w := &Worker{Log: discardLog()}
 	if _, err := w.ProcessOne(context.Background(), q, c); err != nil {
 		t.Fatal(err)
 	}
 	if len(q.failed) != 1 {
-		t.Errorf("expected MarkArinFailed call for permanent error")
+		t.Fatalf("expected MarkArinFailed call for permanent error")
+	}
+	if q.failed[0].MinAttempts != MaxAttempts {
+		t.Errorf("permanent error should hold the row, got MinAttempts=%d", q.failed[0].MinAttempts)
 	}
 }
 

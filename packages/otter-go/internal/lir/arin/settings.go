@@ -1,13 +1,13 @@
 // system_settings loader. The three keys the worker reads:
 //
-//   arin.regrws.endpoint  — string, e.g. "https://reg.ote.arin.net".
-//                           Default: EndpointOTE.
-//   arin.regrws.api_key   — string. Default: "" (disables submission).
-//   arin.regrws.enabled   — bool. Default: false.
+//	arin.regrws.endpoint  — string, e.g. "https://reg.ote.arin.net".
+//	                        Default: EndpointOTE.
+//	arin.regrws.api_key   — string. Default: "" (disables submission).
+//	arin.regrws.enabled   — bool. Default: false.
 //
-// Loaded fresh every tick so an operator who rotates the key via the
-// admin Settings UI takes effect within one cycle — no worker
-// restart needed.
+// Loaded fresh every tick so a rotated key takes effect within one
+// cycle — no worker restart needed. No admin screen or endpoint writes
+// these rows; see "How do I rotate the ARIN API key?" in docs/lir.md.
 package arin
 
 import (
