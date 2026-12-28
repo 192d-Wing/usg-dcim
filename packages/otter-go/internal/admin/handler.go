@@ -72,6 +72,10 @@ type Querier interface {
 	DeleteSystemSetting(ctx context.Context, key string) error
 }
 
+// capUsersUpdate also gates passwords and role assignments, which are
+// changes to a user.
+const capUsersUpdate = "admin:users:update"
+
 type Handler struct {
 	Q     Querier
 	Audit audit.Recorder
@@ -89,11 +93,11 @@ func (h *Handler) Mount(r chi.Router) {
 		// Changes need it without a limit: see RequireGlobalCapability.
 		r.With(auth.RequireCapability("admin:users:read")).Get("/users", h.listUsers)
 		r.With(auth.RequireGlobalCapability("admin:users:create")).Post("/users", h.createUser)
-		r.With(auth.RequireGlobalCapability("admin:users:update")).Patch("/users/{id}", h.updateUser)
+		r.With(auth.RequireGlobalCapability(capUsersUpdate)).Patch("/users/{id}", h.updateUser)
 		// Local password set/reset for admin-created users. Same
 		// mutation cap as updateUser — setting a password IS a user
 		// mutation, and a separate cap would just fragment role bundles.
-		r.With(auth.RequireGlobalCapability("admin:users:update")).Post("/users/{id}/password", h.setUserPassword)
+		r.With(auth.RequireGlobalCapability(capUsersUpdate)).Post("/users/{id}/password", h.setUserPassword)
 
 		r.With(auth.RequireCapability("admin:roles:read")).Get("/roles", h.listRoles)
 		r.With(auth.RequireGlobalCapability("admin:roles:create")).Post("/roles", h.createRole)
@@ -101,8 +105,8 @@ func (h *Handler) Mount(r chi.Router) {
 		r.With(auth.RequireGlobalCapability("admin:roles:delete")).Delete("/roles/{id}", h.deleteRole)
 
 		r.With(auth.RequireCapability("admin:users:read")).Get("/users/{id}/assignments", h.listUserAssignments)
-		r.With(auth.RequireGlobalCapability("admin:users:update")).Post("/assignments", h.createAssignment)
-		r.With(auth.RequireGlobalCapability("admin:users:update")).Delete("/assignments/{id}", h.deleteAssignment)
+		r.With(auth.RequireGlobalCapability(capUsersUpdate)).Post("/assignments", h.createAssignment)
+		r.With(auth.RequireGlobalCapability(capUsersUpdate)).Delete("/assignments/{id}", h.deleteAssignment)
 
 		r.With(auth.RequireCapability("admin:oidc-mappings:read")).Get("/oidc-role-mappings", h.listOidcMappings)
 		r.With(auth.RequireGlobalCapability("admin:oidc-mappings:create")).Post("/oidc-role-mappings", h.createOidcMapping)

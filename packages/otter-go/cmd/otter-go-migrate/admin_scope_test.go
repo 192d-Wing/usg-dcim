@@ -12,6 +12,28 @@ import (
 	"github.com/usg-dcim/packages/otter-go/internal/auth"
 )
 
+// checkGrants tries each way to give another user the role, and expects 403
+// unless allowed.
+func (e *scopeEnv) checkGrants(t *testing.T, cred credential, other uuid.UUID, roleID string, allowed bool) {
+	t.Helper()
+	for _, rq := range []struct {
+		path, body string
+		ok         int
+	}{
+		{"/admin/assignments", fmt.Sprintf(`{"user_id":%q,"role_id":%q}`, other, roleID), http.StatusCreated},
+		{"/admin/oidc-role-mappings", fmt.Sprintf(`{"idp_role":%q,"dcim_role_id":%q}`, uuid.NewString(), roleID), http.StatusCreated},
+		{"/admin/users/" + other.String() + "/password", `{"password":"example-long-passphrase-1"}`, http.StatusNoContent},
+	} {
+		want := http.StatusForbidden
+		if allowed {
+			want = rq.ok
+		}
+		if rec := e.call(cred, "POST", rq.path, rq.body); rec.Code != want {
+			t.Errorf("POST %s = %d %s, want %d", rq.path, rec.Code, rec.Body, want)
+		}
+	}
+}
+
 // An administrator limited to one site must not be able to lift that limit,
 // however they signed in. The same requests work without the limit.
 func TestAdminScope_Live(t *testing.T) {
@@ -60,22 +82,7 @@ func TestAdminScope_Live(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			_, cred := tc.signIn(tc.arg)
 			other, _ := e.newUser()
-			for _, rq := range []struct {
-				method, path, body string
-				ok                 int
-			}{
-				{"POST", "/admin/assignments", fmt.Sprintf(`{"user_id":%q,"role_id":%q}`, other, roleID), 201},
-				{"POST", "/admin/oidc-role-mappings", fmt.Sprintf(`{"idp_role":%q,"dcim_role_id":%q}`, uuid.NewString(), roleID), 201},
-				{"POST", "/admin/users/" + other.String() + "/password", `{"password":"example-long-passphrase-1"}`, 204},
-			} {
-				want := http.StatusForbidden
-				if tc.allowed {
-					want = rq.ok
-				}
-				if rec := e.call(cred, rq.method, rq.path, rq.body); rec.Code != want {
-					t.Errorf("%s %s = %d %s, want %d", rq.method, rq.path, rec.Code, rec.Body, want)
-				}
-			}
+			e.checkGrants(t, cred, other, roleID, tc.allowed)
 			if rec := e.call(cred, "GET", "/admin/users", ""); rec.Code != http.StatusOK {
 				t.Errorf("GET /admin/users = %d, want 200", rec.Code)
 			}

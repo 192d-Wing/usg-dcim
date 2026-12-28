@@ -107,6 +107,13 @@ func TestAdminReads_LimitedAdministratorAllowed(t *testing.T) {
 	}
 }
 
+// savedGrant reports whether any change that can grant access was saved.
+func (f *fakeQ) savedGrant() bool {
+	return f.gotAssignmentCreate[0] != uuid.Nil || f.gotOidcCreate.IdpRole != "" ||
+		f.gotOidcUpdate.ID != uuid.Nil || f.gotRoleCreate.Name != "" ||
+		f.gotRoleUpdate.ID != uuid.Nil || f.gotSetPw.ID != uuid.Nil
+}
+
 // An administrator whose admin rights are unlimited may still pass on only
 // what they hold without a limit, whatever scope they put on the grant.
 func TestAdminGrants_OnlyWhatTheCallerHoldsWithoutLimit(t *testing.T) {
@@ -167,9 +174,7 @@ func TestAdminGrants_OnlyWhatTheCallerHoldsWithoutLimit(t *testing.T) {
 				if rec.Code != want {
 					t.Errorf("status = %d, want %d (body=%s)", rec.Code, want, rec.Body)
 				}
-				if rec.Code >= 400 && (f.gotAssignmentCreate[0] != uuid.Nil || f.gotOidcCreate.IdpRole != "" ||
-					f.gotOidcUpdate.ID != uuid.Nil || f.gotRoleCreate.Name != "" || f.gotRoleUpdate.ID != uuid.Nil ||
-					f.gotSetPw.ID != uuid.Nil) {
+				if rec.Code >= 400 && f.savedGrant() {
 					t.Error("refused change was saved")
 				}
 			})
