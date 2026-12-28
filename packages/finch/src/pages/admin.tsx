@@ -465,22 +465,14 @@ function AssignmentsManager({ user }: Readonly<{ user: User }>) {
     // "site:DC1" instead of "site:9b3bf374-…". Falls through to the
     // raw form when the lookup misses (target list still loading or
     // the referenced row was deleted out from under us).
-    if (s.scope_type === 'site' && s.target_id) {
-      const site = sitesById.get(s.target_id);
-      if (site) return `site:${site.code}`;
-    }
-    if (s.scope_type === 'region' && s.target_id) {
-      const region = regionsById.get(s.target_id);
-      if (region) return `region:${region.code}`;
-    }
-    if (s.scope_type === 'fabric' && s.target_id) {
-      const fabric = fabricsById.get(s.target_id);
-      if (fabric) return `fabric:${fabric.slug}`;
-    }
-    if (s.scope_type === 'organization' && s.target_id) {
-      const org = orgsById.get(s.target_id);
-      if (org) return `organization:${org.name}`;
-    }
+    const names: Record<string, (id: string) => string | undefined> = {
+      site: (id) => sitesById.get(id)?.code,
+      region: (id) => regionsById.get(id)?.code,
+      fabric: (id) => fabricsById.get(id)?.slug,
+      organization: (id) => orgsById.get(id)?.name,
+    };
+    const name = s.target_id && names[s.scope_type]?.(s.target_id);
+    if (name) return `${s.scope_type}:${name}`;
     return `${s.scope_type}:${s.target_id ?? '*'}`;
   }
 

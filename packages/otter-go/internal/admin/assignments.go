@@ -162,45 +162,55 @@ var uuidScopeTypes = map[string]struct{}{
 // COMPLIANCE MAPPING:
 // - NIST 800-53: SI-10 (Information Input Validation) — assignment scopes must name an existing target
 func (h *Handler) checkAssignmentScopes(w http.ResponseWriter, r *http.Request, scopes []scopeRowIn) bool {
-	refuse := func(msg string) bool {
-		httpx.Error(w, http.StatusBadRequest, msg)
-		return false
-	}
-	for i, s := range scopes {
-		if _, ok := validScopeTypes[s.ScopeType]; !ok {
-			return refuse("unknown scope_type " + s.ScopeType)
-		}
-		target := ""
-		if s.TargetID != nil {
-			target = *s.TargetID
-		}
-		if utf8.RuneCountInString(target) > maxScopeTarget {
-			return refuse("target_id is longer than 255 characters")
-		}
-		if s.ScopeType == "global" {
-			continue
-		}
-		if strings.TrimSpace(target) == "" {
-			return refuse("target_id required with scope_type " + s.ScopeType)
-		}
-		if _, ok := uuidScopeTypes[s.ScopeType]; !ok {
-			continue
-		}
-		id, err := uuid.Parse(target)
-		if err != nil {
-			return refuse("target_id must be the id of a " + s.ScopeType)
-		}
-		target = id.String()
-		n, err := h.Q.CountScopeTargetMatches(r.Context(), dbq.CountScopeTargetMatchesParams{Dimension: s.ScopeType, Target: target})
-		if err != nil {
-			httpx.WriteMapped(w, err)
+	for i := range scopes {
+		if msg := checkScopeRow(scopes[i]); msg != "" {
+			httpx.Error(w, http.StatusBadRequest, msg)
 			return false
 		}
-		if n == 0 {
-			return refuse("target_id does not match any " + s.ScopeType)
+		if _, ok := uuidScopeTypes[scopes[i].ScopeType]; ok && !h.resolveScopeID(w, r, &scopes[i]) {
+			return false
 		}
-		scopes[i].TargetID = &target
 	}
+	return true
+}
+
+// checkScopeRow returns what is wrong with a scope as sent, or "".
+func checkScopeRow(s scopeRowIn) string {
+	if _, ok := validScopeTypes[s.ScopeType]; !ok {
+		return "unknown scope_type " + s.ScopeType
+	}
+	target := ""
+	if s.TargetID != nil {
+		target = *s.TargetID
+	}
+	if utf8.RuneCountInString(target) > maxScopeTarget {
+		return "target_id is longer than 255 characters"
+	}
+	if s.ScopeType != "global" && strings.TrimSpace(target) == "" {
+		return "target_id required with scope_type " + s.ScopeType
+	}
+	return ""
+}
+
+// resolveScopeID checks that the target, which checkScopeRow has found to be
+// set, is the id of an existing row, and puts it in its usual form.
+func (h *Handler) resolveScopeID(w http.ResponseWriter, r *http.Request, s *scopeRowIn) bool {
+	id, err := uuid.Parse(*s.TargetID)
+	if err != nil {
+		httpx.Error(w, http.StatusBadRequest, "target_id must be the id of a "+s.ScopeType)
+		return false
+	}
+	target := id.String()
+	n, err := h.Q.CountScopeTargetMatches(r.Context(), dbq.CountScopeTargetMatchesParams{Dimension: s.ScopeType, Target: target})
+	if err != nil {
+		httpx.WriteMapped(w, err)
+		return false
+	}
+	if n == 0 {
+		httpx.Error(w, http.StatusBadRequest, "target_id does not match any "+s.ScopeType)
+		return false
+	}
+	s.TargetID = &target
 	return true
 }
 
