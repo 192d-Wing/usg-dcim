@@ -785,6 +785,8 @@ export function flows(modes, services = inMemory) {
     for (const path of ['/requests', '/allocations', '/pools', '/unassigned', `/pools/${POOL.enterprise}`, '/approvals']) {
       const { ui, page, done } = await as('operator', path);
       await settled(ui, path);
+      // Fonts and scroll bars differ between systems: leave room for wider ones.
+      await ui.evaluate(() => { document.documentElement.style.letterSpacing = '0.06em'; });
       for (let width = 320; width <= 1300; width += 20) {
         await page.setViewportSize({ width, height: 800 });
         const wide = await ui.evaluate(() =>

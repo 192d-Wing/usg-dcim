@@ -30,7 +30,7 @@ pub fn Badge(p: &BadgeProps) -> Html {
     };
     html! {
         <span class={classes!(
-            "inline-flex", "items-center", "gap-1.5", "whitespace-nowrap", "rounded-sm", "px-1.5",
+            "inline-flex", "items-center", "gap-1.5", "whitespace-nowrap", "@max-4xl:whitespace-normal", "rounded-sm", "px-1.5",
             "py-0.5", "text-xs", "font-semibold", look
         )}>
             <span aria-hidden="true" class="w-2 text-center font-mono">{ sign }</span>
