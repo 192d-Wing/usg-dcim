@@ -178,7 +178,7 @@ GRANT INSERT (id, fabric_id, vrf_id, prefix, owner_organization_id, purpose, cre
     ON supernets TO dcim_lir;
 GRANT UPDATE (lir_pool_id, updated_at) ON supernets TO dcim_lir;
 
--- The landing fabric lookup, and scopes as below.
+-- The landing fabric lookup, and scopes as above.
 GRANT SELECT (id, slug) ON fabrics TO dcim_lir;
 GRANT SELECT (id, fabric_id, is_default) ON vrfs TO dcim_lir;
 
