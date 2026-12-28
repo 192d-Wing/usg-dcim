@@ -307,8 +307,8 @@ to use it.
 
   1. Assign the tenant's user a role with `lir:requests:create` and
      `lir:requests:read`, limited to the right organization. Assign it
-     to the user directly: a scope set on an identity provider role
-     mapping is not applied yet.
+     to the user directly, or through an identity provider role mapping
+     with that organization as its scope.
   2. Confirm there's at least one **enabled** pool matching the
      tenant's required family with at least one source supernet
      attached. The Approval queue won't have anything to carve from

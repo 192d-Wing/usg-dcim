@@ -598,7 +598,7 @@ func (a *ConsoleAuth) authenticate(w http.ResponseWriter, r *http.Request) (Prin
 			roles = append(roles, role)
 		}
 	}
-	caps, err := resolveCaps(r.Context(), a.Q, &SessionClaims{Subject: uid, IdpRoles: roles})
+	caps, idpScopes, err := resolveCaps(r.Context(), a.Q, &SessionClaims{Subject: uid, IdpRoles: roles})
 	if err != nil {
 		a.Log.Error("caps_resolve_failed", "err", err.Error())
 		httpx.Error(w, http.StatusInternalServerError, "auth backend unavailable")
@@ -619,6 +619,7 @@ func (a *ConsoleAuth) authenticate(w http.ResponseWriter, r *http.Request) (Prin
 		Subject:      uid,
 		Capabilities: caps,
 		Scopes:       resolveUserScopes(scopeRows),
+		IdpScopes:    idpScopes,
 		// The allowed non-dev acr is the CAC/PIV login at the console;
 		// a dev password acr is never MFA.
 		// POAM: prod acr value tracked under POAM-028.

@@ -24,6 +24,8 @@ import (
 	"github.com/usg-dcim/packages/otter-go/internal/httpx"
 )
 
+const msgMappingNotFound = "mapping not found"
+
 // validOidcScopeDimensions: the scope_type enum minus "global"
 // (which means "no dimension" → NULL).
 var validOidcScopeDimensions = map[string]struct{}{
@@ -42,6 +44,40 @@ func normalizeScopeDimension(v *string) (*string, bool) {
 		return nil, false
 	}
 	return v, true
+}
+
+// checkMappingScope reports whether a mapping may be saved with this scope,
+// and writes a 400 when it may not. dim is already normalized. Sign-in
+// treats a scope it can't resolve as reaching nothing, so a typo would
+// otherwise lock users out without saying why. A target without a
+// dimension is refused rather than dropped: the result would be global.
+//
+// COMPLIANCE MAPPING:
+// - NIST 800-53: SI-10 (Information Input Validation) — mapping scopes must name exactly one existing target
+func (h *Handler) checkMappingScope(w http.ResponseWriter, r *http.Request, dim, target *string) bool {
+	hasTarget := target != nil && *target != ""
+	if dim == nil {
+		if hasTarget {
+			httpx.Error(w, http.StatusBadRequest, "scope_target needs a scope_dimension")
+		}
+		return !hasTarget
+	}
+	if !hasTarget {
+		httpx.Error(w, http.StatusBadRequest, "scope_target required with scope_dimension "+*dim)
+		return false
+	}
+	n, err := h.Q.CountScopeTargetMatches(r.Context(), dbq.CountScopeTargetMatchesParams{Dimension: *dim, Target: *target})
+	switch {
+	case err != nil:
+		httpx.WriteMapped(w, err)
+	case n == 0:
+		httpx.Error(w, http.StatusBadRequest, "scope_target does not match any "+*dim)
+	case n > 1:
+		httpx.Error(w, http.StatusBadRequest, "scope_target matches more than one "+*dim+"; use its id")
+	default:
+		return true
+	}
+	return false
 }
 
 type oidcMappingOut struct {
@@ -154,11 +190,12 @@ func (h *Handler) createOidcMapping(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusBadRequest, "unknown scope_dimension")
 		return
 	}
-	// Target without a dimension is meaningless — null it out for
-	// shape consistency.
+	if !h.checkMappingScope(w, r, dim, req.ScopeTarget) {
+		return
+	}
 	target := req.ScopeTarget
 	if dim == nil {
-		target = nil
+		target = nil // "" → NULL
 	}
 	// Verify the target DCIM role exists.
 	if _, err := h.Q.GetAdminRole(r.Context(), req.DcimRoleID); err != nil {
@@ -237,14 +274,49 @@ func (u *oidcMappingUpdateReq) UnmarshalJSON(data []byte) error {
 		_ = json.Unmarshal(v, &u.Description)
 	}
 	if v, ok := raw["scope_dimension"]; ok {
+		// A value of the wrong type must not read as null, which is global.
 		u.scopeDimensionSet = true
-		_ = json.Unmarshal(v, &u.ScopeDimension)
+		if err := json.Unmarshal(v, &u.ScopeDimension); err != nil {
+			return err
+		}
 	}
 	if v, ok := raw["scope_target"]; ok {
 		u.scopeTargetSet = true
-		_ = json.Unmarshal(v, &u.ScopeTarget)
+		if err := json.Unmarshal(v, &u.ScopeTarget); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+// checkUpdatedScope applies checkMappingScope to the scope the row will end
+// up with, since a patch may change only half of it. Edits that leave the
+// scope alone skip the check, so a mapping whose target was since removed
+// can still be described. dim is req.ScopeDimension, normalized.
+func (h *Handler) checkUpdatedScope(w http.ResponseWriter, r *http.Request, id uuid.UUID, req *oidcMappingUpdateReq, dim *string) bool {
+	if !req.scopeDimensionSet && !req.scopeTargetSet {
+		return true
+	}
+	current, err := h.Q.GetOidcRoleMapping(r.Context(), id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		httpx.Error(w, http.StatusNotFound, msgMappingNotFound)
+		return false
+	}
+	if err != nil {
+		httpx.WriteMapped(w, err)
+		return false
+	}
+	newDim, newTarget := current.ScopeDimension, current.ScopeTarget
+	if req.scopeDimensionSet {
+		newDim = dim
+		if dim == nil {
+			newTarget = nil // the update clears it
+		}
+	}
+	if req.scopeTargetSet {
+		newTarget = req.ScopeTarget
+	}
+	return h.checkMappingScope(w, r, newDim, newTarget)
 }
 
 func (h *Handler) updateOidcMapping(w http.ResponseWriter, r *http.Request) {
@@ -267,6 +339,9 @@ func (h *Handler) updateOidcMapping(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		dim = d
+	}
+	if !h.checkUpdatedScope(w, r, id, &req, dim) {
+		return
 	}
 	// If dcim_role_id is changing, verify the target role exists.
 	if req.DcimRoleID != nil {
@@ -293,7 +368,7 @@ func (h *Handler) updateOidcMapping(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			httpx.Error(w, http.StatusNotFound, "mapping not found")
+			httpx.Error(w, http.StatusNotFound, msgMappingNotFound)
 			return
 		}
 		status, msg := httpx.Mapped(err)
@@ -329,7 +404,7 @@ func (h *Handler) deleteOidcMapping(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if n == 0 {
-		httpx.Error(w, http.StatusNotFound, "mapping not found")
+		httpx.Error(w, http.StatusNotFound, msgMappingNotFound)
 		return
 	}
 	audit.Record(r.Context(), h.Audit, nil, audit.Event{

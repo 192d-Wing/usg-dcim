@@ -46,6 +46,39 @@ func (q *Queries) CountOidcRoleMappings(ctx context.Context) (int64, error) {
 	return column_1, err
 }
 
+const countScopeTargetMatches = `-- name: CountScopeTargetMatches :one
+SELECT (CASE $1::text
+    WHEN 'region' THEN (SELECT count(*) FROM regions x
+        WHERE x.code = $2::text OR x.id::text = lower($2::text))
+    WHEN 'site' THEN (SELECT count(*) FROM sites x
+        WHERE x.code = $2::text OR x.id::text = lower($2::text))
+    WHEN 'site_group' THEN (SELECT count(*) FROM site_groups x
+        WHERE x.name = $2::text OR x.id::text = lower($2::text))
+    WHEN 'organization' THEN (SELECT count(*) FROM organizations x
+        WHERE x.name = $2::text OR x.id::text = lower($2::text))
+    WHEN 'fabric' THEN (SELECT count(*) FROM fabrics x
+        WHERE x.slug = $2::text OR x.id::text = lower($2::text))
+    WHEN 'enclave' THEN 1
+    WHEN 'classification' THEN 1
+    ELSE 0
+END)::bigint AS matches
+`
+
+type CountScopeTargetMatchesParams struct {
+	Dimension string `json:"dimension"`
+	Target    string `json:"target"`
+}
+
+// How many rows a mapping's scope target names. Only 1 is usable; see
+// GetIdpRoleScopedCapabilities (auth.sql), and keep the two in step.
+// Enclaves and classifications are free text with no table to check.
+func (q *Queries) CountScopeTargetMatches(ctx context.Context, arg CountScopeTargetMatchesParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countScopeTargetMatches, arg.Dimension, arg.Target)
+	var matches int64
+	err := row.Scan(&matches)
+	return matches, err
+}
+
 const countUserRolesForRole = `-- name: CountUserRolesForRole :one
 SELECT count(*)::bigint FROM user_roles WHERE role_id = $1
 `

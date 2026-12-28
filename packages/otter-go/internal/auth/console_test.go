@@ -389,18 +389,18 @@ func (f *consoleFakeQ) CreateOidcUser(_ context.Context, a dbq.CreateOidcUserPar
 	f.bySub[*a.SsoSubject] = u
 	return u, nil
 }
-func (f *consoleFakeQ) GetCapabilitiesForIdpRoles(_ context.Context, roles []string) ([]string, error) {
+func (f *consoleFakeQ) GetIdpRoleScopedCapabilities(_ context.Context, roles []string) ([]dbq.GetIdpRoleScopedCapabilitiesRow, error) {
 	f.idpRoles = roles
-	var out []string
+	var out []dbq.GetIdpRoleScopedCapabilitiesRow
 	for _, r := range roles {
 		switch r {
 		case "dcim:viewer":
-			out = append(out, "inventory:*:read")
+			out = append(out, dbq.GetIdpRoleScopedCapabilitiesRow{Code: "inventory:*:read"})
 		case "dcim:operator":
-			out = append(out, "inventory:*:update")
+			out = append(out, dbq.GetIdpRoleScopedCapabilitiesRow{Code: "inventory:*:update"})
 		}
 	}
-	return out, nil
+	return out, f.idpErr
 }
 func (f *consoleFakeQ) GetUser(_ context.Context, id uuid.UUID) (dbq.User, error) {
 	for _, u := range f.bySub {

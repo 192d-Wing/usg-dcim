@@ -62,6 +62,7 @@ type Querier interface {
 	GetOidcRoleMappingByIdpRole(ctx context.Context, idpRole string) (dbq.OidcRoleMapping, error)
 	CreateOidcRoleMapping(ctx context.Context, arg dbq.CreateOidcRoleMappingParams) (dbq.OidcRoleMapping, error)
 	UpdateOidcRoleMapping(ctx context.Context, arg dbq.UpdateOidcRoleMappingParams) (dbq.OidcRoleMapping, error)
+	CountScopeTargetMatches(ctx context.Context, arg dbq.CountScopeTargetMatchesParams) (int64, error)
 	DeleteOidcRoleMapping(ctx context.Context, id uuid.UUID) (int64, error)
 
 	// system_settings access for /admin/system/dns-settings.

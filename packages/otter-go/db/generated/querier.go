@@ -171,6 +171,10 @@ type Querier interface {
 	CountRouteMapEntries(ctx context.Context, routeMapID *uuid.UUID) (int64, error)
 	CountRouteMaps(ctx context.Context) (int64, error)
 	CountRows(ctx context.Context, arg CountRowsParams) (int64, error)
+	// How many rows a mapping's scope target names. Only 1 is usable; see
+	// GetIdpRoleScopedCapabilities (auth.sql), and keep the two in step.
+	// Enclaves and classifications are free text with no table to check.
+	CountScopeTargetMatches(ctx context.Context, arg CountScopeTargetMatchesParams) (int64, error)
 	CountSites(ctx context.Context, arg CountSitesParams) (int64, error)
 	// Enterprise dashboard rollup queries — Phase 1 of the dashboards
 	// port (mirrors packages/otter/src/dcim/api/dashboards.py::
@@ -561,10 +565,6 @@ type Querier interface {
 	GetBgpPeerSiteID(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
 	GetBuilding(ctx context.Context, id uuid.UUID) (Building, error)
 	GetCable(ctx context.Context, id uuid.UUID) (Cable, error)
-	// Resolve OIDC-asserted role names to DCIM permission codes via
-	// oidc_role_mappings. scope_dimension/target are read but PR 35
-	// treats every matched cap as global.
-	GetCapabilitiesForIdpRoles(ctx context.Context, dollar_1 []string) ([]string, error)
 	GetCollector(ctx context.Context, id uuid.UUID) (GetCollectorRow, error)
 	// Resolves an enroll_ token to its collector. Disabled and decommissioned
 	// collectors do not match, nor does a token that was not used within an
@@ -663,6 +663,18 @@ type Querier interface {
 	// ip_addresses → subnets → fabric_id. Subnets carry the denormalized
 	// fabric_id, so the join is one hop.
 	GetIPAddressFabricID(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
+	// One row per (mapping, capability code) for the role names an identity
+	// provider asserted, with the mapping's scope resolved to the form
+	// role_scopes uses: a UUID, or a literal enclave or classification.
+	//
+	// An empty scope_type, or 'global', means no limit. Any other scope_type
+	// with an empty target_id could not be resolved and must match nothing.
+	// That covers a target that names no row, or more than one (site codes
+	// are unique only within a region), and a target without a dimension.
+	//
+	// CountScopeTargetMatches (admin.sql) checks targets when a mapping is
+	// saved. Keep the two in step.
+	GetIdpRoleScopedCapabilities(ctx context.Context, idpRoles []string) ([]GetIdpRoleScopedCapabilitiesRow, error)
 	// LIR allocation engine + approval / rejection + allocation reads.
 	//
 	// Approval flow: the handler reads pool source supernets + existing
