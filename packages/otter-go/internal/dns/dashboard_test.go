@@ -349,3 +349,29 @@ func TestDashboard_EnginesCountRecursiveServers(t *testing.T) {
 		}
 	}
 }
+
+func TestDashboard_SiteNames(t *testing.T) {
+	east, west := uuid.New(), uuid.New()
+	f := &fakeDashboardQ{servers: []dbq.ListDnsServersForDashboardRow{
+		{ID: uuid.New(), SiteID: west, SiteName: "West"},
+		{ID: uuid.New(), SiteID: east, SiteName: "East"},
+		{ID: uuid.New(), SiteID: west, SiteName: "West"},
+	}}
+	// Repeated because an unsorted result only fails some of the time.
+	for range 20 {
+		rec := httptest.NewRecorder()
+		mountDashboard(f).ServeHTTP(rec, httptest.NewRequest("GET", "/dns/dashboard", nil))
+		var resp dashboardResponse
+		if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+			t.Fatal(err)
+		}
+		if s := resp.BySite; len(s) != 2 || s[0].SiteName != "East" || s[1].SiteName != "West" || s[1].ServerCount != 2 {
+			t.Fatalf("by_site = %+v, want East then West", s)
+		}
+		for i, h := range resp.ServerHealth {
+			if h.SiteName == nil || *h.SiteName != f.servers[i].SiteName {
+				t.Fatalf("server %d site = %v, want %s", i, h.SiteName, f.servers[i].SiteName)
+			}
+		}
+	}
+}

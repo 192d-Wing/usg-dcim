@@ -288,9 +288,11 @@ SELECT s.id, s.name, s.site_id, s.fabric_id, s.role::text AS role, host(s.unicas
        s.enabled, s.last_render_at, s.last_render_status, s.last_render_error,
        s.last_render_etag, s.coredns_version, s.anycast_group_id,
        s.created_at, s.updated_at,
-       (CASE WHEN s.role = 'recursive' THEN f.recursive_engine::text ELSE 'coredns' END)::text AS engine
+       (CASE WHEN s.role = 'recursive' THEN f.recursive_engine::text ELSE 'coredns' END)::text AS engine,
+       st.name AS site_name
 FROM dns_servers s
 JOIN fabrics f ON f.id = s.fabric_id
+JOIN sites st ON st.id = s.site_id
 WHERE (sqlc.narg(fabric_id)::uuid IS NULL OR s.fabric_id = sqlc.narg(fabric_id))
   AND (sqlc.narg(scope_fabric_ids)::uuid[] IS NULL OR s.fabric_id = ANY(sqlc.narg(scope_fabric_ids)::uuid[]));
 

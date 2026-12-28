@@ -1446,9 +1446,11 @@ SELECT s.id, s.name, s.site_id, s.fabric_id, s.role::text AS role, host(s.unicas
        s.enabled, s.last_render_at, s.last_render_status, s.last_render_error,
        s.last_render_etag, s.coredns_version, s.anycast_group_id,
        s.created_at, s.updated_at,
-       (CASE WHEN s.role = 'recursive' THEN f.recursive_engine::text ELSE 'coredns' END)::text AS engine
+       (CASE WHEN s.role = 'recursive' THEN f.recursive_engine::text ELSE 'coredns' END)::text AS engine,
+       st.name AS site_name
 FROM dns_servers s
 JOIN fabrics f ON f.id = s.fabric_id
+JOIN sites st ON st.id = s.site_id
 WHERE ($1::uuid IS NULL OR s.fabric_id = $1)
   AND ($2::uuid[] IS NULL OR s.fabric_id = ANY($2::uuid[]))
 `
@@ -1475,6 +1477,7 @@ type ListDnsServersForDashboardRow struct {
 	CreatedAt        time.Time  `json:"created_at"`
 	UpdatedAt        time.Time  `json:"updated_at"`
 	Engine           string     `json:"engine"`
+	SiteName         string     `json:"site_name"`
 }
 
 // engine: recursive servers run their fabric's engine; auth servers
@@ -1505,6 +1508,7 @@ func (q *Queries) ListDnsServersForDashboard(ctx context.Context, arg ListDnsSer
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.Engine,
+			&i.SiteName,
 		); err != nil {
 			return nil, err
 		}

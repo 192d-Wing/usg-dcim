@@ -18,10 +18,14 @@
 package dns
 
 import (
+	"bytes"
+	"cmp"
 	"encoding/json"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -396,7 +400,7 @@ func buildBySite(
 		sid := siteID
 		out = append(out, dashSitePanel{
 			SiteID:       &sid,
-			SiteName:     "", // Site name lookup would need a join; deferred.
+			SiteName:     srvs[0].SiteName,
 			QpsNow:       math.Round(qpsNow*100) / 100,
 			QueriesTotal: totalQ,
 			NxdomainPct:  pct(totalNx, totalQ),
@@ -405,6 +409,10 @@ func buildBySite(
 			ServerCount:  len(srvs),
 		})
 	}
+	// Map order is random; without this the rows move on every poll.
+	slices.SortFunc(out, func(a, b dashSitePanel) int {
+		return cmp.Or(strings.Compare(a.SiteName, b.SiteName), bytes.Compare(a.SiteID[:], b.SiteID[:]))
+	})
 	return out
 }
 
@@ -420,7 +428,7 @@ func buildServerHealth(
 			Role:             srv.Role,
 			Engine:           srv.Engine,
 			SiteID:           &srv.SiteID,
-			SiteName:         nil, // deferred (needs Site join)
+			SiteName:         &srv.SiteName,
 			LastRenderStatus: srv.LastRenderStatus,
 			LastRenderAt:     srv.LastRenderAt,
 			LastRenderEtag:   srv.LastRenderEtag,
