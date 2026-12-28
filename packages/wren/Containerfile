@@ -1,0 +1,41 @@
+# wren: static Yew app behind unprivileged nginx on port 8000.
+# Build context: packages/wren.
+#
+# The WASM output is the same on every architecture, so the build stage runs
+# on the native one. Keep the Rust tag in lockstep with rust-toolchain.toml.
+FROM --platform=$BUILDPLATFORM docker.io/library/rust:1.99.1-bookworm@sha256:e6f2cff35d0f309acf8433b4f05878ed77092602c5065cc81801177da0bb3a9c AS build
+WORKDIR /src
+
+# Verified against tools/toolchain.lock; a mismatch fails the build.
+COPY tools/ tools/
+RUN tools/fetch-tools.sh
+
+# Reads rust-toolchain.toml.
+COPY rust-toolchain.toml ./
+RUN rustup target add wasm32-unknown-unknown
+
+COPY . .
+RUN tools/build.sh \
+ && tools/render-nginx.sh /out/nginx \
+ && mkdir /out/html \
+ && cp dist/index.html dist/index.console.html dist/*.css dist/*.js dist/*.svg dist/*.wasm /out/html/ \
+ && gzip -9kn /out/html/* \
+ && chmod -R a+rX /out
+
+# --platform=$TARGETPLATFORM is explicit because the build stage's
+# --platform=$BUILDPLATFORM otherwise leaks into this FROM on CI's buildah.
+# Only COPY below: a foreign-architecture build then needs no emulation.
+# nginxinc/nginx-unprivileged:1.31.7-alpine
+FROM --platform=$TARGETPLATFORM docker.io/nginxinc/nginx-unprivileged:1.31.7-alpine@sha256:b5047b9b76845eac124358373c6852377c52e4b05834a47647e955dd91cb8f1e
+COPY --from=build /out/html/ /srv/wren/
+COPY --from=build /out/nginx/nginx.conf /etc/nginx/nginx.conf
+COPY --from=build /out/nginx/wren.conf.template /etc/nginx/templates/wren.conf.template
+COPY --from=build /out/nginx/proxy.conf /out/nginx/headers-asset.conf /out/nginx/headers-standalone.conf /out/nginx/headers-embedded.conf /etc/nginx/wren/
+COPY --from=build --chmod=0755 /out/nginx/15-wren-resolver.envsh /docker-entrypoint.d/
+# The entrypoint renders the template to /tmp/wren.conf.
+ENV LIR_UPSTREAM="" \
+    API_UPSTREAM="" \
+    NGINX_ENVSUBST_OUTPUT_DIR=/tmp \
+    NGINX_ENVSUBST_FILTER="^(LIR_UPSTREAM|API_UPSTREAM|WREN_RESOLVER)$"
+EXPOSE 8000
+USER 101

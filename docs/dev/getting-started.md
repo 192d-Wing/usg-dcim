@@ -11,6 +11,7 @@ from source. A local Kubernetes cluster is optional; see
 | [Podman](https://podman.io/) with Compose | latest | Podman Desktop includes both |
 | [Go](https://go.dev/) | 1.26.9+ | API, collectors and services |
 | [Node.js](https://nodejs.org/) | 24 | Frontend; the version CI uses |
+| [rustup](https://rustup.rs/) | any | Only for the LIR web app (`packages/wren`), and for `task test`, `task lint` and `task fmt`, which include it |
 | make | any | For the `make` shortcuts |
 | [Task](https://taskfile.dev/) | 3+ | Optional; for the `task` shortcuts |
 | [jq](https://jqlang.org/) | 1.6+ | Used by the SSO smoke test |
@@ -77,8 +78,9 @@ from source against this API. For a site's DNS servers, see the
 | `make finch` | Frontend dev server on :5173 |
 | `task test` | Run every package's tests |
 | `task lint` | Run every package's linter |
-| `task fmt` | Format the frontend code |
+| `task fmt` | Format the finch and wren code |
 | `task otter-go:test` | Run one package's tests |
+| `task wren:build` | Build the LIR web app; see its [README](../../packages/wren/README.md) |
 
 `task test` and `task lint` need the frontend packages installed; `make finch`
 installs them.

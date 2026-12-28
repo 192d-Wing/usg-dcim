@@ -19,8 +19,9 @@ A multi-site DCIM with:
 ```
 usg-dcim/
 ├── packages/                  Components, most named after an animal
-│   ├── otter-go/              Go central API, scheduler, worker and database migrations
+│   ├── otter-go/              Go central API, scheduler, LIR service, ARIN worker and migrations
 │   ├── finch/                 React + TypeScript + Vite dashboard
+│   ├── wren/                  Rust (Yew) web app for LIR; deployed, no traffic yet
 │   ├── badger/                Go SNMP/Redfish/Modbus/REST/IPMI site collector
 │   ├── heron/                 Go telemetry ingest service
 │   ├── magpie/                Go alert evaluation service

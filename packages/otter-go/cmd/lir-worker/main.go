@@ -1,19 +1,19 @@
-// Command otter-go-worker drains ARIN Reg-RWS jobs from the
-// lir_allocations table. Designed to run as a separate k8s
-// Deployment so its lifecycle is independent of the API process —
-// the API stays responsive while the worker drains, and a worker
-// crash doesn't take user traffic down.
+// Command lir-worker drains ARIN Reg-RWS jobs from the
+// lir_allocations table. It ships in the dcim-lir image next to
+// cmd/lir and runs as its own process, so the API stays responsive
+// while the worker drains and a worker crash doesn't take user
+// traffic down.
 //
 // Configuration:
 //
-//	DCIM_POSTGRES_DSN_RAW    same DSN otter-go uses
+//	DCIM_POSTGRES_DSN_RAW    same database otter-go uses
 //	WORKER_TICK_SECONDS      poll interval (default 30)
 //	WORKER_MAX_PER_TICK      max jobs drained per tick (default 10)
-//	WORKER_HEALTH_ADDR       /healthz bind (default :8080)
+//	WORKER_HEALTH_ADDR       /healthz and /readyz bind (default :8080)
 //
-// ARIN endpoint / API key / enabled flag come from system_settings;
-// operators rotate the key via the admin Settings UI without
-// restarting this binary.
+// ARIN endpoint / API key / enabled flag come from system_settings and
+// are read again every tick, so a rotated key needs no restart. The
+// worker claims nothing until arin.regrws.enabled is true.
 //
 // Concurrency: safe to run with replicas>1. The claim query uses
 // FOR UPDATE OF lir_allocations SKIP LOCKED so two replicas pick up

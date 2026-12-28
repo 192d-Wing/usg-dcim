@@ -1,0 +1,70 @@
+{{- if .Values.enabled }}
+{{- /* Without a session key the lir binary exits at start. It never gets
+otter-go's insecureAuthStub, which grants every right to every request. */ -}}
+{{- if and (not .Values.global.config.jwtSecret) (ne ((.Values.global.config.console | default dict).mode | default "standalone") "console") }}
+{{- fail "lir needs global.config.jwtSecret. Set it, or set lir.enabled=false (otter-go.insecureAuthStub does not apply to lir)" }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "lir.fullname" . }}
+  labels: {{- include "lir.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }
+  selector:
+    matchLabels: {{- include "lir.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "lir.labels" . | nindent 8 }}
+      annotations:
+        # New pods on every upgrade, so a changed DSN takes effect. Not a hash
+        # of the DSN: whoever may read pods could test passwords against it.
+        dcim/helm-revision: {{ .Release.Revision | quote }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {{- toYaml (mergeOverwrite (deepCopy .Values.global.podSecurityContext) .Values.podSecurityContext) | nindent 8 }}
+      containers:
+        - name: lir
+          image: {{ include "lir.image" . }}
+          imagePullPolicy: {{ .Values.global.image.pullPolicy }}
+          ports:
+            - { name: http, containerPort: 8000 }
+          env:
+            # Secrets are listed one by one. This service must not get the
+            # OIDC client secret, the DNSSEC key or the collector secret.
+            - { name: LIR_ADDR, value: ":8000" }
+            - name: DCIM_POSTGRES_DSN_RAW
+              valueFrom:
+                secretKeyRef:
+                  {{- if .Values.postgresql.existingSecret }}
+                  name: {{ .Values.postgresql.existingSecret }}
+                  key: {{ .Values.postgresql.existingSecretKey }}
+                  {{- else }}
+                  name: {{ include "lir.fullname" . }}-db
+                  key: dsn
+                  {{- end }}
+            # Same sources as otter-go, which signs the sessions.
+            - name: DCIM_JWT_SECRET
+              valueFrom: { secretKeyRef: { name: dcim-secrets, key: jwt_secret } }
+            {{- if .Values.global.config.jwtOldSecrets }}
+            - name: DCIM_JWT_OLD_SECRETS
+              valueFrom: { secretKeyRef: { name: dcim-secrets, key: jwt_old_secrets } }
+            {{- end }}
+            - { name: DCIM_OIDC_ISSUER, value: {{ .Values.global.config.oidc.issuer | quote }} }
+            {{- with include "dcim.consoleEnv" (dict "ctx" . "tool" "lir") }}
+            {{- . | nindent 12 }}
+            {{- end }}
+          readinessProbe: {{- toYaml .Values.readinessProbe | nindent 12 }}
+          livenessProbe:  {{- toYaml .Values.livenessProbe  | nindent 12 }}
+          # Keep serving until the pod is out of the Service's endpoints.
+          lifecycle:
+            preStop: { exec: { command: ["sleep", "5"] } }
+          resources:      {{- toYaml .Values.resources      | nindent 12 }}
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+{{- end }}

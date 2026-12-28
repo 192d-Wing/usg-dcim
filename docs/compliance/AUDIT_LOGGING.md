@@ -1,0 +1,118 @@
+# Audit logging
+
+Scope: the `audit_log` table, and the events of LIR and of sign-in. Other parts of
+DCIM write to the same table; their events are not listed here yet. See the
+[scope note](README.md).
+
+## How a row is written
+
+- `audit.Record` ([record.go](../../packages/otter-go/internal/audit/record.go))
+  writes one row after a change has succeeded. `otter-go` and `lir` use the same
+  code and write to the same table.
+- The row is a separate statement after the change. If it fails, the change stands
+  and the service logs `audit_write_failed` with the action and target
+  ([LIR-09](POAM.md#open-entries)).
+- Sign-in events are written by `internal/auth`.
+
+## Record fields
+
+| Column | Content |
+|---|---|
+| `occurred_at` | Database time |
+| `actor_user_id` | The user. For an API token, the token's owner |
+| `actor_label` | `user:<id>`, `token:<id>` or `anonymous` |
+| `actor_token_id` | Not filled; the token's id is in `actor_label` |
+| `actor_ip` | Filled for failed sign-ins and for console sign-in events only ([LIR-08](POAM.md#open-entries)) |
+| `action` | Event name, see below |
+| `target_type`, `target_id` | The object changed |
+| `site_id` | The site, if the event has one. LIR events have none |
+| `request_id` | Not filled for LIR events |
+| `success` | False for refused sign-ins |
+| `diff_json` | Changed fields, on updates |
+| `metadata_json` | Extra details. For requests signed in through usg-ops-console also `console_sid` and `console_jti`, which match the console gateway's own records |
+
+A row does not say which service wrote it, or for which console tool the user was
+signed in ([LIR-11](POAM.md#open-entries)).
+
+Example, an approval through `POST /api/v1/lir/requests/{id}/approve`, with made-up
+ids:
+
+```json
+{
+  "action": "lir.request.approve",
+  "actor_user_id": "6f1c0000-0000-4000-8000-000000000001",
+  "actor_label": "user:6f1c0000-0000-4000-8000-000000000001",
+  "target_type": "lir_request",
+  "target_id": "6f1c0000-0000-4000-8000-000000000002",
+  "success": true,
+  "diff_json": {},
+  "metadata_json": {
+    "allocation_id": "6f1c0000-0000-4000-8000-000000000003",
+    "tenant_supernet_id": "6f1c0000-0000-4000-8000-000000000004",
+    "approved_pool_id": "6f1c0000-0000-4000-8000-000000000005",
+    "prefix": "10.20.0.0/28",
+    "arin_initial": "pending"
+  }
+}
+```
+
+## LIR events
+
+`TestRestrictedRole_Live` performs all twelve `lir.*` actions through the `lir`
+router and checks that each leaves a row with an actor.
+
+| Action | Target | Extra details |
+|---|---|---|
+| `lir.pool.create` | `lir_pool` | |
+| `lir.pool.update` | `lir_pool` | Changed fields in `diff_json` |
+| `lir.pool.delete` | `lir_pool` | |
+| `lir.pool.attach_supernet`, `lir.pool.detach_supernet` | `lir_pool` | `supernet_id` |
+| `lir.request.submit` | `lir_request` | `organization_id` |
+| `lir.request.cancel` | `lir_request` | |
+| `lir.request.approve` | `lir_request` | See the example |
+| `lir.request.reject` | `lir_request` | `reason` |
+| `lir.allocation.return-request` | `lir_allocation` | `reason` |
+| `lir.allocation.return-confirm` | `lir_allocation` | `prior_arin_status`, `new_arin_status`, `notes` |
+| `lir.allocation.arin.retry` | `lir_allocation` | |
+| `ipam.supernet.move` (written by `otter-go`) | `supernet` | `prefix`, source and target fabric and VRF, `owner_organization` |
+
+## Sign-in events
+
+| Action | When | Written by |
+|---|---|---|
+| `auth.login`, `auth.oidc_login` | Sign-in, successful or refused | `otter-go` |
+| `auth.refresh`, `auth.logout` | Session refresh and sign-out | `otter-go` |
+| `auth.console_reject` | A console assertion was refused, or its account is disabled | `otter-go`, `lir` |
+| `auth.console_jit_create` | First console sign-in created an account | `otter-go`, `lir` |
+
+- Refused sign-ins carry a `reason`. A LIR assertion used on an `otter-go` call it
+  is not allowed on has the reason `audience_not_allowed_here`.
+- Rows for refused sign-ins are limited per source and in total. Those left out are
+  counted in `suppressed` on the next row
+  (`TestDispatch_AuditsFailuresBoundedWithoutTokenData`,
+  `TestLogin_FailureAuditIsBounded`).
+
+## Not recorded
+
+- Requests refused for a missing capability or scope, and refused session tokens
+  ([LIR-10](POAM.md#open-entries)).
+- Networks the ARIN worker registers or removes, which appear in its log only, and
+  changes made directly in the database, such as the `arin.regrws.*` settings
+  ([LIR-10](POAM.md#open-entries)).
+
+## Protection and access
+
+- Triggers from migration `00050` reject `UPDATE` and `DELETE` on `audit_log`. They
+  do not bind the table's owner or cover `TRUNCATE`; see
+  [DEPLOYMENT.md](../DEPLOYMENT.md#audit-log-immutability--worm-export). No
+  automated test covers the triggers.
+- The optional database role `dcim_lir` can add audit rows, but not read, change or
+  delete them (`TestRestrictedRole_RefusesTheRest_Live`). By default `lir` uses the
+  owner's login instead ([LIR-01](POAM.md#open-entries)).
+- `GET /api/v1/audit/log` needs `audit:events:read`. Users limited to certain sites
+  see only rows of those sites, so they see no LIR events.
+
+## Retention and export
+
+No job deletes audit rows, and there is no retention setting. DCIM has no built-in
+export to a SIEM or write-once store; operators must set one up.

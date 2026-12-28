@@ -50,7 +50,7 @@ ingress.
 ## Profile first — gate Phase 1 on real data
 
 Before writing more handler code, prove that porting actually helps.
-[`packages/otter/src/dcim/metrics.py`](../../packages/otter/src/dcim/metrics.py)
+`packages/otter/src/dcim/metrics.py` (since removed)
 already exposes per-route latency at `/metrics` as
 `dcim_http_request_duration_seconds{method,route}`. Let it collect a
 **representative two weeks** of production-shaped traffic, then run:
@@ -132,7 +132,7 @@ authoritative record.
       cron.Recover panic guard). First job:
       `internal/scheduler/jobs/dnspurge` (port of Python's
       `dns_purge_metrics`). New binary `otter-go-scheduler` with
-      /healthz + /readyz; same shape as otter-go-worker. Helm sub-
+      /healthz + /readyz; same shape as otter-go-worker (now `lir-worker`). Helm sub-
       chart deferred to a follow-up. Remaining arq cron entries port
       one at a time: alerts evaluation, collectors sweep, freshness
       sweep, DHCP sync/age-out/drift/tombstone, IPAM utilization,

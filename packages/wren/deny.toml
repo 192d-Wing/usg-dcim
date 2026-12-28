@@ -1,0 +1,37 @@
+[graph]
+# The app's target, and the build hosts: build scripts and proc macros run there.
+targets = ["wasm32-unknown-unknown", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+# "all" also reports unmaintained crates deep in the tree; the default hides them.
+unmaintained = "all"
+# Same two as usg-ops-console: unmaintained, not vulnerable. Re-check on each
+# yew release.
+ignore = [
+  { id = "RUSTSEC-2024-0370", reason = "proc-macro-error via yew-macro, build time only" },
+  { id = "RUSTSEC-2025-0141", reason = "bincode 1.x via gloo-worker; wren uses no yew workers" },
+]
+
+[licenses]
+version = 2
+allow = ["MIT", "Apache-2.0", "Unicode-3.0"]
+confidence-threshold = 0.9
+# Internal licence: our own crate and the console's, nothing else.
+exceptions = [
+  { crate = "wren", allow = ["LicenseRef-USG-Internal"] },
+  { crate = "console-sdk", allow = ["LicenseRef-USG-Internal"] },
+  { crate = "console-protocol", allow = ["LicenseRef-USG-Internal"] },
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = ["https://github.com/192d-Wing/usg-ops-console.git"]

@@ -1,0 +1,52 @@
+package organization
+
+import (
+	"context"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+
+	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
+)
+
+func save(t *testing.T, name string, want int, rec *httptest.ResponseRecorder) {
+	t.Helper()
+	if rec.Code != want {
+		t.Fatalf("%s: status %d, want %d: %s", name, rec.Code, want, rec.Body.String())
+	}
+	if err := os.WriteFile(filepath.Join(os.Getenv("WREN_FIXTURES"), name+".json"), rec.Body.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type wrenQ struct {
+	fakeQ
+	orgs []dbq.Organization
+}
+
+func (q *wrenQ) ListOrganizations(context.Context, dbq.ListOrganizationsParams) ([]dbq.Organization, error) {
+	return q.orgs, nil
+}
+func (q *wrenQ) CountOrganizations(context.Context) (int64, error) { return int64(len(q.orgs)), nil }
+
+func TestWrenCapture(t *testing.T) {
+	at := time.Date(2026, 12, 1, 14, 30, 5, 123456000, time.UTC)
+	get := func(q Querier) *httptest.ResponseRecorder {
+		r := chi.NewRouter()
+		(&Handler{Q: q}).Mount(r)
+		return do(t, r, "/organizations?page_size=500")
+	}
+	save(t, "organizations", 200, get(&wrenQ{orgs: []dbq.Organization{{
+		ID: uuid.MustParse("0b9d6c1e-0000-4000-8000-000000000002"), Name: "192d Wing",
+		AddressLine1: "1 Main St", City: "Springfield", Country: "US",
+		AdminPocName: "A", AdminPocEmail: "a@example.test", TechPocName: "T", TechPocEmail: "t@example.test",
+		AbusePocName: "B", AbusePocEmail: "b@example.test", CreatedAt: at, UpdatedAt: at,
+	}}}))
+	// The query returns a nil slice when there are no rows.
+	save(t, "organizations_none", 200, get(&fakeQ{}))
+}

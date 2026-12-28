@@ -38,6 +38,7 @@ tasks:
         echo "  beagle:   build, vet, test"
         echo "  shared-go: vet, test"
         echo "  otter-go:  build, vet, test, sqlc"
+        echo "  wren:     build, lint, test, fmt, image"
         echo ""
         echo "Aliases for muscle memory:"
         echo "  task frontend -> task finch:dev"
@@ -45,6 +46,34 @@ tasks:
 
   # ---- Aliases for the most common single-package commands ----
   frontend:   { desc: "Alias for `task finch:dev`",    deps: [finch:dev] }
+
+  # ---- wren (Rust, LIR web app) ----
+  # Needs rustup, and so do the test, lint and fmt tasks below.
+  wren:build:
+    desc: Release build into packages/wren/dist
+    dir: packages/wren
+    cmds: [tools/build.sh]
+  wren:lint:
+    desc: cargo fmt --check and clippy
+    dir: packages/wren
+    cmds:
+      - cargo fmt --check
+      - cargo clippy --locked --all-targets -- -D warnings
+      - cargo clippy --locked --all-targets --target wasm32-unknown-unknown -- -D warnings
+  wren:test:
+    desc: cargo test
+    dir: packages/wren
+    cmds: [cargo test --locked]
+  wren:image:
+    desc: Build the wren image and check what it serves
+    dir: packages/wren
+    cmds:
+      - podman build -t localhost/dcim-wren:check .
+      - tools/test-image.sh localhost/dcim-wren:check
+  wren:fmt:
+    desc: cargo fmt
+    dir: packages/wren
+    cmds: [cargo fmt]
 
   # ---- Compose orchestration ----
   up:
@@ -78,6 +107,7 @@ tasks:
       - beagle:test
       - shared-go:test
       - otter-go:test
+      - wren:test
 
   lint:
     desc: Run every package's linter
@@ -89,8 +119,10 @@ tasks:
       - beagle:vet
       - shared-go:vet
       - otter-go:vet
+      - wren:lint
 
   fmt:
-    desc: Run every package's formatter (JS only)
+    desc: Run the finch and wren formatters
     deps:
       - finch:fmt
+      - wren:fmt

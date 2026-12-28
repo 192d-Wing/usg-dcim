@@ -1,0 +1,45 @@
+{{- if .Values.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "wren.fullname" . }}
+  labels: {{- include "wren.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }
+  selector:
+    matchLabels: {{- include "wren.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "wren.labels" . | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {{- toYaml (mergeOverwrite (deepCopy .Values.global.podSecurityContext) .Values.podSecurityContext) | nindent 8 }}
+      containers:
+        - name: wren
+          image: {{ include "wren.image" . }}
+          imagePullPolicy: {{ .Values.global.image.pullPolicy }}
+          ports:
+            - { name: http, containerPort: 8000 }
+          env:
+            - { name: LIR_UPSTREAM, value: {{ .Values.upstreams.lir | default (include "wren.origin" (dict "ctx" . "name" "lir")) | quote }} }
+            - { name: API_UPSTREAM, value: {{ .Values.upstreams.api | default (include "wren.origin" (dict "ctx" . "name" "otter-go")) | quote }} }
+          readinessProbe: {{- toYaml .Values.readinessProbe | nindent 12 }}
+          livenessProbe:  {{- toYaml .Values.livenessProbe  | nindent 12 }}
+          # Keep serving until the pod is out of the Service's endpoints.
+          lifecycle:
+            preStop: { exec: { command: ["sleep", "5"] } }
+          resources:      {{- toYaml .Values.resources      | nindent 12 }}
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        # nginx's rendered config, pid file and proxy buffers.
+        - name: tmp
+          emptyDir: { sizeLimit: 64Mi }
+{{- end }}

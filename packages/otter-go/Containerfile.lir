@@ -1,0 +1,29 @@
+# Build context: REPO ROOT — otter-go depends on packages/shared-go via
+# an in-tree replace directive.
+#
+# The dcim-lir image: /lir serves /api/v1/lir and /lir-worker drains the
+# ARIN queue (select it with `command:`). Nothing else from otter-go is
+# included; migrations stay in the dcim-otter-go image.
+#
+# The build stage runs on the host's native arch and cross-compiles; see
+# Containerfile for why the final FROM names its platform.
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS build
+ARG TARGETOS TARGETARCH
+WORKDIR /src
+COPY packages/shared-go ./packages/shared-go
+COPY packages/otter-go  ./packages/otter-go
+WORKDIR /src/packages/otter-go
+RUN go mod download
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags='-s -w' -o /out/lir        ./cmd/lir
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags='-s -w' -o /out/lir-worker ./cmd/lir-worker
+
+# Iron Bank UBI, with the uid/gid 65532 user the charts run as. Neither
+# binary writes to disk, so the root filesystem can be read-only.
+FROM --platform=$TARGETPLATFORM registry1.dso.mil/ironbank/redhat/ubi/ubi10:10.2
+RUN groupadd -g 65532 nonroot \
+ && useradd -r -u 65532 -g nonroot -s /sbin/nologin -M nonroot
+COPY --from=build /out/lir        /lir
+COPY --from=build /out/lir-worker /lir-worker
+EXPOSE 8000
+USER 65532:65532
+ENTRYPOINT ["/lir"]

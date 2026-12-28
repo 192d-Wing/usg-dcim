@@ -1,3 +1,20 @@
+{{- /*
+wren serves /t/lir/ without frame protection, for the console gateway only.
+Refuse any ingress path that could reach it. Also refuse a path that the
+network policies below would block.
+*/ -}}
+{{- if .Values.ingress.enabled }}
+{{- range .Values.ingress.hosts }}
+{{- range .paths }}
+{{- if and (eq .backend "wren") (not (has .path (list "/lir" "/lir/"))) }}
+{{- fail (printf "ingress path %s must not lead to wren: only /lir may, or /t/lir/ becomes public" .path) }}
+{{- end }}
+{{- if and $.Values.networkPolicy.enabled (has .backend (list "lir" "wren")) (not (index $.Values .backend "allowFrom")) }}
+{{- fail (printf "ingress path %s leads to %s, but its network policy blocks the ingress controller: name the controller's namespace in %s.allowFrom" .path .backend .backend) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- if .Values.networkPolicy.enabled }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -39,5 +56,102 @@ spec:
         {{- end }}
       ports:
         - { protocol: TCP, port: 8443 }
+{{- end }}
+{{- if (.Values.wren).enabled }}
+---
+# wren is not covered by the default policy (see charts/wren/templates/_helpers.tpl).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "dcim.fullname" . }}-wren
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: wren
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  policyTypes: [Ingress, Egress]
+  {{- /* An empty `from` would allow everyone, so leave the rule out instead. */}}
+  {{- with .Values.wren.allowFrom }}
+  ingress:
+    - from: {{- toYaml . | nindent 8 }}
+      ports:
+        - { protocol: TCP, port: 8000 }
+  {{- else }}
+  ingress: []
+  {{- end }}
+  egress:
+    - to:
+        - podSelector:
+            matchExpressions:
+              - { key: app.kubernetes.io/name, operator: In, values: [lir, otter-go] }
+            matchLabels:
+              app.kubernetes.io/instance: {{ .Release.Name }}
+      ports:
+        - { protocol: TCP, port: 8000 }
+    # DNS. Some clusters run it on 5353 behind the Service.
+    - to:
+        - namespaceSelector: {}
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+        - { protocol: UDP, port: 5353 }
+        - { protocol: TCP, port: 5353 }
+{{- end }}
+{{- if (.Values.lir).enabled }}
+---
+# lir is not covered by the default policy (see charts/lir/templates/_helpers.tpl).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "dcim.fullname" . }}-lir
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: lir
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: wren
+              app.kubernetes.io/instance: {{ .Release.Name }}
+        {{- with .Values.lir.allowFrom }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      ports:
+        - { protocol: TCP, port: 8000 }
+  # As in the default policy: the database's namespace and port are not known.
+  egress:
+    - to:
+        - namespaceSelector: {}
+{{- if (.Values.lir.worker).enabled }}
+{{- if not .Values.lir.worker.egressCIDRs }}
+{{- fail "lir.worker.egressCIDRs is required when both the worker and networkPolicy are enabled" }}
+{{- end }}
+---
+# Nobody calls the ARIN worker. It reaches the cluster (database, DNS) and, as
+# the only pod, the given networks.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "dcim.fullname" . }}-lir-worker
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: lir-worker
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        - namespaceSelector: {}
+    - to:
+        {{- range .Values.lir.worker.egressCIDRs }}
+        - ipBlock: { cidr: {{ . | quote }} }
+        {{- end }}
+      ports:
+        - { protocol: TCP, port: 443 }
+{{- end }}
 {{- end }}
 {{- end }}

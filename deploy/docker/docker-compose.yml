@@ -112,7 +112,7 @@ services:
     environment:
       DCIM_POSTGRES_DSN_RAW: postgres://dcim:dcim@postgres:5432/dcim
       DCIM_REDIS_DSN: redis://redis:6379/0
-      DCIM_JWT_SECRET: local-dev-only
+      DCIM_JWT_SECRET: &jwt-secret local-dev-only
     ports: ["8000:8000"]
     depends_on:
       migrate: { condition: service_completed_successfully }
@@ -126,6 +126,39 @@ services:
     # Rootless Podman cannot publish ports below 1024.
     ports: ["8081:80"]
     depends_on: [api]
+
+  # The LIR API and web app in their own containers. Nothing is routed to
+  # them yet: the api service still serves /api/v1/lir, and finch the LIR
+  # screens. The ports are for trying them out, on this machine only.
+  # The ARIN worker is left out on purpose.
+  lir:
+    build:
+      context: ../..
+      dockerfile: packages/otter-go/Containerfile.lir
+    profiles: ["app"]
+    environment:
+      DCIM_POSTGRES_DSN_RAW: postgres://dcim:dcim@postgres:5432/dcim?pool_max_conns=5
+      DCIM_JWT_SECRET: *jwt-secret
+    read_only: true
+    cap_drop: [ALL]
+    ports: ["127.0.0.1:8002:8000"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  # http://localhost:8082/lir/ loads the page, but it cannot sign in there:
+  # it expects the API on its own origin.
+  wren:
+    build:
+      context: ../../packages/wren
+      dockerfile: Containerfile
+    profiles: ["app"]
+    environment:
+      LIR_UPSTREAM: http://lir:8000
+      API_UPSTREAM: http://api:8000
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    ports: ["127.0.0.1:8082:8000"]
 
   # ---- Go services (Tier 1 perf migrations) ----
   # All three default to off; bring them up with `--profile go-services`.

@@ -118,6 +118,28 @@ updates:
       dns:
         patterns: ["github.com/miekg/dns"]
 
+  # wren's browser tests; nothing here ships.
+  - package-ecosystem: "npm"
+    directory: "/packages/wren/tests/browser"
+    schedule: { interval: "weekly", day: "monday" }
+    open-pull-requests-limit: 2
+
+  # ----- Rust (cargo) -----
+  - package-ecosystem: "cargo"
+    directory: "/packages/wren"
+    schedule: { interval: "weekly", day: "monday" }
+    open-pull-requests-limit: 3
+    groups:
+      yew: { patterns: ["yew", "yew-*", "gloo*"] }
+      wasm: { patterns: ["js-sys", "web-sys", "wasm-bindgen-*"] }
+    ignore:
+      # Must equal the wasm-bindgen tool in tools/toolchain.lock and
+      # Trunk.toml, which Dependabot cannot edit. Bump them together.
+      - dependency-name: "wasm-bindgen"
+      # Pinned to a commit, because the console repo has no tags. Bump it
+      # on purpose, together with the protocol fixtures.
+      - dependency-name: "console-sdk"
+
   # ----- Workflow + container bases -----
   - package-ecosystem: "github-actions"
     directory: "/"
@@ -152,3 +174,10 @@ updates:
   - package-ecosystem: "docker"
     directory: "/packages/otter-go"
     schedule: { interval: "monthly" }
+  - package-ecosystem: "docker"
+    directory: "/packages/wren"
+    schedule: { interval: "monthly" }
+    ignore:
+      # Kept in step with rust-toolchain.toml by hand.
+      - dependency-name: "library/rust"
+      - dependency-name: "rust"

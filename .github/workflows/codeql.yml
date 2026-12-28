@@ -25,6 +25,9 @@ jobs:
       fail-fast: false
       matrix:
         language: [javascript-typescript, go]
+        include:
+          # wren. Rust is analyzed from source, without a build.
+          - { language: rust, build-mode: none }
     steps:
       - uses: actions/checkout@v7
 
@@ -39,6 +42,7 @@ jobs:
       - uses: github/codeql-action/init@v4
         with:
           languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
           queries: security-extended
 
       # The Go module lives under packages/wolf/coredns-nsec3sign; autobuild

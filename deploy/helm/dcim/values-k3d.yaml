@@ -39,6 +39,16 @@ otter-go:
   podDisruptionBudget:
     enabled: false
 
+lir:
+  replicaCount: 1
+  podDisruptionBudget:
+    enabled: false
+
+wren:
+  replicaCount: 1
+  podDisruptionBudget:
+    enabled: false
+
 # Default-on.
 otter-go-scheduler:
   enabled: true

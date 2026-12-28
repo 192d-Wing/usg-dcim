@@ -1,0 +1,53 @@
+# LIR web app. No ingress path leads here yet.
+#
+# It serves two copies of the app on one port:
+#   /lir/    for browsers on the DCIM origin
+#   /t/lir/  for the console gateway only. It has no frame protection of its
+#            own, so never add it to an ingress. The umbrella chart refuses
+#            to render an ingress path to wren other than /lir.
+enabled: true
+replicaCount: 2
+
+# Disable on a single-node cluster, where it blocks drains.
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+service:
+  port: 8000
+
+# Who may connect when networkPolicy.enabled is true, as a list of
+# NetworkPolicy peers. Empty means nobody (the kubelet's probes still work).
+# An ingress controller or console gateway needs an entry here, such as:
+#   - namespaceSelector:
+#       matchLabels: { kubernetes.io/metadata.name: ingress-nginx }
+allowFrom: []
+
+# Where the embedded app's API calls go, as full origins. Empty uses the lir
+# and otter-go Services of this release on port 8000. nginx ignores DNS
+# search domains, so give fully qualified names.
+upstreams:
+  lir: ""
+  api: ""
+clusterDomain: cluster.local
+
+resources:
+  requests: { cpu: 25m,  memory: 32Mi }
+  limits:   { cpu: 200m, memory: 128Mi }
+
+readinessProbe:
+  httpGet: { path: /healthz, port: http }
+  initialDelaySeconds: 2
+  periodSeconds: 10
+livenessProbe:
+  httpGet: { path: /healthz, port: http }
+  initialDelaySeconds: 10
+  periodSeconds: 30
+
+# The uid and gid of the nginx-unprivileged image. Merged over
+# global.podSecurityContext.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 101
+  runAsGroup: 101
+  fsGroup: 101

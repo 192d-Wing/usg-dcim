@@ -63,6 +63,9 @@ spec:
             - name: DCIM_DNS_DNSSEC_SECRET
               valueFrom: { secretKeyRef: { name: dcim-secrets, key: dnssec_secret } }
             {{- end }}
+            {{- with include "dcim.consoleEnv" (dict "ctx" . "tool" "dcim") }}
+            {{- . | nindent 12 }}
+            {{- end }}
             {{- if .Values.insecureAuthStub }}
             - { name: OTTER_GO_INSECURE_AUTH_STUB, value: {{ .Values.insecureAuthStub | quote }} }
             {{- end }}

@@ -1,0 +1,172 @@
+package lir
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+
+	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
+	"github.com/usg-dcim/packages/otter-go/internal/auth"
+)
+
+func save(t *testing.T, name string, want int, rec *httptest.ResponseRecorder) {
+	t.Helper()
+	if rec.Code != want {
+		t.Fatalf("%s: status %d, want %d: %s", name, rec.Code, want, rec.Body.String())
+	}
+	if err := os.WriteFile(filepath.Join(os.Getenv("WREN_FIXTURES"), name+".json"), rec.Body.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func ptr[T any](v T) *T { return &v }
+
+func id(n byte) uuid.UUID {
+	u := uuid.MustParse("0b9d6c1e-0000-4000-8000-000000000000")
+	u[15] = n
+	return u
+}
+
+// wrenQ returns lists in a fixed order, which the map-backed fake does not,
+// and can return more matches than one page holds.
+type wrenQ struct {
+	*fakeQ
+	pools []dbq.LirPool
+	reqs  []dbq.LirRequest
+	alloc []dbq.ListLirAllocationsRow
+	sup   []dbq.ListPoolSourceSupernetsRow
+}
+
+func (q *wrenQ) ListLirPools(context.Context, dbq.ListLirPoolsParams) ([]dbq.LirPool, error) {
+	return q.pools, nil
+}
+func (q *wrenQ) CountLirPools(context.Context) (int64, error) { return int64(len(q.pools)), nil }
+func (q *wrenQ) ListLirRequests(context.Context, dbq.ListLirRequestsParams) ([]dbq.LirRequest, error) {
+	return q.reqs, nil
+}
+func (q *wrenQ) CountLirRequests(context.Context, dbq.CountLirRequestsParams) (int64, error) {
+	return 731, nil
+}
+func (q *wrenQ) ListLirAllocations(context.Context, dbq.ListLirAllocationsParams) ([]dbq.ListLirAllocationsRow, error) {
+	return q.alloc, nil
+}
+func (q *wrenQ) CountLirAllocations(context.Context, dbq.CountLirAllocationsParams) (int64, error) {
+	return int64(len(q.alloc)), nil
+}
+func (q *wrenQ) ListPoolSourceSupernets(context.Context, dbq.ListPoolSourceSupernetsParams) ([]dbq.ListPoolSourceSupernetsRow, error) {
+	return q.sup, nil
+}
+func (q *wrenQ) CountPoolSourceSupernets(context.Context, uuid.UUID) (int64, error) {
+	return int64(len(q.sup)), nil
+}
+
+func TestWrenCapture(t *testing.T) {
+	at := time.Date(2026, 12, 1, 14, 30, 5, 123456000, time.UTC)
+	me, org := id(1), id(2)
+
+	v4 := dbq.LirPool{
+		ID: id(10), Name: "NIPR v4", Slug: "nipr-v4", Description: ptr("General purpose"),
+		IPFamily: 4, FabricID: ptr(id(30)), Classification: ptr("NIPR"),
+		MinPrefixLength: 20, MaxPrefixLength: 29, DefaultSupernetPurpose: ptr("mgmt"),
+		ArinParentNetHandle: ptr("NET-198-51-100-0-1"), Enabled: true, CreatedAt: at, UpdatedAt: at,
+	}
+	v6 := dbq.LirPool{
+		ID: id(11), Name: "Lab v6", Slug: "lab-v6", IPFamily: 6,
+		MinPrefixLength: 48, MaxPrefixLength: 64, CreatedAt: at, UpdatedAt: at,
+	}
+	pending := dbq.LirRequest{
+		ID: id(40), OrganizationID: org, RequesterUserID: me, IPFamily: 4, PrefixLength: 28,
+		Justification: "Lab <script>alert(1)</script> & \"growth\"", Status: "pending_approval",
+		SubmittedAt: at, CreatedAt: at, UpdatedAt: at,
+	}
+	rejected := dbq.LirRequest{
+		ID: id(41), OrganizationID: org, RequesterUserID: me, PoolID: ptr(id(11)), SiteID: ptr(id(70)),
+		IPFamily: 6, PrefixLength: 64, Purpose: ptr("data"), Classification: ptr("NIPR"),
+		Justification: "Tenant subnet", Status: "rejected", SubmittedAt: at,
+		DecidedAt: ptr(at.Add(time.Hour)), DecidedByUserID: ptr(id(3)), DecisionNotes: ptr("Use the lab pool"),
+		CreatedAt: at, UpdatedAt: at,
+	}
+	// A status this UI does not know, as a newer server could send.
+	future := pending
+	future.ID, future.Status = id(42), "on_hold"
+
+	active := dbq.LirAllocation{
+		ID: id(50), RequestID: id(40), OrganizationID: org, PoolID: id(10), PoolSupernetID: id(20),
+		TenantSupernetID: id(60), Prefix: "198.51.100.0/28", AllocatedAt: at, AllocatedByUserID: id(3),
+		Status: "active", ArinStatus: "none", CreatedAt: at, UpdatedAt: at,
+	}
+	failed := active
+	failed.ID, failed.Prefix, failed.ArinStatus = id(51), "198.51.100.16/28", "failed"
+	failed.ArinLastAttemptAt, failed.ArinLastError, failed.ArinAttempts = ptr(at), ptr("reg-rws: 503"), 3
+	returned := active
+	returned.ID, returned.Prefix, returned.Status = id(52), "2001:db8:0:40::/64", "return_requested"
+	returned.ReturnRequestedAt, returned.ReturnRequestedByUserID = ptr(at), ptr(me)
+	returned.ReturnReason, returned.ArinStatus = ptr("No longer needed"), "registered"
+	returned.ArinNetHandle = ptr("NET6-2001-DB8-0-40-1")
+
+	base := newFake()
+	base.pools[v4.ID], base.pools[v6.ID] = v4, v6
+	base.requests = map[uuid.UUID]dbq.LirRequest{pending.ID: pending, rejected.ID: rejected}
+	base.allocations = map[uuid.UUID]dbq.LirAllocation{active.ID: active, failed.ID: failed, returned.ID: returned}
+	base.supernets[id(21)] = dbq.GetSupernetForLirAttachRow{ID: id(21), Prefix: "203.0.113.0/24"}
+	q := &wrenQ{
+		fakeQ: base,
+		pools: []dbq.LirPool{v4, v6},
+		reqs:  []dbq.LirRequest{pending, rejected, future},
+		alloc: []dbq.ListLirAllocationsRow{
+			dbq.ListLirAllocationsRow(active), dbq.ListLirAllocationsRow(failed), dbq.ListLirAllocationsRow(returned),
+		},
+		sup: []dbq.ListPoolSourceSupernetsRow{{
+			ID: id(20), FabricID: id(30), VrfID: id(31), Prefix: "198.51.100.0/24",
+			LirPoolID: ptr(v4.ID), CreatedAt: at, UpdatedAt: at,
+		}},
+	}
+	as := func(p auth.Principal) func(name string, want int, method, path string, body any) {
+		r := routerFor(q, p)
+		return func(name string, want int, method, path string, body any) {
+			t.Helper()
+			save(t, name, want, do(t, r, method, path, body))
+		}
+	}
+	call := as(auth.Principal{Subject: me, Capabilities: []string{"*"}})
+	path := func(kind string, n byte, rest string) string { return "/lir/" + kind + "/" + id(n).String() + rest }
+
+	call("pools", 200, "GET", "/lir/pools?limit=500", nil)
+	call("pool", 200, "GET", path("pools", 11, ""), nil)
+	call("pool_supernets", 200, "GET", path("pools", 10, "/supernets?limit=200"), nil)
+	call("requests", 200, "GET", "/lir/requests?limit=200", nil)
+	call("allocations", 200, "GET", "/lir/allocations?limit=200", nil)
+	call("allocation_retried", 200, "POST", path("allocations", 51, "/arin/retry"), nil)
+	call("allocation_return_requested", 200, "POST", path("allocations", 50, "/return-request"), map[string]any{"reason": "done"})
+	call("allocation_returned", 200, "POST", path("allocations", 52, "/return-confirm"), nil)
+
+	call("error_not_found", 404, "GET", path("pools", 99, ""), nil)
+	call("error_conflict", 409, "POST", path("requests", 41, "/cancel"), nil)
+	call("error_validation", 422, "POST", path("requests", 40, "/reject"), map[string]any{"reason": ""})
+	call("request_cancelled", 200, "POST", path("requests", 40, "/cancel"), map[string]any{"notes": "typo"})
+
+	as(auth.Principal{Subject: me, Capabilities: []string{"lir:requests:read"}})(
+		"error_missing_capability", 403, "GET", "/lir/pools", nil)
+
+	f, reqID, poolID := setupApproveScenario(t)
+	save(t, "approve", 200, do(t, mount(f), "POST", "/lir/requests/"+reqID.String()+"/approve",
+		map[string]any{"approved_pool_id": poolID.String()}))
+}
+
+func routerFor(q Querier, p auth.Principal) http.Handler {
+	r := chi.NewRouter()
+	r.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(auth.WithPrincipal(r.Context(), p)))
+		})
+	})
+	(&Handler{Q: q}).Mount(r)
+	return r
+}

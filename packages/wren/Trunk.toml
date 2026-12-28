@@ -1,0 +1,19 @@
+[build]
+target = "index.html"
+dist = "dist"
+# Relative asset URLs, resolved against <base href> in index.html, so one
+# build serves both /lir/ and /t/lir/.
+public_url = "./"
+
+# Must match tools/toolchain.lock. Trunk downloads a missing tool without a
+# checksum, so always build with tools/build.sh: it puts the verified tools on
+# PATH and passes --offline, which turns a mismatch into an error.
+[tools]
+tailwindcss = "4.3.5"
+wasm_bindgen = "0.2.130"
+wasm_opt = "version_133"
+
+[[hooks]]
+stage = "post_build"
+command = "sh"
+command_arguments = ["tools/finish-dist.sh"]

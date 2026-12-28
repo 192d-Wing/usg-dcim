@@ -8,8 +8,7 @@
 # rip — embeds the goose .sql files so the runtime image needs no
 # external migration directory. All binaries live in the same image
 # so a Helm release pins a single image tag for everything.
-# cmd/otter-go-worker (the ARIN drain) is built too; it stays dark
-# from k8s until its own sub-chart lands.
+# The LIR API and its ARIN worker have their own image: Containerfile.lir.
 # Build stage runs on the build host's native arch ($BUILDPLATFORM)
 # and Go cross-compiles via GOOS/GOARCH, so multi-arch builds never
 # run the compiler under qemu — only the final stage's small RUNs
@@ -25,7 +24,6 @@ WORKDIR /src/packages/otter-go
 RUN go mod download
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags='-s -w' -o /out/otter-go           ./cmd/otter-go
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags='-s -w' -o /out/otter-go-scheduler ./cmd/otter-go-scheduler
-RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags='-s -w' -o /out/otter-go-worker    ./cmd/otter-go-worker
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags='-s -w' -o /out/otter-go-migrate   ./cmd/otter-go-migrate
 
 # Iron Bank UBI. distroless shipped a `nonroot` user at uid/gid 65532;
@@ -41,11 +39,10 @@ RUN groupadd -g 65532 nonroot \
  && useradd -r -u 65532 -g nonroot -s /sbin/nologin -M nonroot
 COPY --from=build /out/otter-go           /otter-go
 COPY --from=build /out/otter-go-scheduler /otter-go-scheduler
-COPY --from=build /out/otter-go-worker    /otter-go-worker
 COPY --from=build /out/otter-go-migrate   /otter-go-migrate
 EXPOSE 8000
 USER nonroot:nonroot
 # Default entrypoint stays /otter-go so existing deployments don't
-# need any changes. Sub-charts that run the scheduler/worker
+# need any changes. Sub-charts that run the scheduler or migrations
 # override `command:` to point at the matching binary.
 ENTRYPOINT ["/otter-go"]

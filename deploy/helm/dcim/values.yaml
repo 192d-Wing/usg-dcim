@@ -54,6 +54,35 @@ global:
       # your role mappings use group names: anyone who can create or
       # assign groups at the IdP can then grant a mapped DCIM role.
       groupsAsRoles: false
+    # Sign-in through usg-ops-console. One set of values for otter-go and
+    # lir, so they always agree. With mode standalone the rest is unused.
+    console:
+      mode: standalone   # standalone, console or both
+      # Required in the other two modes: the console's assertion issuer, its
+      # JWKS URL and the accepted acr values (comma-separated). The JWKS host
+      # must be in the cluster if networkPolicy.enabled is true.
+      issuer: ""
+      jwksUrl: ""
+      requiredAcr: ""
+      # The identity provider behind the console. Empty uses oidc.issuer; if
+      # both are set they must be the same.
+      upstreamIssuer: ""
+      # Audience otter-go accepts for DCIM itself.
+      toolId: dcim
+      # Tool id of the LIR app in the console. When set, otter-go also
+      # accepts that audience on the five endpoints the LIR app needs. Empty
+      # turns that off; lir itself then uses "lir".
+      #
+      # DO NOT SET THIS FOR USERS YET. It switches on the embedded LIR app,
+      # which does not notice when another person signs in to the console: an
+      # open tab still shows the first user's data, and what is done there is
+      # recorded as the second user. The next LIR release (PR B) fixes this.
+      lirToolId: ""
+      jwksRefreshSeconds: 300
+      leewaySeconds: 30
+      # Development only.
+      jwksAllowHttp: false
+      devAcrAllowed: false
     # Turn off email/password sign-in. Leave false until SSO works, or
     # nobody can sign in.
     localLoginDisabled: false
@@ -124,6 +153,39 @@ otter-go-scheduler:
   #   dhcp_drift_check, dhcp_sync, dhcp_age_out, notify_bridge,
   #   ipam_utilization_sweep.
   enabled: true
+
+# LIR API in its own process. Runs beside otter-go, which still serves
+# /api/v1/lir: no ingress path leads here yet. See charts/lir/values.yaml.
+lir:
+  enabled: true
+  replicaCount: 2
+  # Optional DSN for the restricted role dcim_lir (see
+  # packages/otter-go/db/roles/lir-role.sql). Empty uses
+  # global.postgresql.dsn. To keep it out of the values, name a Secret in
+  # existingSecret instead.
+  postgresql:
+    dsn: ""
+    existingSecret: ""
+  # NetworkPolicy peers that may connect, besides wren.
+  allowFrom: []
+  worker:
+    # The ARIN worker. If an older one (otter-go-worker) ever ran, follow its
+    # upgrade procedure first; charts/lir/values.yaml says which one.
+    enabled: false
+    # Required with networkPolicy.enabled: ARIN's Reg-RWS networks.
+    egressCIDRs: []
+    # As above, for the role dcim_lir_worker.
+    postgresql:
+      dsn: ""
+      existingSecret: ""
+
+# LIR web app. Not in any ingress path yet. Never expose /t/lir/ publicly:
+# it is for the console gateway only. See charts/wren/values.yaml.
+wren:
+  enabled: true
+  replicaCount: 2
+  # NetworkPolicy peers that may connect. Empty means nobody.
+  allowFrom: []
 
 finch:
   enabled: true

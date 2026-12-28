@@ -1,6 +1,7 @@
 # otter-go
 
-The central API of USG DCIM, with its background jobs and database migrations.
+The central API of USG DCIM, with its background jobs and database migrations,
+and the separate LIR service.
 Built around **chi** for routing, **pgx** for Postgres, and **sqlc** for typed
 query codegen. It replaced the Python API, which has been removed; the
 [migration doc](../../docs/dev/otter-go-migration.md) is kept as history.
@@ -29,19 +30,39 @@ packages/otter-go/
 ├── cmd/
 │   ├── otter-go/             # HTTP API
 │   ├── otter-go-scheduler/   # periodic jobs
-│   ├── otter-go-worker/      # ARIN registration queue
+│   ├── lir/                  # LIR API on its own; gets no traffic yet
+│   ├── lir-worker/           # ARIN registration queue
 │   └── otter-go-migrate/     # migrations and first-administrator command
 ├── internal/                 # one package per resource, plus shared helpers
 │   ├── auth/                 # sign-in, tokens, capabilities and scopes
+│   ├── authwire/             # auth setup shared by otter-go and lir
 │   ├── httpx/                # JSON helpers, error mapping
 │   └── …
 ├── db/
 │   ├── sqlc.yaml             # generator config
 │   ├── queries/              # raw SQL queries (input to sqlc)
-│   └── generated/            # sqlc output (DO NOT EDIT)
+│   ├── generated/            # sqlc output (DO NOT EDIT)
+│   └── roles/                # optional restricted database roles, run by hand
 ├── go.mod
-└── Containerfile             # one image with all four binaries
+├── Containerfile             # dcim-otter-go: API, scheduler, migrate
+└── Containerfile.lir         # dcim-lir: lir and lir-worker
 ```
+
+## LIR service
+
+`cmd/lir` serves `/api/v1/lir` with the same handlers, database and sign-in
+checks as `otter-go`, which still serves those routes to users. It only checks
+credentials; sign-in, refresh and logout stay in `otter-go`. Unlike `otter-go`,
+it refuses request bodies over 1 MiB. `cmd/lir-worker` registers and removes
+networks at ARIN; the Helm chart leaves it off by default.
+
+Each command's `main.go` lists its settings, and `internal/authwire` those for
+sign-in. To deploy them, see
+[LIR service and web app](../../docs/DEPLOYMENT.md#lir-service-and-web-app).
+
+If usg-ops-console hosts the LIR web app, set `OTTER_CONSOLE_LIR_TOOL_ID` on
+`otter-go` to that app's tool id. `otter-go` then also accepts it, on the five
+calls listed in `internal/auth/console_lir.go` only. Unset, it is refused.
 
 ## Schema ownership
 
@@ -54,8 +75,14 @@ from the alembic_version table.
 Migrations create no users or roles. For a new database, see
 [First administrator](../../docs/DEPLOYMENT.md#first-administrator).
 
-`TestBootstrapAdmin_Live` needs a TimescaleDB server and is skipped unless
-`DCIM_PG_TEST_DSN` is set; it creates and drops its own database.
+Tests named `*_Live`, in `cmd/otter-go-migrate` and `cmd/lir`, need a TimescaleDB
+server and are skipped unless `DCIM_PG_TEST_DSN` is set. They create and drop
+their own databases. The `cmd/lir` ones also create and drop the server-wide
+roles `dcim_lir` and `dcim_lir_worker`, so use a disposable server and `-p 1`:
+
+```sh
+go test -p 1 -run '_Live$' ./cmd/otter-go-migrate ./cmd/lir
+```
 
 ## Regenerating queries
 

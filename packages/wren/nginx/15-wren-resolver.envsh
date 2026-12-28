@@ -1,0 +1,8 @@
+# Sourced by the image's entrypoint before it renders the template. Builds the
+# resolver line from /etc/resolv.conf when an upstream needs one.
+WREN_RESOLVER=
+if [ -n "${LIR_UPSTREAM}${API_UPSTREAM}" ]; then
+    WREN_RESOLVER=$(awk '$1 == "nameserver" { print ($2 ~ /:/ ? "[" $2 "]" : $2) }' /etc/resolv.conf | tr '\n' ' ')
+    [ -z "$WREN_RESOLVER" ] || WREN_RESOLVER="resolver ${WREN_RESOLVER}valid=10s;"
+fi
+export WREN_RESOLVER

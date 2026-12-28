@@ -1,0 +1,63 @@
+name: cargo-deny
+
+# Advisories, licences and sources of packages/wren's crates. Not part of CI,
+# because the result depends on the day as well as on the commit: a new
+# advisory must not stop other images from being published.
+#
+# On pull requests the job always runs and reports, so that it can be made a
+# required check: with a path filter, a pull request that does not touch wren
+# would wait for it forever. The steps are skipped there instead.
+on:
+  push:
+    branches: [main]
+    paths: ["packages/wren/**", ".github/workflows/cargo-deny.yml"]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "41 6 * * 1"  # Monday 06:41 UTC
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  wren:
+    name: wren (cargo-deny)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 2  # a pull request's merge commit and its parents
+
+      - name: Did wren change?
+        id: changed
+        run: |
+          # HEAD^1 is the base branch. If the comparison itself fails, check.
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] &&
+            git diff --quiet HEAD^1 HEAD -- packages/wren .github/workflows/cargo-deny.yml; then
+            echo "packages/wren did not change; nothing to check"
+            echo "wren=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "wren=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install cargo-deny
+        if: steps.changed.outputs.wren == 'true'
+        run: |
+          curl -sSfL --proto '=https' --tlsv1.2 -o /tmp/cargo-deny.tar.gz \
+            https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz
+          # The digest GitHub publishes for the release file. Bump both together.
+          echo 'f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c  /tmp/cargo-deny.tar.gz' \
+            | sha256sum -c -
+          tar -xzf /tmp/cargo-deny.tar.gz -C /tmp --strip-components=1 --wildcards '*/cargo-deny'
+
+      - name: cargo-deny check
+        if: steps.changed.outputs.wren == 'true'
+        working-directory: packages/wren
+        run: |
+          rustup toolchain install
+          /tmp/cargo-deny --locked check

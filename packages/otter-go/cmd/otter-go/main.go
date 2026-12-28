@@ -24,6 +24,7 @@ import (
 	"github.com/usg-dcim/packages/otter-go/internal/assets"
 	"github.com/usg-dcim/packages/otter-go/internal/audit"
 	"github.com/usg-dcim/packages/otter-go/internal/auth"
+	"github.com/usg-dcim/packages/otter-go/internal/authwire"
 	"github.com/usg-dcim/packages/otter-go/internal/bgp"
 	"github.com/usg-dcim/packages/otter-go/internal/cables"
 	"github.com/usg-dcim/packages/otter-go/internal/collectors"
@@ -137,10 +138,8 @@ func main() {
 		httpx.JSON(w, http.StatusOK, map[string]string{"status": "ready"})
 	})
 
-	// Auth: prefer the real JWT-verifying middleware when DCIM_JWT_SECRET
-	// is set. Operators who haven't wired Keycloak yet can fall back to
-	// the loud-panicking stub by setting OTTER_GO_INSECURE_AUTH_STUB=true
-	// (sealed dev environments only).
+	// Sign-in, sessions and tokens. Checking credentials on each request
+	// is authwire.Build's job, below.
 	jwtSecret := env.String("DCIM_JWT_SECRET", "")
 	jwtTTL := env.Int("DCIM_JWT_TTL_SECONDS", 900)
 	oidcCfg := auth.OIDCConfig{
@@ -187,54 +186,16 @@ func main() {
 	if authHandler.LocalLoginDisabled && oidcProvider == nil {
 		log.Warn("no_standalone_login", "msg", "DCIM_LOCAL_LOGIN_DISABLED is set and OIDC is not configured")
 	}
-	var authMW func(http.Handler) http.Handler
-	if jwtSecret != "" {
-		// jwt_old_secrets is a CSV of base64-or-plain old keys, matching
-		// the Python settings.jwt_old_secrets dict (values only — kid
-		// matching ships with PR 36 alongside OIDC).
-		var oldSecrets [][]byte
-		if csv := env.String("DCIM_JWT_OLD_SECRETS", ""); csv != "" {
-			for _, s := range strings.Split(csv, ",") {
-				if s = strings.TrimSpace(s); s != "" {
-					oldSecrets = append(oldSecrets, []byte(s))
-				}
-			}
-		}
-		authMW = auth.Verifying(log, q, auth.VerifierConfig{
-			PrimarySecret: []byte(jwtSecret),
-			OldSecrets:    oldSecrets,
-		})
-		log.Info("auth_jwt_enabled", "old_secrets", len(oldSecrets))
-	} else if m, _ := auth.ParseAuthMode(env.String("OTTER_AUTH_MODE", "")); m == auth.ModeConsole {
-		authMW = nil // replaced below by the console dispatcher
-	} else {
-		authMW = auth.MustStub(log)
-	}
-	// OTTER_AUTH_MODE: standalone (default, unchanged) | console | both.
-	authMode, err := auth.ParseAuthMode(env.String("OTTER_AUTH_MODE", ""))
+	authn, err := authwire.Build(log, q, authwire.Options{
+		DefaultToolID: "dcim",
+		OIDCIssuer:    oidcCfg.Issuer,
+		AllowLIRTool:  true,
+	})
 	if err != nil {
-		log.Error("auth_mode_invalid", "err", err)
-		os.Exit(1)
+		os.Exit(1) // Build logged why
 	}
-	authHandler.Mode = authMode
-	if authMode == auth.ModeBoth && jwtSecret == "" {
-		// both keeps the standalone bearer path; never on the stub.
-		log.Error("auth_mode_invalid", "err", "OTTER_AUTH_MODE=both requires DCIM_JWT_SECRET")
-		os.Exit(1)
-	}
-	if authMode != auth.ModeStandalone {
-		bearerMW := authMW // both: existing bearer path
-		if authMode == auth.ModeConsole {
-			bearerMW = auth.APITokenOnly(q) // automation tokens only
-		}
-		consoleAuth, err := buildConsoleAuth(log, q, oidcCfg.Issuer)
-		if err != nil {
-			log.Error("console_auth_init_failed", "err", err)
-			os.Exit(1)
-		}
-		authMW = auth.Dispatch(authMode, consoleAuth, bearerMW)
-		log.Info("auth_mode", "mode", string(authMode))
-	}
+	authHandler.Mode = authn.Mode
+	authMW := authn.Middleware
 	r.Route("/api/v1", func(r chi.Router) {
 		// /api/v1/auth/{login,logout,refresh,oidc/*} must remain
 		// reachable to unauthenticated browsers — the SPA hits these
@@ -304,40 +265,4 @@ func main() {
 	if err := srv.Shutdown(shCtx); err != nil {
 		log.Error("shutdown_error", "err", err)
 	}
-}
-
-// buildConsoleAuth reads the OTTER_CONSOLE_* env keys.
-func buildConsoleAuth(log *slog.Logger, q *dbq.Queries, standaloneIssuer string) (*auth.ConsoleAuth, error) {
-	upstream := env.String("OTTER_CONSOLE_UPSTREAM_ISSUER", "")
-	if err := auth.CheckUpstreamIssuer(upstream, standaloneIssuer); err != nil {
-		return nil, err
-	}
-	jwks, err := auth.NewJWKSCache(env.String("OTTER_CONSOLE_JWKS_URL", ""), env.Bool("OTTER_CONSOLE_JWKS_ALLOW_HTTP", false))
-	if err != nil {
-		return nil, err
-	}
-	if d := env.Int("OTTER_CONSOLE_JWKS_REFRESH_SECS", 300); d > 0 {
-		jwks.Refresh = time.Duration(d) * time.Second
-		if jwks.MaxAge < 2*jwks.Refresh {
-			jwks.MaxAge = 2 * jwks.Refresh
-		}
-	}
-	var acrs []string
-	for _, v := range strings.Split(env.String("OTTER_CONSOLE_REQUIRED_ACR", ""), ",") {
-		if v = strings.TrimSpace(v); v != "" {
-			acrs = append(acrs, v)
-		}
-	}
-	v, err := auth.NewConsoleVerifier(auth.ConsoleConfig{
-		Issuer:       env.String("OTTER_CONSOLE_ISSUER", ""),
-		Audience:     env.String("OTTER_CONSOLE_TOOL_ID", "dcim"),
-		RequiredACRs: acrs,
-		Leeway:       time.Duration(env.Int("OTTER_CONSOLE_LEEWAY_SECS", 30)) * time.Second,
-		JWKS:         jwks,
-		AllowDevACR:  env.Bool("OTTER_CONSOLE_DEV_ACR_ALLOWED", false),
-	})
-	if err != nil {
-		return nil, err
-	}
-	return &auth.ConsoleAuth{Log: log, Q: q, Verifier: v, Audit: q, UpstreamIssuer: upstream}, nil
 }

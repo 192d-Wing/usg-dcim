@@ -31,6 +31,10 @@ Run `make finch` from the repository root for the frontend.
 > ```bash
 > podman compose -f deploy/docker/docker-compose.yml --profile app up -d --build
 > ```
+>
+> The profile also starts the [LIR service and web app](#lir-service-and-web-app)
+> on `127.0.0.1:8002` and `127.0.0.1:8082`, for trying them out. Nothing uses them
+> yet, and you cannot sign in to the web app at that address.
 
 Access:
 - API: http://localhost:8000
@@ -251,6 +255,10 @@ Helm chart lives at `deploy/helm/dcim/`. Provides:
   `api` that points at the same pods
 - `otter-go-scheduler` (periodic jobs) Deployment + Service
 - `finch` (frontend) Deployment + Service
+- `lir` (LIR API) and `wren` (LIR web app) Deployments + Services +
+  PodDisruptionBudgets; they get no traffic yet, see
+  [LIR service and web app](#lir-service-and-web-app)
+- `lir-worker` (ARIN registration) Deployment, off by default
 - `heron` (telemetry ingest) Deployment + Service (mTLS terminated here)
 - `magpie` (alerts) and `beagle` (DNS probes) Deployments + Services
 - `badger` (site collector) Deployment, off by default
@@ -258,7 +266,8 @@ Helm chart lives at `deploy/helm/dcim/`. Provides:
 - Ingress with TLS
 - ServiceMonitors for Prometheus (`global.monitoring.serviceMonitor.enabled`,
   off by default)
-- NetworkPolicy restricting traffic to the application ports
+- NetworkPolicies restricting traffic to the application ports, with narrower
+  ones for `lir`, `lir-worker` and `wren`
 
 The chart does not deploy PostgreSQL or Redis. Provide both and set
 `global.postgresql.dsn` and `global.redis.dsn`. PostgreSQL needs the TimescaleDB
@@ -276,6 +285,124 @@ helm upgrade --install dcim deploy/helm/dcim \
 ```
 
 See `deploy/helm/dcim/values.yaml` for the full surface.
+
+> [!IMPORTANT]
+> Set your own `global.config.jwtSecret`, `global.config.collectorTokenSecret`
+> and database password before the first install. The values in the chart are
+> examples only.
+
+### LIR service and web app
+
+The chart runs `lir`, a separate LIR API, and `wren`, a new LIR web app. **No
+ingress path leads to them yet:** `otter-go` still serves `/api/v1/lir` and finch
+the LIR screens. A later release will switch traffic over; see
+[ARCHITECTURE.md](ARCHITECTURE.md#lir-service-and-web-app).
+
+Both are on by default, so the images `dcim-lir` and `dcim-wren` must be in your
+registry under the tag you deploy. To leave them out, set `lir.enabled=false` and
+`wren.enabled=false`.
+
+| Value | Default | Meaning |
+|---|---|---|
+| `lir.postgresql.dsn`, `lir.postgresql.existingSecret` | empty | Database login for `lir`. Empty uses `global.postgresql.dsn` |
+| `lir.postgresql.maxConns` | 5 | Connections per pod for requests; the readiness check uses one more |
+| `lir.allowFrom`, `wren.allowFrom` | `[]` | NetworkPolicy peers that may connect. `lir` always accepts `wren`; `wren` accepts nobody by default |
+| `lir.worker.*` | off | See [The ARIN worker](#the-arin-worker) |
+| `global.config.console.*` | mode `standalone` | Sign-in through usg-ops-console, for `otter-go` and `lir` together |
+| `global.config.console.lirToolId` | empty | The LIR app's tool id in the console. Set, `otter-go` accepts it on the five calls the app needs. **Leave empty for now**, see below |
+
+- `lir` needs `global.config.jwtSecret`, unless the console mode is `console`.
+  The chart refuses to render without it.
+- **Never expose `/t/lir/`.** That page is for the console gateway, which must set
+  the framing policy. The chart refuses ingress paths to `wren` other than `/lir`.
+- **Do not use the LIR app inside the console yet.** It does not notice when
+  another person signs in to the console; see the known limits in the
+  [wren README](../packages/wren/README.md#known-limits). Signing in to DCIM itself
+  through the console is not affected.
+
+To check `lir` after an upgrade, call it directly. It must answer 200:
+
+```bash
+kubectl -n dcim port-forward svc/dcim-lir 8002:8000
+curl -H "Authorization: Bearer <token>" http://localhost:8002/api/v1/lir/pools
+```
+
+#### Database connections
+
+At the defaults, `lir` adds up to 12 connections, 18 during a rolling update, and
+4 more with the ARIN worker. A pod that is still stopping can add up to 6 for a
+few seconds.
+
+`maxConns` applies only to a `postgres://` or `postgresql://` URL that does not
+set `pool_max_conns` itself. For a DSN from `existingSecret`, or one in the form
+`host=... user=...`, add `pool_max_conns` to the DSN. Otherwise each pod may open
+as many connections as its node has CPUs, and at least 4.
+
+#### Restricted database roles
+
+By default `lir` and `lir-worker` use the same database login as `otter-go`, which
+owns the tables. To give each only the rights it needs, create the roles
+`dcim_lir` and `dcim_lir_worker`. The chart never does this.
+
+1. After the migrations, as the table owner with the right to create roles, using
+   a `postgres://` DSN:
+
+   ```bash
+   psql "$DCIM_POSTGRES_DSN" -v ON_ERROR_STOP=1 -f packages/otter-go/db/roles/lir-role.sql
+   ```
+
+2. In `psql`, set the passwords with `\password dcim_lir` and
+   `\password dcim_lir_worker`.
+3. Put each DSN, with `pool_max_conns`, in a Secret under the key `dsn`. Name the
+   Secrets in `lir.postgresql.existingSecret` and
+   `lir.worker.postgresql.existingSecret`, and upgrade. If you later change only
+   the Secret, restart the pods.
+
+Run the script again after an upgrade that changes it. A warning means that a role
+can do more than the script says, although `psql` still reports success.
+
+#### The ARIN worker
+
+`lir-worker` registers and removes networks at ARIN for every queued allocation.
+Before you set `lir.worker.enabled=true`:
+
+- If an older worker (`otter-go-worker`) ever ran, first follow
+  [Upgrading from an older ARIN worker](lir.md#upgrading-from-an-older-arin-worker).
+  It stops the old worker and holds its unfinished submissions, so that they are
+  not sent twice. If one of its calls to ARIN ever failed while a key was set, or
+  you are not sure, use the key-exposure procedure in the description of
+  [PR 477](https://github.com/192d-Wing/usg-dcim/pull/477) instead. The
+  `dcim-otter-go` image no longer contains that worker.
+- Set `arin.regrws.endpoint` and the API key; see
+  [lir.md](lir.md#arin-reg-rws-feed-up). The default endpoint is ARIN's test
+  system; allocations sent there are not registered in production.
+- Look at the queue. The worker sends all of it, up to 10 rows every 30 seconds:
+
+  ```sql
+  SELECT arin_status, count(*) FROM lir_allocations
+  WHERE arin_status IN ('pending', 'failed', 'removing') GROUP BY 1;
+  ```
+
+- Set `lir.worker.egressCIDRs` to ARIN's networks. It is required while
+  `networkPolicy.enabled` is true.
+- For the first run, set `lir.worker.maxPerTick=1` and `lir.worker.tickSeconds=600`.
+  Turn the worker off again after the first row, as below, and check it at ARIN.
+
+The worker does nothing until `arin.regrws.enabled` is true in `system_settings`.
+Set that to `false`, and wait for the current round to finish (up to about 5
+minutes with the default settings), before you change the image tag, roll back or turn the worker off. A submission that is interrupted is
+held until someone checks it at ARIN.
+
+An upgrade does not restart the worker unless its own settings change. After you
+change its database login, restart it with
+`kubectl -n dcim rollout restart deploy/dcim-lir-worker`.
+
+#### Rolling back
+
+If the ARIN worker is on, turn off `arin.regrws.enabled` first, as above. Then run
+`helm history dcim` and name the revision: `helm rollback dcim <revision>`.
+Without a number, Helm goes back only one step, which can turn the worker on
+again. Never go back to an older `otter-go-worker`.
 
 ### Upgrading: scoped role mappings now apply
 
@@ -594,14 +721,14 @@ Common gotchas:
 
 - All container images must be mirrored to an internal registry. Set `global.image.registry` and `global.image.tag`; they apply to every component.
 - Collector binaries can be packaged as RPM/DEB for offline install.
-- Audit logs are configurable to ship to an external SIEM (Splunk, Elastic, Sentinel) via syslog or HTTP.
+- DCIM has no built-in export of audit logs to a SIEM. See [Audit log immutability + WORM export](#audit-log-immutability--worm-export) for exporting them yourself.
 
 ## Audit log immutability + WORM export
 
-- Migration `00050_audit_log_immutable` installs `BEFORE UPDATE` and `BEFORE DELETE` triggers on `audit_log`. Any attempt by the application (or any non-superuser connection) to modify or delete a row raises `42501 insufficient_privilege`. This is on by default; no operator action required to enable.
-- The triggers are tamper-evident at the DDL layer — disabling or dropping them requires superuser DDL, which `pg_audit` will capture if enabled on the cluster.
-- For WORM compliance (FedRAMP / IL5 / NIST 800-53 AU-9): pair the on-database immutability with a scheduled export to an external object store with object-lock retention (S3 + Glacier compliance mode, Azure Blob immutable storage, etc.). The pipeline lives outside the database — a cron job that `COPY (SELECT * FROM audit_log WHERE occurred_at >= last_export) TO STDOUT` and uploads to the immutable bucket.
-- Disaster recovery: the same export feeds the SIEM mention above, so audit data has at least two homes (the DB itself, plus the immutable store) and a tertiary if SIEM persistence is configured.
+- Migration `00050_audit_log_immutable` installs `BEFORE UPDATE` and `BEFORE DELETE` triggers on `audit_log`. An `UPDATE` or `DELETE` of a row raises `42501 insufficient_privilege`. This is on by default; no operator action required to enable.
+- The triggers do not bind the owner of the table or a superuser, and they do not cover `TRUNCATE`. The services sign in as the owner by default, so the triggers alone are not proof against tampering: also export the log, as below. `pg_audit` can record changes to the triggers if you enable it on the cluster.
+- For WORM compliance (FedRAMP / IL5 / NIST 800-53 AU-9): pair the triggers with a scheduled export that you set up to an external object store with object-lock retention (S3 + Glacier compliance mode, Azure Blob immutable storage, etc.). DCIM does not include this pipeline. It can be a cron job that `COPY (SELECT * FROM audit_log WHERE occurred_at >= last_export) TO STDOUT` and uploads to the immutable bucket.
+- Disaster recovery: with that export, audit data also survives the loss of the database. The same export can feed a SIEM.
 
 ## Per-org tenancy: identifying sites without an `organization_id`
 

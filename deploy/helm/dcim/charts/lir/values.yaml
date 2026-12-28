@@ -1,0 +1,98 @@
+# LIR service. It takes its image registry and tag, JWT secrets, OIDC
+# issuer and console settings from `global`, like otter-go, so the two
+# cannot drift apart.
+enabled: true
+replicaCount: 2
+
+# Disable on a single-node cluster, where it blocks drains.
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+service:
+  port: 8000   # wren calls this port
+
+# Who may connect when networkPolicy.enabled is true, besides this release's
+# wren, as a list of NetworkPolicy peers. The kubelet's probes and
+# `kubectl port-forward` always work. An ingress controller needs an entry
+# here before an ingress path may lead to lir:
+#   - namespaceSelector:
+#       matchLabels: { kubernetes.io/metadata.name: ingress-nginx }
+allowFrom: []
+
+resources:
+  requests: { cpu: 50m,  memory: 64Mi }
+  limits:   { cpu: 500m, memory: 256Mi }
+
+# Database access for the API. With both `dsn` and `existingSecret` empty it
+# uses global.postgresql.dsn. For the restricted role dcim_lir, first run
+# packages/otter-go/db/roles/lir-role.sql by hand; the chart never does.
+postgresql:
+  dsn: ""
+  # Name of a Secret that already holds the DSN, so it stays out of the
+  # Helm values. Takes precedence over `dsn`. Every `helm upgrade` restarts
+  # the pods; after changing the Secret alone, restart them yourself. Do so
+  # too if another tool applies the output of `helm template`.
+  existingSecret: ""
+  existingSecretKey: dsn
+  # Connections per pod for requests. /readyz has one more of its own, so a
+  # pod can use maxConns + 1: with 2 pods 12, and 18 during a rolling update.
+  # Only applied to a postgres:// or postgresql:// URL that does not set
+  # pool_max_conns itself. It is not applied to existingSecret or to a
+  # "host=... user=..." DSN: put pool_max_conns in those, or each pod may open
+  # as many connections as the node has CPUs (at least 4), and one more.
+  maxConns: 5
+
+# The ARIN worker. It registers and removes networks at ARIN for every
+# queued allocation.
+worker:
+  # If any older ARIN worker (otter-go-worker) ever ran, first follow
+  # "Upgrading from an older ARIN worker" in docs/lir.md, or, if a call to
+  # ARIN ever failed while a key was set, the key-exposure procedure in the
+  # description of https://github.com/192d-Wing/usg-dcim/pull/477. Both hold
+  # the submissions the old worker left unfinished, which would otherwise be
+  # sent again. The new worker is this chart's: image dcim-lir, command
+  # /lir-worker.
+  #
+  # Always one replica, replaced only after the old one has stopped.
+  enabled: false
+  tickSeconds: 30
+  maxPerTick: 10
+  # Networks the worker may reach on 443, meaning ARIN's Reg-RWS hosts.
+  # Required when networkPolicy.enabled is true: the worker's policy blocks
+  # everything else outside the cluster.
+  egressCIDRs: []
+  resources:
+    requests: { cpu: 25m,  memory: 32Mi }
+    limits:   { cpu: 200m, memory: 128Mi }
+  # As postgresql above, for the restricted role dcim_lir_worker. Falls back
+  # to global.postgresql.dsn, not to the API's DSN: the API's role cannot
+  # read the ARIN settings.
+  #
+  # `helm upgrade` does NOT restart the worker when only a DSN changed, here
+  # or in global.postgresql. Restart it yourself, but first set
+  # arin.regrws.enabled to false and wait for the tick to finish: a stop
+  # during a submission holds that allocation until a person has looked it
+  # up at ARIN.
+  postgresql:
+    dsn: ""
+    existingSecret: ""
+    existingSecretKey: dsn
+    maxConns: 4
+
+readinessProbe:
+  httpGet: { path: /readyz, port: http }
+  initialDelaySeconds: 5
+  periodSeconds: 10
+  timeoutSeconds: 3   # /readyz waits up to 2 s for the database
+livenessProbe:
+  httpGet: { path: /healthz, port: http }
+  initialDelaySeconds: 30
+  periodSeconds: 30
+
+# The uid and gid of the image's user. Merged over global.podSecurityContext.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532

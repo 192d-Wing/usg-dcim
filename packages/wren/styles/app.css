@@ -1,0 +1,109 @@
+/* Scan only our own sources; never the build output or tools. */
+@import "tailwindcss" source(none);
+@source "../src/**/*.rs";
+@source "../index.html";
+
+/*
+ * Design tokens. Each has a light and a dark value; color-scheme picks one.
+ * <html data-theme="light|dark"> forces a theme. Without the attribute the
+ * operating system decides. console-sdk sets the same attribute.
+ *
+ * A test in src/app.rs checks contrast in both themes: 4.5:1 for text, 3:1 for
+ * control borders and focus rings. Add new pairs there.
+ */
+:root {
+  color-scheme: light dark;
+
+  --wren-page: light-dark(#f5f7f8, #10171c);
+  --wren-raised: light-dark(#ffffff, #172026);
+  --wren-sunken: light-dark(#e9eef0, #0b1115);
+  --wren-line: light-dark(#d3dbdf, #2b3840);
+  --wren-control: light-dark(#74828b, #6d7f8a);
+  --wren-ink: light-dark(#16212a, #e4eaed);
+  --wren-muted: light-dark(#505f6a, #9dacb6);
+
+  --wren-accent: light-dark(#0b6e6e, #5cc4bf);
+  --wren-accent-hover: light-dark(#085757, #7ed6d1);
+  --wren-on-accent: light-dark(#ffffff, #06201f);
+  --wren-accent-soft: light-dark(#dcefee, #143b3b);
+
+  --wren-success: light-dark(#1c6b3c, #7ccb98);
+  --wren-success-soft: light-dark(#def1e4, #15331f);
+  --wren-warning: light-dark(#7a4f00, #e6b85c);
+  --wren-warning-soft: light-dark(#fbedcc, #3a2b0c);
+  --wren-danger: light-dark(#b3261e, #ff9d94);
+  --wren-danger-soft: light-dark(#fbe4e1, #45191a);
+  --wren-pending: light-dark(#4f4aa8, #b4b0f5);
+  --wren-pending-soft: light-dark(#e8e7f8, #2a2850);
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}
+
+/* The stock palette is removed: only the tokens above make colour utilities. */
+@theme inline {
+  --color-*: initial;
+  --color-page: var(--wren-page);
+  --color-raised: var(--wren-raised);
+  --color-sunken: var(--wren-sunken);
+  --color-line: var(--wren-line);
+  --color-control: var(--wren-control);
+  --color-ink: var(--wren-ink);
+  --color-muted: var(--wren-muted);
+  --color-accent: var(--wren-accent);
+  --color-accent-hover: var(--wren-accent-hover);
+  --color-on-accent: var(--wren-on-accent);
+  --color-accent-soft: var(--wren-accent-soft);
+  --color-success: var(--wren-success);
+  --color-success-soft: var(--wren-success-soft);
+  --color-warning: var(--wren-warning);
+  --color-warning-soft: var(--wren-warning-soft);
+  --color-danger: var(--wren-danger);
+  --color-danger-soft: var(--wren-danger-soft);
+  --color-pending: var(--wren-pending);
+  --color-pending-soft: var(--wren-pending-soft);
+
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", "Segoe UI Mono", Menlo, Consolas, monospace;
+}
+
+@layer base {
+  body {
+    @apply bg-page font-sans text-sm text-ink;
+  }
+  :focus-visible {
+    outline: 2px solid var(--wren-accent);
+    outline-offset: 2px;
+  }
+  /* Focused by script after navigation; it is not a control. */
+  main:focus {
+    outline: none;
+  }
+  dialog::backdrop {
+    background: rgb(0 0 0 / 0.5);
+  }
+  .boot {
+    @apply p-6 text-muted;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    ::before,
+    ::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
+/* An address block, the main object on every screen: "10.4.0.0/20". */
+@utility prefix {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  overflow-wrap: break-word;
+}
