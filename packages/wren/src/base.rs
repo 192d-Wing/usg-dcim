@@ -45,7 +45,7 @@ impl Base {
     /// Same-origin URL for an API path such as `/api/v1/lir/pools`. The
     /// standalone API is at the origin root, not under `/lir`.
     pub fn api(self, path: &str) -> String {
-        debug_assert!(path.starts_with("/api/"), "not an API path: {path}");
+        debug_assert!(path.starts_with("/api/"), "not an API path");
         match self {
             Self::Standalone => path.to_owned(),
             Self::Embedded => format!("{EMBEDDED}{path}"),
