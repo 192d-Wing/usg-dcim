@@ -733,7 +733,7 @@ export function flows(modes, services = inMemory) {
   flow('a long list has pages', async ({ as, start }) => {
     await start({ many: 387 });
     const { ui, done } = await as('operator', '/requests');
-    const asked = () => state.log.filter((r) => /^\/api\/v1\/lir\/requests\?limit=200/.test(r.path)).map((r) => r.path.split('?')[1]);
+    const asked = () => state.log.filter((r) => r.path.startsWith('/api/v1/lir/requests?limit=200')).map((r) => r.path.split('?')[1]);
     const usable = async () => {
       const names = [];
       for (const b of await pages(ui).getByRole('button').all()) if (await b.isEnabled()) names.push(await b.innerText());

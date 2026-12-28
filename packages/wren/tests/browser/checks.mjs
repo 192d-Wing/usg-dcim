@@ -293,7 +293,7 @@ const checks = {
     assert.equal(asked, 1);
     await app.getByRole('button', { name: 'Submit', exact: true }).click();
     await app.getByText('submitted cancelled').waitFor();
-    const [written] = state.log.filter((r) => r.method === 'POST');
+    const written = state.log.find((r) => r.method === 'POST');
     assert.equal(written.csrf, '1');
     assert.ok(state.log.filter((r) => r.method === 'GET').every((r) => !r.csrf));
     assert.deepEqual(await storage(page.frames()[1]), {});
