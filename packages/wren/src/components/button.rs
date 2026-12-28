@@ -68,7 +68,7 @@ pub fn Button(p: &ButtonProps) -> Html {
         <button
             type={if p.submit { "submit" } else { "button" }}
             class={classes!(
-                "inline-flex", "whitespace-nowrap", "items-center", "justify-center", "gap-1.5", "rounded", "border",
+                "inline-flex", "whitespace-nowrap", "in-[td]:whitespace-normal", "items-center", "justify-center", "gap-1.5", "rounded", "border",
                 "disabled:cursor-not-allowed", "disabled:opacity-50", "aria-disabled:cursor-progress",
                 "aria-disabled:opacity-70", size, look
             )}
