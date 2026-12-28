@@ -600,18 +600,24 @@ func leadingNetHandle(body []byte) (string, bool) {
 			}
 			inNet = true
 		case el.Name.Local == "handle":
-			var handle string
-			if dec.DecodeElement(&handle, &el) != nil {
-				return "", false
-			}
-			handle = strings.TrimSpace(handle)
-			return handle, handle != ""
+			return elementText(dec, &el)
 		default:
 			if dec.Skip() != nil {
 				return "", false
 			}
 		}
 	}
+}
+
+// elementText reads the trimmed text of the element el has just opened.
+// It reports false when the text is empty or the element is cut off.
+func elementText(dec *xml.Decoder, el *xml.StartElement) (string, bool) {
+	var text string
+	if dec.DecodeElement(&text, el) != nil {
+		return "", false
+	}
+	text = strings.TrimSpace(text)
+	return text, text != ""
 }
 
 // parsePrefixRange turns "10.0.0.0/24" into the start address, end
