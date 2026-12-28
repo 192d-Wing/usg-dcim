@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -27,6 +28,7 @@ type fakeQ struct {
 	supernets   map[uuid.UUID]dbq.GetSupernetForLirAttachRow
 	requests    map[uuid.UUID]dbq.LirRequest
 	allocations map[uuid.UUID]dbq.LirAllocation
+	beforeReset func()
 	// carver inputs, keyed by pool_id
 	carveSources   map[uuid.UUID][]dbq.ListPoolSupernetsForCarveRow
 	carveAllocated map[uuid.UUID][]dbq.ListAllocatedPrefixesInPoolRow
@@ -147,14 +149,27 @@ func (f *fakeQ) CountAllocationsForPoolSupernet(_ context.Context, id uuid.UUID)
 // with a net_handle (remove-direction failures) reset to
 // 'removing'; rows without a handle reset to 'pending'. Earlier
 // fake always wrote 'pending' which masked the orphan bug
-// reported in code-review finding #4.
-func (f *fakeQ) ResetArinJobForRetry(_ context.Context, id uuid.UUID) error {
+// reported in code-review finding #4. beforeReset lets a test change
+// the row between the handler's read and the reset.
+func (f *fakeQ) ResetArinJobForRetry(_ context.Context, arg dbq.ResetArinJobForRetryParams) (int64, error) {
+	id := arg.ID
+	if f.beforeReset != nil {
+		f.beforeReset()
+	}
 	a, ok := f.allocations[id]
 	if !ok {
-		return nil
+		return 0, nil
 	}
 	if a.ArinStatus != "failed" && a.ArinStatus != "none" {
-		return nil
+		return 0, nil
+	}
+	if a.Status == "returned" && a.ArinNetHandle == nil {
+		return 0, nil
+	}
+	if a.ArinStatus != arg.SeenStatus || a.ArinAttempts != arg.SeenAttempts ||
+		!reflect.DeepEqual(a.ArinNetHandle, arg.SeenNetHandle) ||
+		!reflect.DeepEqual(a.ArinLastAttemptAt, arg.SeenLastAttemptAt) {
+		return 0, nil
 	}
 	if a.ArinNetHandle == nil {
 		a.ArinStatus = "pending"
@@ -165,7 +180,7 @@ func (f *fakeQ) ResetArinJobForRetry(_ context.Context, id uuid.UUID) error {
 	a.ArinLastAttemptAt = nil
 	a.ArinLastError = nil
 	f.allocations[id] = a
-	return nil
+	return 1, nil
 }
 
 // RequestReturnLirAllocation mirrors the SQL WHERE status='active'

@@ -789,7 +789,8 @@ type Querier interface {
 	// Job eligibility:
 	//   * arin_status='pending'         → never tried, claim immediately
 	//   * arin_status='failed' AND      → retry per backoff schedule
-	//     arin_attempts < $max AND      → cap at 5 attempts total
+	//     arin_attempts < $max AND      → cap at 5 attempts total; a held
+	//                                     row is set straight to the cap
 	//     arin_last_attempt_at + b < NOW
 	// Excluded:
 	//   * pool's arin_parent_net_handle IS NULL (LIR-internal pool, no
@@ -797,6 +798,8 @@ type Querier interface {
 	//   * allocation already has arin_net_handle (already registered;
 	//     a 'failed' row with a handle means the removal failed, which
 	//     is phase 6)
+	//   * allocation has been returned: its range may already belong to
+	//     another tenant. StopReturnedArinSubmits closes these rows
 	//
 	// Concurrency: FOR UPDATE OF a SKIP LOCKED inside the worker's
 	// transaction means two worker pods running concurrently get
@@ -1541,6 +1544,11 @@ type Querier interface {
 	// once arin_attempts < max AND the backoff interval elapses; once
 	// arin_attempts hits the max the row sits in 'failed' indefinitely
 	// and only the manual retry endpoint can reset it.
+	//
+	// min_attempts holds a row that must not be sent again (ARIN rejected
+	// it, or may already have accepted it): the worker passes the max, so
+	// the claim queries skip the row at once. arin_attempts is then not a
+	// true count; the worker log has the real attempt number. 0 = no hold.
 	MarkArinFailed(ctx context.Context, arg MarkArinFailedParams) error
 	// Records a successful ARIN reassignment. arin_attempts still bumps
 	// so the row carries a true success count for ops dashboards.
@@ -1620,8 +1628,14 @@ type Querier interface {
 	//
 	// Refuses if the allocation is already 'registered' or in-flight
 	// ('pending'/'removing') — that case isn't a retry; the worker
-	// is either already handling it or it succeeded.
-	ResetArinJobForRetry(ctx context.Context, id uuid.UUID) error
+	// is either already handling it or it succeeded. Also refuses a
+	// returned allocation without a handle: there is nothing to register.
+	//
+	// Resets only the state the caller read (the seen_* arguments); 0 rows
+	// means it changed. A row stays 'failed' while the worker retries it,
+	// so this statement can wait for the worker's row lock and then find a
+	// hold that nobody has read yet.
+	ResetArinJobForRetry(ctx context.Context, arg ResetArinJobForRetryParams) (int64, error)
 	// Inverse of SoftDeleteDhcpScope. Returns the row (or pgx.ErrNoRows
 	// if the scope is missing OR already restored — the handler reads
 	// the row first to disambiguate "missing" vs "already-live", so the
@@ -1727,6 +1741,13 @@ type Querier interface {
 	// soft-deleted rows still satisfy any inbound FK that referenced
 	// them.
 	SoftDeleteDhcpScope(ctx context.Context, id uuid.UUID) error
+	// Confirming a return leaves an unfinished submission as it is, and the
+	// claim above skips it, so without this it would show as pending for
+	// good. Marks up to 100 such rows as failed at max_attempts, with the
+	// reason, keeping the previous error. Rows already at max_attempts keep
+	// their own explanation. SKIP LOCKED leaves a row that is being
+	// submitted right now to its worker.
+	StopReturnedArinSubmits(ctx context.Context, maxAttempts int32) (int64, error)
 	// Atomic draft → submitted. Matches only draft rows so a double-submit or a
 	// submit of an already-decided row leaves zero rows → handler returns 409.
 	SubmitNicRegistration(ctx context.Context, id uuid.UUID) (NicRegistration, error)

@@ -8,11 +8,16 @@
 // (POST /lir/allocations/{id}/arin/retry) can reset it.
 //
 // Backoff intervals are *between* attempts:
-//   after attempt 1 fails → wait 1m   before attempt 2
-//   after attempt 2 fails → wait 5m   before attempt 3
-//   after attempt 3 fails → wait 30m  before attempt 4
-//   after attempt 4 fails → wait 2h   before attempt 5
-//   after attempt 5 fails → permanent (no more auto-retries)
+//
+//	after attempt 1 fails → wait 1m   before attempt 2
+//	after attempt 2 fails → wait 5m   before attempt 3
+//	after attempt 3 fails → wait 30m  before attempt 4
+//	after attempt 4 fails → wait 2h   before attempt 5
+//	after attempt 5 fails → permanent (no more auto-retries)
+//
+// Only ErrTransient and ErrConfig failures follow this schedule. Any
+// other failure holds the row at once, by setting arin_attempts to
+// MaxAttempts.
 package arin
 
 import "time"

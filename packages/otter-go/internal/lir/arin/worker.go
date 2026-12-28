@@ -5,11 +5,11 @@
 // the tx aborts, so the next tick picks the row up again.
 //
 // Per-tick flow:
-//   1. Load Config from system_settings. If !Enabled, sleep.
-//   2. In a loop (capped at maxPerTick): begin tx, claim one job,
-//      call ARIN, update status, commit. Stop when no row is
-//      claimable.
-//   3. Sleep until the next ticker fire.
+//  1. Load Config from system_settings. If !Enabled, sleep.
+//  2. In a loop (capped at maxPerTick): begin tx, claim one job,
+//     call ARIN, update status, commit. Stop when no row is
+//     claimable.
+//  3. Sleep until the next ticker fire.
 //
 // Tests bypass the tx machinery by calling ProcessOne directly with
 // a fake JobQuerier. The Run loop only matters in production.
@@ -128,6 +128,10 @@ func (w *Worker) tick(ctx context.Context) {
 		w.Log.Debug("arin_worker_disabled_skipping_tick")
 		return
 	}
+	if err := w.stopReturned(ctx); err != nil {
+		w.Log.Error("arin_worker_tick_error", "direction", "submit", "err", err)
+		return
+	}
 	client := w.NewClient(cfg)
 	// Drain the submit queue first, then the remove queue, sharing a
 	// single processed counter against MaxPerTick. (Earlier shape used
@@ -159,6 +163,18 @@ func (w *Worker) tick(ctx context.Context) {
 	}
 }
 
+// stopReturned closes submissions whose allocation was returned before
+// they finished; the submit claim skips those.
+func (w *Worker) stopReturned(ctx context.Context) error {
+	return pgx.BeginTxFunc(ctx, w.Pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		n, err := dbq.New(tx).StopReturnedArinSubmits(ctx, MaxAttempts)
+		if n > 0 {
+			w.Log.Warn("arin_submit_stopped_for_returned", "rows", n)
+		}
+		return err
+	})
+}
+
 // processOneTxWrapped opens a tx, builds a Querier scoped to it, and
 // delegates to ProcessOne. Returns (more, err) — more=true when a
 // job was processed (caller may immediately try another); false
@@ -177,7 +193,9 @@ func (w *Worker) processOneTxWrapped(ctx context.Context, client SubmitClient) (
 	if err != nil {
 		return more, err
 	}
-	return more, tx.Commit(ctx)
+	dbCtx, cancel := recordCtx(ctx)
+	defer cancel()
+	return more, tx.Commit(dbCtx)
 }
 
 // processOneRemoveTxWrapped is the remove-direction sibling of
@@ -195,7 +213,29 @@ func (w *Worker) processOneRemoveTxWrapped(ctx context.Context, client RemoveCli
 	if err != nil {
 		return more, err
 	}
-	return more, tx.Commit(ctx)
+	dbCtx, cancel := recordCtx(ctx)
+	defer cancel()
+	return more, tx.Commit(dbCtx)
+}
+
+// recordTimeout bounds the writes that record an ARIN outcome.
+const recordTimeout = 10 * time.Second
+
+// recordCtx outlives ctx for a moment. Shutdown cancels ctx, often in
+// the middle of an ARIN call; if the outcome were lost with it, the row
+// would be submitted again after the restart.
+func recordCtx(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
+}
+
+// failedParams records a failure. Holding a row raises arin_attempts to
+// MaxAttempts, so the claim queries skip it until a manual retry.
+func failedParams(id uuid.UUID, callErr error, hold bool) dbq.MarkArinFailedParams {
+	p := dbq.MarkArinFailedParams{ID: id, Error: callErr.Error()}
+	if hold {
+		p.MinAttempts = MaxAttempts
+	}
+	return p
 }
 
 // ProcessOne does the actual job work: claim one row, call ARIN,
@@ -215,15 +255,17 @@ func (w *Worker) ProcessOne(ctx context.Context, q JobQuerier, client SubmitClie
 		return false, err
 	}
 	result, callErr := client.SubmitReassignDetailed(ctx, job)
+	dbCtx, cancel := recordCtx(ctx)
+	defer cancel()
 	if callErr != nil {
+		class, hold := failureClass(callErr)
 		w.Log.Warn("arin_submit_failed",
 			"allocation_id", job.AllocationID.String(),
 			"attempt", job.ArinAttempts+1,
-			"transient", errors.Is(callErr, ErrTransient),
+			"class", class,
+			"held", hold,
 			"err", callErr.Error())
-		if mErr := q.MarkArinFailed(ctx, dbq.MarkArinFailedParams{
-			ID: job.AllocationID, Error: callErr.Error(),
-		}); mErr != nil {
+		if mErr := q.MarkArinFailed(dbCtx, failedParams(job.AllocationID, callErr, hold)); mErr != nil {
 			return true, mErr
 		}
 		return true, nil
@@ -231,7 +273,7 @@ func (w *Worker) ProcessOne(ctx context.Context, q JobQuerier, client SubmitClie
 	w.Log.Info("arin_submit_registered",
 		"allocation_id", job.AllocationID.String(),
 		"net_handle", result.NetHandle)
-	if mErr := q.MarkArinRegistered(ctx, dbq.MarkArinRegisteredParams{
+	if mErr := q.MarkArinRegistered(dbCtx, dbq.MarkArinRegisteredParams{
 		ID: job.AllocationID, NetHandle: result.NetHandle,
 	}); mErr != nil {
 		return true, mErr
@@ -242,9 +284,8 @@ func (w *Worker) ProcessOne(ctx context.Context, q JobQuerier, client SubmitClie
 // ProcessOneRemove is the deassignment-direction sibling of
 // ProcessOne. Same shape; calls RemoveReassignment and dispatches
 // to MarkArinRemoved (success) or MarkArinFailed (any error). The
-// underlying *Client classifies transient vs permanent — the
-// worker just records the error string; the SQL backoff CASE keeps
-// the cadence aligned with the submit direction.
+// error's class decides between a hold and the backoff, as in the
+// submit direction.
 func (w *Worker) ProcessOneRemove(ctx context.Context, q RemoveJobQuerier, client RemoveClient) (bool, error) {
 	job, err := q.ClaimNextArinRemoveJob(ctx, MaxAttempts)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -254,15 +295,17 @@ func (w *Worker) ProcessOneRemove(ctx context.Context, q RemoveJobQuerier, clien
 		return false, err
 	}
 	callErr := client.RemoveReassignment(ctx, job.ParentNetHandle, job.NetHandle)
+	dbCtx, cancel := recordCtx(ctx)
+	defer cancel()
 	if callErr != nil {
+		class, hold := failureClass(callErr)
 		w.Log.Warn("arin_remove_failed",
 			"allocation_id", job.AllocationID.String(),
 			"attempt", job.ArinAttempts+1,
-			"transient", errors.Is(callErr, ErrTransient),
+			"class", class,
+			"held", hold,
 			"err", callErr.Error())
-		if mErr := q.MarkArinFailed(ctx, dbq.MarkArinFailedParams{
-			ID: job.AllocationID, Error: callErr.Error(),
-		}); mErr != nil {
+		if mErr := q.MarkArinFailed(dbCtx, failedParams(job.AllocationID, callErr, hold)); mErr != nil {
 			return true, mErr
 		}
 		return true, nil
@@ -270,7 +313,7 @@ func (w *Worker) ProcessOneRemove(ctx context.Context, q RemoveJobQuerier, clien
 	w.Log.Info("arin_remove_succeeded",
 		"allocation_id", job.AllocationID.String(),
 		"net_handle", job.NetHandle)
-	if mErr := q.MarkArinRemoved(ctx, job.AllocationID); mErr != nil {
+	if mErr := q.MarkArinRemoved(dbCtx, job.AllocationID); mErr != nil {
 		return true, mErr
 	}
 	return true, nil

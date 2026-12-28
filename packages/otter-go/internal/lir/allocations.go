@@ -20,9 +20,9 @@ const msgAllocationNotFound = "lir allocation not found"
 
 type listAllocationsResponse struct {
 	Items  []dbq.ListLirAllocationsRow `json:"items"`
-	Total  int64               `json:"total"`
-	Limit  int32               `json:"limit"`
-	Offset int32               `json:"offset"`
+	Total  int64                       `json:"total"`
+	Limit  int32                       `json:"limit"`
+	Offset int32                       `json:"offset"`
 }
 
 func (h *Handler) listAllocations(w http.ResponseWriter, r *http.Request) {
@@ -84,7 +84,10 @@ func (h *Handler) getAllocation(w http.ResponseWriter, r *http.Request) {
 // retryAllocationArin resets a stuck ARIN row so the worker can have
 // another go. The SQL refuses anything but arin_status IN ('failed',
 // 'none') — already-registered rows are 409 (use the deassign flow,
-// phase 6); pending/removing rows would race with the worker.
+// phase 6); pending/removing rows would race with the worker. It also
+// resets only the state read here: the worker may be retrying the row
+// right now and finish with a hold ("check ARIN before retrying") that
+// must be read before anyone overrides it.
 func (h *Handler) retryAllocationArin(w http.ResponseWriter, r *http.Request) {
 	p, _ := auth.From(r.Context())
 	id, ok := parseUUIDParam(w, r, "id")
@@ -105,8 +108,22 @@ func (h *Handler) retryAllocationArin(w http.ResponseWriter, r *http.Request) {
 			"allocation arin_status must be 'failed' or 'none' to retry")
 		return
 	}
-	if err := h.Q.ResetArinJobForRetry(r.Context(), id); err != nil {
+	if alloc.Status == "returned" && alloc.ArinNetHandle == nil {
+		httpx.Error(w, http.StatusConflict,
+			"allocation was returned before ARIN registered it; there is nothing to retry")
+		return
+	}
+	reset, err := h.Q.ResetArinJobForRetry(r.Context(), dbq.ResetArinJobForRetryParams{
+		ID: id, SeenStatus: alloc.ArinStatus, SeenAttempts: alloc.ArinAttempts,
+		SeenNetHandle: alloc.ArinNetHandle, SeenLastAttemptAt: alloc.ArinLastAttemptAt,
+	})
+	if err != nil {
 		mapErr(w, err, "")
+		return
+	}
+	if reset == 0 {
+		httpx.Error(w, http.StatusConflict,
+			"allocation changed while the retry was being queued; reload it and read arin_last_error before retrying")
 		return
 	}
 	audit.Record(r.Context(), h.Audit, nil, audit.Event{

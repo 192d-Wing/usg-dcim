@@ -4,7 +4,10 @@ package lir
 
 import (
 	"net/http"
+	"reflect"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -149,5 +152,63 @@ func TestArinRetry_NoneStatusAlsoResets(t *testing.T) {
 	}
 	if f.allocations[allocID].ArinStatus != "pending" {
 		t.Errorf("status not flipped: %s", f.allocations[allocID].ArinStatus)
+	}
+}
+
+// The worker can finish an attempt between the handler's read and the
+// reset. Whatever it recorded must survive, above all a hold that says
+// to check ARIN first.
+func TestArinRetry_ChangedSinceReadIs409(t *testing.T) {
+	held := "check ARIN before retrying"
+	now := time.Now()
+	handle := "NET-OK-1"
+	for name, change := range map[string]func(*dbq.LirAllocation){
+		"held":            func(a *dbq.LirAllocation) { a.ArinAttempts, a.ArinLastError = 5, &held },
+		"attempted again": func(a *dbq.LirAllocation) { a.ArinLastAttemptAt = &now },
+		"handle recorded": func(a *dbq.LirAllocation) { a.ArinNetHandle = &handle },
+		"registered":      func(a *dbq.LirAllocation) { a.ArinStatus = "registered" },
+		"returned":        func(a *dbq.LirAllocation) { a.Status = "returned" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFake()
+			id := uuid.New()
+			before := now.Add(-time.Hour)
+			row := dbq.LirAllocation{ID: id, OrganizationID: uuid.New(), Status: "active",
+				ArinStatus: "failed", ArinAttempts: 1, ArinLastAttemptAt: &before}
+			f.allocations = map[uuid.UUID]dbq.LirAllocation{id: row}
+			change(&row)
+			f.beforeReset = func() { f.allocations[id] = row }
+			rec := do(t, mountWith(f, globalPrincipal()), "POST", "/lir/allocations/"+id.String()+"/arin/retry", nil)
+			if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "changed") {
+				t.Errorf("got %d body=%s, want 409", rec.Code, rec.Body.String())
+			}
+			if !reflect.DeepEqual(f.allocations[id], row) {
+				t.Errorf("row was reset: %+v", f.allocations[id])
+			}
+		})
+	}
+}
+
+func TestArinRetry_ReturnedAllocation(t *testing.T) {
+	handle := "NET-OK-1"
+	for name, tc := range map[string]struct {
+		handle *string
+		code   int
+	}{
+		"never registered": {nil, http.StatusConflict},
+		"removal failed":   {&handle, http.StatusOK},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFake()
+			id := uuid.New()
+			f.allocations = map[uuid.UUID]dbq.LirAllocation{id: {
+				ID: id, OrganizationID: uuid.New(), Status: "returned",
+				ArinStatus: "failed", ArinAttempts: 5, ArinNetHandle: tc.handle,
+			}}
+			rec := do(t, mountWith(f, globalPrincipal()), "POST", "/lir/allocations/"+id.String()+"/arin/retry", nil)
+			if rec.Code != tc.code {
+				t.Errorf("got %d body=%s, want %d", rec.Code, rec.Body.String(), tc.code)
+			}
+		})
 	}
 }

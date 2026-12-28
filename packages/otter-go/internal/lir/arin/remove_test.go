@@ -17,18 +17,18 @@ import (
 
 // ---- RemoveReassignment guards ----
 
-func TestRemove_DisabledIsPermanent(t *testing.T) {
+func TestRemove_DisabledIsConfig(t *testing.T) {
 	c := NewClient(Config{Enabled: false, APIKey: "k"}, nil)
 	err := c.RemoveReassignment(t.Context(), "NET-PARENT", "NET-CHILD")
-	if !errors.Is(err, ErrPermanent) {
+	if !errors.Is(err, ErrConfig) {
 		t.Errorf("got %v", err)
 	}
 }
 
-func TestRemove_MissingAPIKeyIsPermanent(t *testing.T) {
+func TestRemove_MissingAPIKeyIsConfig(t *testing.T) {
 	c := NewClient(Config{Enabled: true, APIKey: ""}, nil)
 	err := c.RemoveReassignment(t.Context(), "NET-PARENT", "NET-CHILD")
-	if !errors.Is(err, ErrPermanent) {
+	if !errors.Is(err, ErrConfig) {
 		t.Errorf("got %v", err)
 	}
 }
@@ -46,13 +46,13 @@ func TestRemove_EmptyNetHandleIsPermanent(t *testing.T) {
 // ---- classifyRemoveResponse ----
 
 func TestRemoveClassify_2xxIsNil(t *testing.T) {
-	if err := classifyRemoveResponse(200, []byte("")); err != nil {
+	if err := new(Client).classifyRemoveResponse(200, []byte("")); err != nil {
 		t.Errorf("got %v", err)
 	}
 }
 
 func TestRemoveClassify_5xxIsTransient(t *testing.T) {
-	err := classifyRemoveResponse(503, []byte("upstream down"))
+	err := new(Client).classifyRemoveResponse(503, []byte("upstream down"))
 	if !errors.Is(err, ErrTransient) {
 		t.Errorf("got %v", err)
 	}
@@ -62,7 +62,7 @@ func TestRemoveClassify_4xxIsPermanent(t *testing.T) {
 	// 400 stands in for a bona-fide permanent 4xx (bad auth, bad
 	// payload). 404 is excluded — that's the DELETE idempotency case
 	// and is tested separately below.
-	err := classifyRemoveResponse(400, []byte("malformed request"))
+	err := new(Client).classifyRemoveResponse(400, []byte("malformed request"))
 	if !errors.Is(err, ErrPermanent) {
 		t.Errorf("got %v", err)
 	}
@@ -74,14 +74,14 @@ func TestRemoveClassify_4xxIsPermanent(t *testing.T) {
 // ErrPermanent, so a worker retry after a local-tx-commit failure
 // would burn the row's retry cap.
 func TestRemoveClassify_404IsIdempotentSuccess(t *testing.T) {
-	if err := classifyRemoveResponse(404, []byte("Net not found")); err != nil {
+	if err := new(Client).classifyRemoveResponse(404, []byte("Net not found")); err != nil {
 		t.Errorf("404 on remove should be success (nil), got %v", err)
 	}
 }
 
 // Pins post-review fix #8: 429 throttling is transient on remove too.
 func TestRemoveClassify_429IsTransient(t *testing.T) {
-	err := classifyRemoveResponse(429, []byte("Rate limit exceeded"))
+	err := new(Client).classifyRemoveResponse(429, []byte("Rate limit exceeded"))
 	if !errors.Is(err, ErrTransient) {
 		t.Errorf("429 should be transient, got %v", err)
 	}
@@ -90,9 +90,9 @@ func TestRemoveClassify_429IsTransient(t *testing.T) {
 // ---- ProcessOneRemove ----
 
 type fakeRemoveJobQ struct {
-	jobs     []dbq.ClaimNextArinRemoveJobRow
-	removed  []uuid.UUID
-	failed   []dbq.MarkArinFailedParams
+	jobs    []dbq.ClaimNextArinRemoveJobRow
+	removed []uuid.UUID
+	failed  []dbq.MarkArinFailedParams
 }
 
 func (f *fakeRemoveJobQ) ClaimNextArinRemoveJob(_ context.Context, _ int32) (dbq.ClaimNextArinRemoveJobRow, error) {

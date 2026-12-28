@@ -8,6 +8,7 @@ package dbq
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -34,6 +35,7 @@ JOIN organizations  o ON o.id = a.organization_id
 JOIN lir_pools      p ON p.id = a.pool_id
 WHERE p.arin_parent_net_handle IS NOT NULL
   AND a.arin_net_handle IS NULL
+  AND a.status <> 'returned'
   AND (
         a.arin_status = 'pending'
         OR (
@@ -157,7 +159,8 @@ WHERE key = $1
 // Job eligibility:
 //   - arin_status='pending'         → never tried, claim immediately
 //   - arin_status='failed' AND      → retry per backoff schedule
-//     arin_attempts < $max AND      → cap at 5 attempts total
+//     arin_attempts < $max AND      → cap at 5 attempts total; a held
+//     row is set straight to the cap
 //     arin_last_attempt_at + b < NOW
 //
 // Excluded:
@@ -166,6 +169,8 @@ WHERE key = $1
 //   - allocation already has arin_net_handle (already registered;
 //     a 'failed' row with a handle means the removal failed, which
 //     is phase 6)
+//   - allocation has been returned: its range may already belong to
+//     another tenant. StopReturnedArinSubmits closes these rows
 //
 // Concurrency: FOR UPDATE OF a SKIP LOCKED inside the worker's
 // transaction means two worker pods running concurrently get
@@ -211,24 +216,30 @@ func (q *Queries) GetSystemSettings(ctx context.Context, keys []string) ([]Syste
 const markArinFailed = `-- name: MarkArinFailed :exec
 UPDATE lir_allocations
 SET arin_status        = 'failed',
-    arin_attempts      = arin_attempts + 1,
+    arin_attempts      = GREATEST(arin_attempts + 1, $1::int),
     arin_last_attempt_at = NOW(),
-    arin_last_error    = $1::text,
+    arin_last_error    = $2::text,
     updated_at         = NOW()
-WHERE id = $2
+WHERE id = $3
 `
 
 type MarkArinFailedParams struct {
-	Error string    `json:"error"`
-	ID    uuid.UUID `json:"id"`
+	MinAttempts int32     `json:"min_attempts"`
+	Error       string    `json:"error"`
+	ID          uuid.UUID `json:"id"`
 }
 
 // Records a failed attempt. The next claim picks the row up again
 // once arin_attempts < max AND the backoff interval elapses; once
 // arin_attempts hits the max the row sits in 'failed' indefinitely
 // and only the manual retry endpoint can reset it.
+//
+// min_attempts holds a row that must not be sent again (ARIN rejected
+// it, or may already have accepted it): the worker passes the max, so
+// the claim queries skip the row at once. arin_attempts is then not a
+// true count; the worker log has the real attempt number. 0 = no hold.
 func (q *Queries) MarkArinFailed(ctx context.Context, arg MarkArinFailedParams) error {
-	_, err := q.db.Exec(ctx, markArinFailed, arg.Error, arg.ID)
+	_, err := q.db.Exec(ctx, markArinFailed, arg.MinAttempts, arg.Error, arg.ID)
 	return err
 }
 
@@ -255,7 +266,7 @@ func (q *Queries) MarkArinRegistered(ctx context.Context, arg MarkArinRegistered
 	return err
 }
 
-const resetArinJobForRetry = `-- name: ResetArinJobForRetry :exec
+const resetArinJobForRetry = `-- name: ResetArinJobForRetry :execrows
 UPDATE lir_allocations
 SET arin_status        = CASE
         WHEN arin_net_handle IS NULL THEN 'pending'
@@ -265,8 +276,22 @@ SET arin_status        = CASE
     arin_last_attempt_at = NULL,
     arin_last_error    = NULL,
     updated_at         = NOW()
-WHERE id = $1 AND arin_status IN ('failed', 'none')
+WHERE id = $1
+  AND arin_status IN ('failed', 'none')
+  AND (status <> 'returned' OR arin_net_handle IS NOT NULL)
+  AND arin_status   = $2::text
+  AND arin_attempts = $3::int
+  AND arin_net_handle      IS NOT DISTINCT FROM $4::text
+  AND arin_last_attempt_at IS NOT DISTINCT FROM $5::timestamptz
 `
+
+type ResetArinJobForRetryParams struct {
+	ID                uuid.UUID  `json:"id"`
+	SeenStatus        string     `json:"seen_status"`
+	SeenAttempts      int32      `json:"seen_attempts"`
+	SeenNetHandle     *string    `json:"seen_net_handle"`
+	SeenLastAttemptAt *time.Time `json:"seen_last_attempt_at"`
+}
 
 // Operator-triggered retry. Routes by direction (inferred from
 // arin_net_handle): rows with no handle were submit failures and
@@ -279,10 +304,60 @@ WHERE id = $1 AND arin_status IN ('failed', 'none')
 //
 // Refuses if the allocation is already 'registered' or in-flight
 // ('pending'/'removing') — that case isn't a retry; the worker
-// is either already handling it or it succeeded.
-func (q *Queries) ResetArinJobForRetry(ctx context.Context, id uuid.UUID) error {
-	_, err := q.db.Exec(ctx, resetArinJobForRetry, id)
-	return err
+// is either already handling it or it succeeded. Also refuses a
+// returned allocation without a handle: there is nothing to register.
+//
+// Resets only the state the caller read (the seen_* arguments); 0 rows
+// means it changed. A row stays 'failed' while the worker retries it,
+// so this statement can wait for the worker's row lock and then find a
+// hold that nobody has read yet.
+func (q *Queries) ResetArinJobForRetry(ctx context.Context, arg ResetArinJobForRetryParams) (int64, error) {
+	result, err := q.db.Exec(ctx, resetArinJobForRetry,
+		arg.ID,
+		arg.SeenStatus,
+		arg.SeenAttempts,
+		arg.SeenNetHandle,
+		arg.SeenLastAttemptAt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const stopReturnedArinSubmits = `-- name: StopReturnedArinSubmits :execrows
+UPDATE lir_allocations
+SET arin_status     = 'failed',
+    arin_attempts   = GREATEST(arin_attempts, $1::int),
+    arin_last_error = left(
+        'allocation returned before its ARIN registration finished; it is not submitted again. '
+        'If an earlier attempt reached ARIN, check there for a leftover net.'
+        || COALESCE(' Last error: ' || arin_last_error, ''), 2048),
+    updated_at      = NOW()
+WHERE id IN (
+    SELECT id FROM lir_allocations
+    WHERE status = 'returned'
+      AND arin_net_handle IS NULL
+      AND (arin_status = 'pending'
+           OR (arin_status = 'failed' AND arin_attempts < $1::int))
+    ORDER BY id
+    LIMIT 100
+    FOR UPDATE SKIP LOCKED
+)
+`
+
+// Confirming a return leaves an unfinished submission as it is, and the
+// claim above skips it, so without this it would show as pending for
+// good. Marks up to 100 such rows as failed at max_attempts, with the
+// reason, keeping the previous error. Rows already at max_attempts keep
+// their own explanation. SKIP LOCKED leaves a row that is being
+// submitted right now to its worker.
+func (q *Queries) StopReturnedArinSubmits(ctx context.Context, maxAttempts int32) (int64, error) {
+	result, err := q.db.Exec(ctx, stopReturnedArinSubmits, maxAttempts)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const upsertSystemSetting = `-- name: UpsertSystemSetting :exec
