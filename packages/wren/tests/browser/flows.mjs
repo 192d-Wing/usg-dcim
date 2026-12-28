@@ -535,7 +535,7 @@ export function flows(modes, services = inMemory) {
 
     await button(ui, 'New pool').click();
     const dialog = ui.getByRole('dialog', { name: 'New pool' });
-    const field = (name) => ui.getByLabel(name);
+    const field = (name, options) => ui.getByLabel(name, options);
     assert.deepEqual(await Promise.all(['IP version', 'Largest block', 'Smallest block'].map((n) => field(n).inputValue())), ['4', '24', '29']);
     assert.ok(await field('Enabled').isChecked());
     await field('Largest block').fill('30');
@@ -544,12 +544,12 @@ export function flows(modes, services = inMemory) {
     await axe(ui, 'new pool');
     await shot(ui, 'dialog-new-pool');
     await field('Largest block').fill('26');
-    await field('Name', { exact: true }).first().fill(' Enterprise ');
+    await field('Name', { exact: true }).fill(' Enterprise ');
     await field('Short name').fill('annex');
     await button(dialog, 'Create pool').click();
     await problem(dialog, /./);
     assert.equal(await field('Short name').inputValue(), 'annex');
-    await field('Name', { exact: true }).first().fill('Annex');
+    await field('Name', { exact: true }).fill('Annex');
     await twice(button(dialog, 'Create pool'));
     await said(ui, 'Pool Annex created');
     await heading(ui, /Annex/);

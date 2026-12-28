@@ -70,7 +70,7 @@ for base in /lir /t/lir; do
 done
 api=api/v1/lir/pools
 # The proxy answers: 503 without an upstream, otherwise whatever it says.
-case "$(status "/t/lir/$api")" in 404*) echo "check-served: /t/lir/$api: not proxied" >&2; bad=1 ;; esac
+case "$(status "/t/lir/$api")" in 404*) echo "check-served: /t/lir/$api: not proxied" >&2; bad=1 ;; *) ;; esac
 
 # The proxy's list. Without upstreams a listed call is a 503 and any other a
 # 404; an upstream's own 404 is not nginx's page.

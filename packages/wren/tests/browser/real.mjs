@@ -3,7 +3,8 @@
 //
 //   BIN=dir   lir and otter-go binaries
 //   DSN=url   an empty, migrated, DISPOSABLE database: its data is deleted
-//   PSQL=cmd  a command that runs SQL from standard input on it
+//   PSQL=cmd  a command that runs SQL from standard input on it; split
+//             at spaces and run without a shell
 //
 // run.sh must have run before: it renders the headers.
 //
@@ -23,7 +24,8 @@ const secret = crypto.randomBytes(32).toString('hex');
 const password = crypto.randomBytes(16).toString('hex');
 const ACR = 'urn:test:cac';
 
-const sql = (text) => execFileSync('sh', ['-c', PSQL], { input: text, encoding: 'utf8', stdio: ['pipe', 'pipe', 'inherit'] });
+const [psql, ...psqlArgs] = PSQL.trim().split(/\s+/);
+const sql = (text) => execFileSync(psql, psqlArgs, { input: text, encoding: 'utf8', stdio: ['pipe', 'pipe', 'inherit'] });
 const literal = (v) => (v === null ? 'NULL' : typeof v === 'number' || typeof v === 'boolean' ? String(v) : `'${String(v).replaceAll("'", "''")}'`);
 const insert = (table, rows) => rows.map((r) => `INSERT INTO ${table} (${Object.keys(r).join(',')}) VALUES (${Object.values(r).map(literal).join(',')});`).join('\n');
 

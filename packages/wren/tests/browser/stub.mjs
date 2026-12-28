@@ -20,7 +20,7 @@ const TYPES = { css: 'text/css', js: 'text/javascript', svg: 'image/svg+xml', wa
 const gallery = (base) => `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <base href="${base}"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Gallery</title><link rel="icon" href="data:,">
-<link rel="stylesheet" href="./${fs.readdirSync(`${root}/dist`).find((f) => f.endsWith('.css'))}">
+<link rel="stylesheet" href="./gallery.css">
 <script type="module" src="./gallery-boot.js"></script></head><body></body></html>`;
 
 export function defaults() {
@@ -113,7 +113,9 @@ export async function start() {
         res.writeHead(200, { 'content-type': TYPES.js });
         return res.end("import init from './wren-gallery.js'; init();");
       }
-      const file = [`${root}/dist/${asset[1]}`, `${root}/target/browser/gallery/${asset[1]}`].find((f) => fs.existsSync(f));
+      // The app's own style sheet, whose real name has a hash.
+      const name = asset[1] === 'gallery.css' ? fs.readdirSync(`${root}/dist`).find((f) => f.endsWith('.css')) : asset[1];
+      const file = [`${root}/dist/${name}`, `${root}/target/browser/gallery/${name}`].find((f) => fs.existsSync(f));
       res.writeHead(file ? 200 : 404, { 'content-type': TYPES[asset[2]] });
       return res.end(file && fs.readFileSync(file));
     }
@@ -129,10 +131,10 @@ export async function start() {
     res.writeHead(404).end();
   });
 
-  const consoleApp = http.createServer((req, res) => {
+  const consoleApp = http.createServer((_req, res) => {
     res.writeHead(200, { 'content-type': 'text/html' });
     res.end(`<!doctype html><html lang="en"><title>console</title><link rel="icon" href="data:,"><style>iframe{width:100%;height:85vh}</style>
-<button id="shell">Shell</button><iframe title="LIR" src="${origins.tool}/t/lir${req.url}"></iframe><script>
+<button id="shell">Shell</button><iframe title="LIR"></iframe><script>
 window.got = [];
 const frame = document.querySelector('iframe');
 window.send = (m) => frame.contentWindow.postMessage(JSON.stringify(m), '${origins.tool}');
@@ -148,7 +150,8 @@ addEventListener('message', async (e) => {
     await window.refreshed(plan.refresh === 'ok');
     send({ type: 'SessionRefreshed', ok: plan.refresh === 'ok' });
   }
-});</script></html>`);
+});
+frame.src = '${origins.tool}/t/lir' + location.pathname + location.search;</script></html>`);
   });
 
   const listen = (server, host) =>
