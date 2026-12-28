@@ -388,11 +388,27 @@ func TestRestrictedRole_RefusesTheRest_Live(t *testing.T) {
 			}
 		}
 	}
+	// What sign-in reads to resolve the scope on a role mapping.
+	for _, q := range []string{
+		`SELECT id, code FROM regions`,
+		`SELECT id, code FROM sites`,
+		`SELECT id, name FROM site_groups`,
+		`SELECT id, name FROM organizations`,
+		`SELECT id, slug FROM fabrics`,
+	} {
+		if _, err := db.api.Exec(context.Background(), q); err != nil {
+			t.Errorf("api: %s: %v", q, err)
+		}
+	}
 	refused("api", db.api,
 		`SELECT value FROM system_settings`,
 		`UPDATE system_settings SET value = '1'`,
 		`SELECT id FROM collectors`,
-		`SELECT id FROM organizations`,
+		`SELECT admin_poc_email FROM organizations`,
+		`SELECT name FROM regions`,
+		`SELECT name FROM sites`,
+		`SELECT description FROM site_groups`,
+		`UPDATE sites SET code = 'x'`,
 		`SELECT id FROM audit_log`,
 		`DELETE FROM audit_log`,
 		`UPDATE audit_log SET action = 'x'`,

@@ -137,6 +137,11 @@ GRANT SELECT ON users, user_roles, roles, role_scopes, oidc_role_mappings, revok
     TO dcim_lir;
 GRANT UPDATE (last_used_at) ON api_tokens TO dcim_lir;
 
+-- The scope on an identity provider role mapping names its target by id,
+-- code or name. Sign-in looks it up; fabrics are further down.
+GRANT SELECT (id, code) ON regions, sites TO dcim_lir;
+GRANT SELECT (id, name) ON site_groups, organizations TO dcim_lir;
+
 -- First and later sign-ins through the console. Installs that only use
 -- OTTER_AUTH_MODE=standalone can leave these two out. password_hash is
 -- left out on purpose, so this role cannot create a local login.
@@ -173,8 +178,7 @@ GRANT INSERT (id, fabric_id, vrf_id, prefix, owner_organization_id, purpose, cre
     ON supernets TO dcim_lir;
 GRANT UPDATE (lir_pool_id, updated_at) ON supernets TO dcim_lir;
 
--- The landing fabric lookup. Organizations and sites are only reached
--- through foreign keys, which Postgres checks as the table owner.
+-- The landing fabric lookup, and scopes as below.
 GRANT SELECT (id, slug) ON fabrics TO dcim_lir;
 GRANT SELECT (id, fabric_id, is_default) ON vrfs TO dcim_lir;
 
