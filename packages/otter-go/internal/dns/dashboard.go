@@ -12,8 +12,6 @@
 // Aggregations not yet ported (return zero/null):
 //   - top_names (would need a JSONB aggregation across samples)
 //   - storage stats (would need pg_column_size queries)
-//   - engines per-server resolution (would need fabric.recursive_engine
-//     join — Python's _engine_for helper)
 //
 // Frontend treats null/zero as "data not available yet" and
 // degrades gracefully. Follow-up PR can flesh these out.
@@ -322,12 +320,12 @@ func buildGlobalKPIs(
 	if minutes > 0 {
 		qpsAvg = math.Round(float64(totalQ)/float64(minutes*60)*100) / 100
 	}
-	// Engine counts: simplified port (no fabric.recursive_engine lookup
-	// yet). Recursive role assumed CoreDNS; auth always CoreDNS.
+	// Recursive servers by engine; the UI labels these "Recursive".
 	engines := map[string]int{"coredns": 0, "hickory": 0}
 	for _, srv := range servers {
-		engines["coredns"]++
-		_ = srv
+		if srv.Role == "recursive" {
+			engines[srv.Engine]++
+		}
 	}
 	sitesActive := map[uuid.UUID]struct{}{}
 	for _, srv := range servers {
@@ -416,13 +414,11 @@ func buildServerHealth(
 ) []dashServerHealth {
 	out := make([]dashServerHealth, 0, len(servers))
 	for _, srv := range servers {
-		// Engine resolution simplified — see file header note.
-		engine := "coredns"
 		out = append(out, dashServerHealth{
 			ServerID:         srv.ID,
 			Name:             srv.Name,
 			Role:             srv.Role,
-			Engine:           engine,
+			Engine:           srv.Engine,
 			SiteID:           &srv.SiteID,
 			SiteName:         nil, // deferred (needs Site join)
 			LastRenderStatus: srv.LastRenderStatus,

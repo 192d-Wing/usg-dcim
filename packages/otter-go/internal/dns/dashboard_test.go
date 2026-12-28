@@ -323,3 +323,29 @@ func TestDashboard_ServerHealthShape(t *testing.T) {
 		t.Errorf("QpsNow = %v, want 20.0", resp.ServerHealth[0].QpsNow)
 	}
 }
+
+// Only recursive servers count toward the engines; the health table
+// shows each server's own.
+func TestDashboard_EnginesCountRecursiveServers(t *testing.T) {
+	f := &fakeDashboardQ{servers: []dbq.ListDnsServersForDashboardRow{
+		{ID: uuid.New(), Role: "auth", Engine: "coredns"},
+		{ID: uuid.New(), Role: "auth", Engine: "coredns"},
+		{ID: uuid.New(), Role: "recursive", Engine: "coredns"},
+		{ID: uuid.New(), Role: "recursive", Engine: "hickory"},
+		{ID: uuid.New(), Role: "recursive", Engine: "hickory"},
+	}}
+	rec := httptest.NewRecorder()
+	mountDashboard(f).ServeHTTP(rec, httptest.NewRequest("GET", "/dns/dashboard", nil))
+	var resp dashboardResponse
+	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+		t.Fatal(err)
+	}
+	if e := resp.Overall.Engines; e["coredns"] != 1 || e["hickory"] != 2 || resp.Overall.ServersTotal != 5 {
+		t.Errorf("engines = %v of %d servers, want 1 coredns + 2 hickory of 5", e, resp.Overall.ServersTotal)
+	}
+	for i, h := range resp.ServerHealth {
+		if h.Engine != f.servers[i].Engine {
+			t.Errorf("server %d engine = %q, want %q", i, h.Engine, f.servers[i].Engine)
+		}
+	}
+}
