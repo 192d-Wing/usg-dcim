@@ -1,8 +1,6 @@
 import { lazy, Suspense } from 'react';
 import { Refine, Authenticated } from '@refinedev/core';
-import routerProvider, {
-  CatchAllNavigate, NavigateToResource,
-} from '@refinedev/react-router';
+import routerProvider, { CatchAllNavigate } from '@refinedev/react-router';
 import { BrowserRouter, Outlet, Route, Routes } from 'react-router';
 import { QueryClient } from '@tanstack/react-query';
 
@@ -20,7 +18,7 @@ import Spinner from '@cloudscape-design/components/spinner';
 
 // Eagerly imported: small + on the critical path. Login is the unauth
 // fallback; the dashboard is the index landing.
-import { LoginPage } from '@/pages/login';
+import { LoginPage, SignedInPage } from '@/pages/login';
 import { LoginCallbackPage } from '@/pages/login-callback';
 import { LogoutPage } from '@/pages/logout';
 import { DashboardPage } from '@/pages/dashboard';
@@ -46,7 +44,7 @@ const ImportPage      = lazy(() => import('@/pages/import').then((m) => ({ defau
 const AdminPage       = lazy(() => import('@/pages/admin').then((m) => ({ default: m.AdminPage })));
 const NotificationsPage = lazy(() => import('@/pages/notifications').then((m) => ({ default: m.NotificationsPage })));
 const IpamPage          = lazy(() => import('@/pages/ipam').then((m) => ({ default: m.IpamPage })));
-const LirPage           = lazy(() => import('@/pages/lir').then((m) => ({ default: m.LirPage })));
+const LirMovedPage      = lazy(() => import('@/pages/lir-moved').then((m) => ({ default: m.LirMovedPage })));
 const RegistrationsPage = lazy(() => import('@/pages/registrations').then((m) => ({ default: m.RegistrationsPage })));
 const VrfShowPage       = lazy(() => import('@/pages/vrf-show').then((m) => ({ default: m.VrfShowPage })));
 const DnsDashboardPage  = lazy(() => import('@/pages/dns-dashboard').then((m) => ({ default: m.DnsDashboardPage })));
@@ -123,14 +121,14 @@ export function App() {
               <Route path="/settings/notifications" element={<NotificationsPage />} />
               <Route path="/ipam" element={<IpamPage />} />
               <Route path="/ipam/vrfs/:id" element={<VrfShowPage />} />
-              <Route path="/lir" element={<LirPage />} />
+              <Route path="/lir/*" element={<LirMovedPage />} />
               <Route path="/registrations" element={<RegistrationsPage />} />
               <Route path="/dns" element={<DnsDashboardPage />} />
             </Route>
           </Route>
           <Route element={
             <Authenticated key="auth-fallback" fallback={<Outlet />}>
-              <NavigateToResource resource="inventory/sites" />
+              <SignedInPage />
             </Authenticated>
           }>
             <Route path="/login" element={<LoginPage />} />

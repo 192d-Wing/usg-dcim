@@ -22,7 +22,7 @@ Paths are relative to `packages/otter-go`, unless they start with `packages/`,
 | AC-2 Account management | Partial | `internal/auth/middleware.go`, `internal/auth/console.go` | `TestDisabledUser_LosesEverySignIn`, `TestDispatch_InactiveAuditedAndNotCached`, `TestRestrictedRole_Live` | LIR-05 |
 | AC-3 Access enforcement | Partial. All 19 LIR routes check a capability; requests and allocations also check the organization | `internal/lir`, `internal/auth/scope.go`, `cmd/lir/main.go` | `TestResponses_SameAsOtterGo`, `TestSubmit_OrgScopeRejectsOutOfScope`, `TestApprove_OutOfScopeIs404`, `TestListAllocations_OrgScopeFiltersDown`, `TestVerifying_ScopeQueryErrorFailsClosed` | LIR-14 |
 | AC-3 for the LIR console tool | Implemented. `otter-go` accepts it on five calls only, and not at all by default | `internal/auth/console_lir.go` | `TestLIRTool_ReachesOnlyFiveRoutes`, `TestLIRAudience_RefusedElsewhere`, `TestLIRAudience_UnsetRefusesEverywhere`, `TestBinaries_Live` | |
-| AC-4 Information flow | Partial. `wren` passes on listed API calls only and refuses non-canonical paths; network policies are rendered, not tested on a cluster | `packages/wren/nginx/wren.conf.template`, `deploy/helm/dcim/templates/networkpolicy.yaml` | `packages/wren/tools/check-served.sh`, run in CI on the image | LIR-03, LIR-15 |
+| AC-4 Information flow | Partial. `wren` passes on listed API calls only and refuses non-canonical paths; `finch` passes on `/lir` only; network policies are rendered, without an automated test on a cluster | `packages/wren/nginx/wren.conf.template`, `deploy/helm/dcim/templates/networkpolicy.yaml`, `deploy/helm/dcim/templates/finch-locations.yaml` | `packages/wren/tools/check-served.sh`, run in CI on the image; `deploy/docker/check-finch-locations.sh`, run in CI | LIR-03, LIR-15 |
 | AC-6 Least privilege | Partial. Optional database roles | `db/roles/lir-role.sql` | `TestRestrictedRole_Live`, `TestRestrictedRole_RefusesTheRest_Live`, `TestRoleScriptRerun_Live` | LIR-01, LIR-02 |
 | AC-7 Unsuccessful logons | Partial. Applies to sign-in in `otter-go`, counted per process; `lir` has no sign-in | `internal/auth/login_limit.go`, `internal/clientip/clientip.go` | `TestLogin_LimitsGuessesAndAudits`, `TestLoginLimiter_AccountCeilingAndWindow`, `TestLogin_SourceAddressBehindProxy`, `TestFrom` | LIR-08 |
 | AC-12 Session termination | Implemented for sign-out: both services refuse a revoked session | `internal/auth/handler_local.go`, `internal/auth/middleware.go` | `TestLogout_204AndRevokes`, `TestVerifying_RejectsRevokedJTI`, `TestRestrictedRole_Live` | |
@@ -53,8 +53,8 @@ See [AUDIT_LOGGING.md](AUDIT_LOGGING.md).
 
 | Control | Status | Code | Tests | Gaps |
 |---|---|---|---|---|
-| CM-2, CM-6 Baseline, settings | Partial. The chart refuses several inconsistent settings; CI renders valid ones only | `deploy/helm/dcim`, `internal/authwire/authwire.go` | `TestBuild_Refuses`, `TestBuildAuth_Issuer`, `TestFromEnv`; Helm steps in `ci.yml` | LIR-07, LIR-12 |
-| CM-7 Least functionality | Implemented for `lir`: it serves the LIR API and health checks only | `cmd/lir/main.go` | `TestRouteSet_SameAsOtterGo` | |
+| CM-2, CM-6 Baseline, settings | Partial. The chart refuses several inconsistent settings; CI checks the refusal of an ingress path without a named controller, to a disabled component, and to `wren` outside `/lir` | `deploy/helm/dcim`, `internal/authwire/authwire.go` | `TestBuild_Refuses`, `TestBuildAuth_Issuer`, `TestFromEnv`; Helm steps in `ci.yml` | LIR-07, LIR-12 |
+| CM-7 Least functionality | Implemented for `lir`: it serves the LIR API and health checks only. `otter-go` still serves the LIR API as well | `cmd/lir/main.go` | `TestRouteSet_SameAsOtterGo` | |
 | SA-11 Developer testing | Partial. CodeQL does not analyze `otter-go` or `lir` | `.github/workflows/ci.yml`, `.github/workflows/codeql.yml` | | LIR-07 |
 | SR-3, SR-11, SI-7 Supply chain, integrity | Partial. `wren`: lock file, SDK pinned to a commit, build tools checked against pinned digests, cargo-deny weekly and on changes | `packages/wren/tools/fetch-tools.sh`, `packages/wren/deny.toml`, `.github/workflows/cargo-deny.yml` | No committed test for a wrong digest | LIR-07 |
 
@@ -63,12 +63,12 @@ See [AUDIT_LOGGING.md](AUDIT_LOGGING.md).
 | Control | Status | Code | Tests | Gaps |
 |---|---|---|---|---|
 | SC-5 Denial of service | Implemented for `lir`: 1 MiB request bodies, read and idle timeouts, separate readiness connection. Partial in `otter-go`: the same timeouts, and after sign-in 1 MiB, or 16 MiB on eight import, ingest and DHCP scope routes | `cmd/lir/main.go`, `internal/httpx/server.go`, `internal/httpx/body.go`, `cmd/otter-go/limits.go` | `TestBodyLimit`, `TestNewServer`, `TestNewServer_UnfinishedBody`, `TestBulkRoutesExist`, `TestReadyz_Live` | LIR-21 |
-| SC-7 Boundary protection | Partial. `wren` and the worker accept nobody by default, `lir` only `wren`; not tested on a cluster | `deploy/helm/dcim/templates/networkpolicy.yaml` | Rendered in CI | LIR-03 |
+| SC-7 Boundary protection | Partial. The worker accepts nobody. `lir` accepts `wren` and the configured ingress controller, `wren` accepts `finch` and that controller. The chart refuses an ingress path while no controller is named; no automated test on a cluster | `deploy/helm/dcim/templates/networkpolicy.yaml`, `deploy/helm/dcim/templates/ingress.yaml` | Rendered in CI, with the refusal | LIR-03 |
 | SC-8 Transmission | Partial. Console keys are fetched over HTTPS. TLS at the ingress and on the pod network is inherited | `internal/auth/consolejwks.go` | `TestJWKS_RequiresHTTPSOffLoopback` | LIR-06 |
 | SC-12 Key management | Partial. Console keys and session keys can be rotated | `internal/auth/consolejwks.go`, `internal/authwire/authwire.go` | `TestJWKS_KidRotationAndRateLimit`, `TestVerify_AcceptsRotatedOldSecret` | LIR-04, LIR-12 |
 | SC-13 Cryptographic protection | Planned. ES256 and HS256 are used, not from a validated module | | | LIR-06 |
 | SC-18 Mobile code | Implemented for `wren`: a content security policy without `unsafe-inline` or `unsafe-eval` | `packages/wren/nginx/headers-standalone.conf`, `packages/wren/nginx/headers-embedded.conf` | `packages/wren/tools/check-served.sh`, `packages/wren/tests/browser/run.sh`, both in CI | LIR-15 |
-| SC-23 Session authenticity | Partial. Audience, issuer, lifetime, reuse and CSRF header are checked | `internal/auth/console.go` | `TestConsoleVerify_Rejections`, `TestConsoleVerify_Replay`, `TestLIRAudience_KeepsOtherChecks` | LIR-05 |
+| SC-23 Session authenticity | Partial. Audience, issuer, lifetime, reuse and CSRF header are checked. After sign-in, only paths of the LIR app are accepted as the page to return to | `internal/auth/console.go`, `packages/finch/src/lib/return-to.ts` | `TestConsoleVerify_Rejections`, `TestConsoleVerify_Replay`, `TestLIRAudience_KeepsOtherChecks`, `packages/finch/src/lib/return-to.test.ts` | LIR-05 |
 | SC-28 Data at rest | Partial. The chart keeps the database logins of `lir` and the worker in Secrets. Storage and etcd encryption are inherited | `deploy/helm/dcim/charts/lir/templates/secret.yaml` | Rendered in CI | LIR-13 |
 | SI-10, SI-11 Input, errors | Partial. Ids, address family and prefix lengths are validated; values the database cannot store give 422, conflicts a fixed text. The cause is logged with the request, without the refused values | `internal/lir`, `internal/httpx/httpx.go` | `TestSubmit_RejectsV4PrefixOver32`, `TestCreatePool_RejectsBadFamily`, `TestGetPool_BadUUID`, `TestMapped`, `TestMapped_PgxValuesNotLogged`, `TestNameRequests`, `TestUnstorableValues_Live`, `TestConflicts_Live` | LIR-19, LIR-21 |
 
@@ -79,4 +79,6 @@ See [AUDIT_LOGGING.md](AUDIT_LOGGING.md).
 - Encryption of the pod network, PostgreSQL connections, storage and etcd.
 - Export of the audit log to a SIEM or write-once store.
 - Approval of the `wren` base image.
-- A test of install, upgrade and network policies on a cluster.
+- A repeatable test of install, upgrade, rollback and network policies on a cluster
+  with a real ingress controller. So far they were tried once by hand, without one.
+- Embedded mode with the real console, including a change of user.

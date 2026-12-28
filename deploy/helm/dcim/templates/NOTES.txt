@@ -1,0 +1,64 @@
+{{- $wren := false }}
+{{- $lir := false }}
+{{- if .Values.ingress.enabled }}
+{{- range .Values.ingress.hosts }}
+{{- range .paths }}
+{{- if eq .backend "wren" }}{{ $wren = true }}{{ end }}
+{{- if eq .backend "lir" }}{{ $lir = true }}{{ end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- /* Enabled components that the ingress controller cannot reach yet. */}}
+{{- $closed := list }}
+{{- range list "lir" "wren" }}
+{{- if and $.Values.networkPolicy.enabled (dig . "enabled" false $.Values.AsMap) (not (dig . "allowFrom" list $.Values.AsMap)) }}
+{{- $closed = append $closed . }}
+{{- end }}
+{{- end }}
+{{- if not (.Values.wren).enabled }}
+WARNING: USERS HAVE NO LIR SCREENS, because wren.enabled is false. finch no
+longer has its own. The LIR API still works. To bring the screens back, set
+wren.enabled=true and upgrade again.
+{{ end }}
+{{- if not (.Values.lir).enabled }}
+lir.enabled is false. otter-go still serves /api/v1/lir, but a later release
+removes it there. Enable lir before that upgrade.
+{{ else if not .Values.ingress.enabled }}
+ingress.enabled is false, so route these paths to Services of this release
+yourself:
+
+    /api/v1/lir  to {{ include "dcim.subchartService" (dict "ctx" . "name" "lir") }}, port {{ .Values.lir.service.port }}
+{{- if (.Values.wren).enabled }}
+    /lir         to {{ include "dcim.subchartService" (dict "ctx" . "name" "wren") }}, port {{ .Values.wren.service.port }}. Never route /t/lir there.
+{{- end }}
+
+Until you do, otter-go serves the API, if your routes lead there. A later
+release removes it from otter-go.
+{{- if and (.Values.wren).enabled (.Values.finch).enabled }}
+finch passes /lir on by itself.
+{{- end }}
+{{- with $closed }}
+
+The network policies block your ingress controller until your values file has
+this, at the start of the line:
+{{ include "dcim.allowFromSnippet" . }}
+{{- end }}
+{{ else if not $lir }}
+No ingress path of this release leads to lir, so otter-go serves /api/v1/lir.
+That works for now. A later release removes it from otter-go. Before that
+upgrade, change these lines in your ingress.hosts:
+
+    - { path: /api/v1/lir, pathType: Prefix, backend: lir }
+{{- if (.Values.wren).enabled }}
+    - { path: /lir,        pathType: Prefix, backend: wren }
+{{- end }}
+{{- with $closed }}
+
+The chart then also needs this in your values file, at the start of the line:
+{{ include "dcim.allowFromSnippet" . }}
+{{- end }}
+{{ end }}
+{{- if and .Values.ingress.enabled (.Values.wren).enabled (not $wren) (not (.Values.finch).enabled) }}
+No ingress path of this release leads to wren, and finch, which would pass /lir
+on, is disabled. Add /lir with `backend: wren` to ingress.hosts.
+{{ end }}

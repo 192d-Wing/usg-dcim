@@ -10,7 +10,7 @@ lives under `deploy/`.
 |---|---|---|---|
 | `packages/otter-go/` | Dexterous, central | API, scheduler, migrations; also the LIR service and ARIN worker (image `dcim-lir`) | Go |
 | `packages/finch/` | Small, fast, user-facing | Dashboard | TypeScript (Vite + React) |
-| `packages/wren/` | Small bird, like finch | LIR web app, not routed yet | Rust (Yew, WASM) |
+| `packages/wren/` | Small bird, like finch | LIR web app, at `/lir/` | Rust (Yew, WASM) |
 | `packages/badger/` | Persistent digger | Site collector | Go |
 | `packages/heron/` | Wades through streams | Telemetry ingest | Go |
 | `packages/magpie/` | Noisy | Alert evaluation | Go |

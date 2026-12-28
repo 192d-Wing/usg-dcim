@@ -27,7 +27,6 @@ import { DhcpTab } from '@/components/dhcp/dhcp-tab';
 import { DnsTab } from '@/components/dns-tab';
 import { BgpPeersTab } from '@/components/bgp-peers-tab';
 import { OrganizationsTab } from '@/components/organizations-tab';
-import { LirUnassignedTab } from '@/components/lir-unassigned-tab';
 
 import Badge from '@cloudscape-design/components/badge';
 import Box from '@cloudscape-design/components/box';
@@ -235,7 +234,6 @@ export function IpamPage() {
           { id: 'dhcp', label: 'DHCP', content: <DhcpTab /> },
           { id: 'bgp', label: 'BGP peers', content: <BgpPeersTab canWrite={!!canWrite} /> },
           { id: 'orgs', label: 'Organizations', content: <OrganizationsTab canWrite={!!canWrite} /> },
-          { id: 'lir-unassigned', label: 'Unassigned (LIR)', content: <LirUnassignedTab /> },
         ]}
       />
     </ContentLayout>

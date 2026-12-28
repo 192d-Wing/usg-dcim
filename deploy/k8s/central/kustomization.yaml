@@ -12,6 +12,8 @@ resources:
   - redis.yaml
   - keycloak.yaml
   - api.yaml
+  - lir.yaml
+  - wren.yaml
   - finch.yaml
   - heron.yaml
   - magpie.yaml

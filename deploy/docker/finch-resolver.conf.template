@@ -1,0 +1,3 @@
+# The nginx image fills this in at start (NGINX_ENTRYPOINT_LOCAL_RESOLVERS).
+# Docker and Podman have their DNS server at different addresses.
+resolver ${NGINX_LOCAL_RESOLVERS} valid=10s ipv6=off;

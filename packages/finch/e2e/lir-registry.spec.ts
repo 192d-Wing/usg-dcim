@@ -1,0 +1,135 @@
+// The registry's side: pools and their source blocks, decisions, returns and
+// moves, through the LIR app.
+import { test, expect, type BrowserContext, type Page } from '@playwright/test';
+import { LirWorld, OPERATOR_CAPS, button, contextFor, heading, rowOf, said, type LirUser } from './lir-helpers';
+
+test.describe.configure({ mode: 'serial' });
+
+let world: LirWorld;
+let operator: LirUser;
+let org: { id: string; name: string };
+let first: { id: string; name: string; block: { id: string; prefix: string } };
+let fabric: { id: string; vrfId: string; label: string };
+let context: BrowserContext;
+let problems: string[];
+let page: Page;
+
+/** 10.1.2.0/24 becomes "10.1.2." */
+const within = (prefix: string) => prefix.slice(0, prefix.lastIndexOf('.') + 1);
+
+test.beforeAll(async ({ browser, baseURL }) => {
+  world = await LirWorld.create(baseURL!);
+  operator = await world.user('operator', OPERATOR_CAPS);
+  org = await world.organization('Customer');
+  fabric = await world.fabric('Campus');
+  first = await world.pool('First', fabric);
+  ({ context, problems } = await contextFor(browser, baseURL!, operator));
+});
+test.beforeEach(async () => { page = await context.newPage(); });
+test.afterEach(async () => {
+  await page.close();
+  expect(problems).toEqual([]);
+});
+test.afterAll(async () => {
+  await context?.close();
+  await world?.dispose();
+});
+
+test('creates a pool, attaches a block, approves from it instead of the preferred pool', async () => {
+  const block = await world.block(fabric);
+  const name = `E2E Second ${world.run}`;
+  await page.goto('/lir/pools');
+  await button(page, 'New pool').click();
+  const dialog = page.getByRole('dialog', { name: 'New pool' });
+  await dialog.getByLabel('Name', { exact: true }).fill(name);
+  await dialog.getByLabel('Short name').fill(`e2e-second-${world.run}`);
+  await dialog.getByLabel('Largest block').fill('26');
+  await dialog.getByLabel('Smallest block').fill('29');
+  await button(dialog, 'Create pool').click();
+  await expect(said(page, `Pool ${name} created`)).toBeVisible();
+  await page.getByLabel('Add a source block by supernet id').fill(block.id);
+  await button(page, 'Add source block').click();
+  await expect(said(page, `Source block added to ${name}`)).toBeVisible();
+  await expect(rowOf(page, block.prefix)).toBeVisible();
+
+  const request = await world.request(org.id, first.id, `Override ${world.run}`, 27);
+  await page.goto('/lir/approvals');
+  await page.getByRole('button', { name: new RegExp(`/27.*${org.name}`, 's') }).click();
+  await expect(page.getByText(`Override ${world.run}`)).toBeVisible();
+  await page.getByLabel('Take the block from').selectOption({ label: `${name} (/26 to /29)` });
+  await page.getByLabel('Notes').fill('Second pool has room');
+  await button(page, 'Approve').click();
+  const answer = said(page, `Approved. ${org.name} gets`);
+  await expect(answer).toBeVisible();
+  await expect(answer).toContainText(within(block.prefix));
+
+  const decided = await world.admin.get(`/lir/requests/${request.id}`);
+  expect(decided).toMatchObject({ status: 'approved', pool_id: first.id, decision_notes: 'Second pool has room' });
+  expect(decided.approved_pool_id).not.toBe(first.id);
+});
+
+test('rejects a request with a reason', async () => {
+  const request = await world.request(org.id, first.id, `Reject ${world.run}`, 26);
+  await page.goto('/lir/approvals');
+  await page.getByRole('button', { name: new RegExp(`/26.*${org.name}`, 's') }).click();
+  await button(page, 'Reject').click();
+  const dialog = page.getByRole('dialog', { name: /Reject this request/ });
+  await dialog.getByLabel('Reason').fill('Use the existing block');
+  await button(dialog, 'Reject request').click();
+  await expect(said(page, `Request for /26 from ${org.name} rejected`)).toBeVisible();
+  expect(await world.admin.get(`/lir/requests/${request.id}`)).toMatchObject({ status: 'rejected', decision_notes: 'Use the existing block' });
+});
+
+test('moves an unassigned block, then confirms a return', async () => {
+  const target = await world.fabric('Target');
+  const request = await world.request(org.id, first.id, `Move ${world.run}`);
+  const { allocation } = await world.admin.post(`/lir/requests/${request.id}/approve`, {});
+  expect(allocation.prefix.startsWith(within(first.block.prefix))).toBe(true);
+
+  await page.goto('/lir/unassigned');
+  await button(page, `Move ${allocation.prefix}`).click();
+  const move = page.getByRole('dialog', { name: /Move this block/ });
+  await move.getByLabel('Fabric').selectOption({ label: target.label });
+  await move.getByLabel('VRF').selectOption({ label: 'main (default)' });
+  await button(move, 'Move block').click();
+  await expect(said(page, `${allocation.prefix} moved to ${target.label}`)).toBeVisible();
+  expect(await world.admin.get(`/ipam/supernets/${allocation.tenant_supernet_id}`)).toMatchObject({ fabric_id: target.id, vrf_id: target.vrfId });
+
+  await world.admin.post(`/lir/allocations/${allocation.id}/return-request`, { reason: 'Done' });
+  await page.goto('/lir/allocations');
+  await expect(heading(page, 'Allocations')).toBeVisible();
+  await button(page, `Confirm return ${allocation.prefix}`).click();
+  const confirm = page.getByRole('dialog', { name: /Confirm the return/ });
+  await button(confirm, 'Confirm return').click();
+  await expect(said(page, `${allocation.prefix} returned`)).toBeVisible();
+  expect(await world.admin.get(`/lir/allocations/${allocation.id}`)).toMatchObject({ status: 'returned' });
+});
+
+test('a pool that a request names cannot be deleted and keeps its blocks', async () => {
+  const pool = await world.pool('Kept', fabric);
+  const request = await world.request(org.id, pool.id, `Keep ${world.run}`);
+  // Even a cancelled request counts.
+  await world.admin.post(`/lir/requests/${request.id}/cancel`, {});
+  await page.goto(`/lir/pools/${pool.id}`);
+  await expect(rowOf(page, pool.block.prefix)).toBeVisible();
+  await button(page, 'Delete pool').click();
+  const dialog = page.getByRole('dialog', { name: /Delete pool/ });
+  await button(dialog, 'Delete pool').click();
+  await expect(page.getByRole('alert').filter({ hasText: 'requests or allocations refer to it; disable it instead' })).toBeVisible();
+  await button(dialog, 'Keep pool').click();
+  await page.reload();
+  await expect(rowOf(page, pool.block.prefix)).toBeVisible();
+  const sources = await world.admin.list(`/lir/pools/${pool.id}/supernets`);
+  expect(sources.map((s) => s.id)).toEqual([pool.block.id]);
+});
+
+test('an unused pool is deleted and its block is free again', async () => {
+  const pool = await world.pool('Unused', fabric);
+  await page.goto(`/lir/pools/${pool.id}`);
+  await button(page, 'Delete pool').click();
+  await button(page.getByRole('dialog', { name: /Delete pool/ }), 'Delete pool').click();
+  await expect(said(page, `Pool ${pool.name} deleted`)).toBeVisible();
+  expect((await world.call(operator.token, 'GET', `/lir/pools/${pool.id}`)).status()).toBe(404);
+  // A block that is still attached would be refused with 409.
+  expect((await world.call(operator.token, 'POST', `/lir/pools/${first.id}/supernets`, { supernet_id: pool.block.id })).status()).toBe(204);
+});

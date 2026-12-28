@@ -1,0 +1,88 @@
+# The LIR API (packages/otter-go/cmd/lir). finch sends /api/v1/lir here. The
+# ARIN worker is left out on purpose.
+apiVersion: v1
+kind: Service
+metadata:
+  name: lir
+  namespace: dcim
+spec:
+  selector:
+    app: lir
+  ports:
+    - port: 8000
+      targetPort: 8000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: lir
+  namespace: dcim
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: lir
+  template:
+    metadata:
+      labels:
+        app: lir
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: lir
+          image: localhost/dcim-lir:dev
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8000
+          env:
+            # The migrations run in the api pod. The login is not in the URL:
+            # the Postgres driver takes it from PGUSER and PGPASSWORD.
+            - name: DCIM_POSTGRES_DSN_RAW
+              value: postgres://postgres:5432/dcim?pool_max_conns=5
+            - name: PGUSER
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-credentials
+                  key: username
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-credentials
+                  key: password
+            # The same key as in api.yaml, which signs the sessions.
+            - name: DCIM_JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: app-secrets
+                  key: jwt-secret
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8000
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8000
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 3
+          resources:
+            requests:
+              memory: 64Mi
+              cpu: 50m
+            limits:
+              memory: 256Mi
+              cpu: 500m
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]

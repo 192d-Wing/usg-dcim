@@ -14,8 +14,8 @@ service:
 
 # Who may connect when networkPolicy.enabled is true, besides this release's
 # wren, as a list of NetworkPolicy peers. The kubelet's probes and
-# `kubectl port-forward` always work. An ingress controller needs an entry
-# here before an ingress path may lead to lir:
+# `kubectl port-forward` always work. The ingress controller needs an entry
+# here, or the umbrella chart refuses an ingress path to lir:
 #   - namespaceSelector:
 #       matchLabels: { kubernetes.io/metadata.name: ingress-nginx }
 allowFrom: []

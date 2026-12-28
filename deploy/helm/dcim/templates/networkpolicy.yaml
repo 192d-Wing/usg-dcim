@@ -1,20 +1,3 @@
-{{- /*
-wren serves /t/lir/ without frame protection, for the console gateway only.
-Refuse any ingress path that could reach it. Also refuse a path that the
-network policies below would block.
-*/ -}}
-{{- if .Values.ingress.enabled }}
-{{- range .Values.ingress.hosts }}
-{{- range .paths }}
-{{- if and (eq .backend "wren") (not (has .path (list "/lir" "/lir/"))) }}
-{{- fail (printf "ingress path %s must not lead to wren: only /lir may, or /t/lir/ becomes public" .path) }}
-{{- end }}
-{{- if and $.Values.networkPolicy.enabled (has .backend (list "lir" "wren")) (not (index $.Values .backend "allowFrom")) }}
-{{- fail (printf "ingress path %s leads to %s, but its network policy blocks the ingress controller: name the controller's namespace in %s.allowFrom" .path .backend .backend) }}
-{{- end }}
-{{- end }}
-{{- end }}
-{{- end }}
 {{- if .Values.networkPolicy.enabled }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -71,9 +54,19 @@ spec:
       app.kubernetes.io/instance: {{ .Release.Name }}
   policyTypes: [Ingress, Egress]
   {{- /* An empty `from` would allow everyone, so leave the rule out instead. */}}
-  {{- with .Values.wren.allowFrom }}
+  {{- if or (.Values.finch).enabled .Values.wren.allowFrom }}
   ingress:
-    - from: {{- toYaml . | nindent 8 }}
+    - from:
+        {{- if (.Values.finch).enabled }}
+        # finch passes /lir on (see finch-locations.yaml).
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: finch
+              app.kubernetes.io/instance: {{ .Release.Name }}
+        {{- end }}
+        {{- with .Values.wren.allowFrom }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
       ports:
         - { protocol: TCP, port: 8000 }
   {{- else }}

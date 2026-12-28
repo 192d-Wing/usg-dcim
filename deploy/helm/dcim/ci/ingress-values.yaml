@@ -1,0 +1,11 @@
+# For `helm lint` and `helm template` in CI. values.yaml alone does not render:
+# with network policies on, the chart wants to know which ingress controller
+# may connect to lir and wren.
+lir:
+  allowFrom:
+    - namespaceSelector:
+        matchLabels: { kubernetes.io/metadata.name: ingress-nginx }
+wren:
+  allowFrom:
+    - namespaceSelector:
+        matchLabels: { kubernetes.io/metadata.name: ingress-nginx }

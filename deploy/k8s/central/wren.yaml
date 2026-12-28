@@ -1,0 +1,76 @@
+# The LIR web app (packages/wren). finch passes /lir on to it. No NodePort: it
+# also serves /t/lir/, which is for a console gateway only.
+apiVersion: v1
+kind: Service
+metadata:
+  name: wren
+  namespace: dcim
+spec:
+  selector:
+    app: wren
+  ports:
+    - port: 8000
+      targetPort: 8000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: wren
+  namespace: dcim
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: wren
+  template:
+    metadata:
+      labels:
+        app: wren
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+        fsGroup: 101
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: wren
+          image: localhost/dcim-wren:dev
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8000
+          # LIR_UPSTREAM and API_UPSTREAM stay unset: they serve the app
+          # inside usg-ops-console, which these manifests do not have.
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8000
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          resources:
+            requests:
+              memory: 32Mi
+              cpu: 25m
+            limits:
+              memory: 128Mi
+              cpu: 200m
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi

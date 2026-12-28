@@ -64,6 +64,26 @@ Open <http://localhost:5173> and sign in with the email and password from step 3
 To sign in through Keycloak instead, follow
 [SSO smoke (Keycloak)](../DEPLOYMENT.md#sso-smoke-keycloak).
 
+## The LIR app
+
+LIR is a separate app, `packages/wren`. The frontend dev server sends `/lir` to it on
+port 8082, and `/api/v1/lir` to the API on port 8000, which also serves the LIR API.
+Without the app, the **LIR** menu item gives an error; the rest works. To start it in
+a container (the first build takes minutes):
+
+```bash
+podman compose -f deploy/docker/docker-compose.yml --profile app up -d --build wren
+```
+
+Then open <http://localhost:5173/lir/>. To use a separate LIR service or another
+address, set `LIR_URL` or `WREN_URL` before `make finch`.
+
+If the whole stack runs in containers (`--profile app`):
+
+- After `api` is recreated or restarted, reload finch's nginx, which keeps the old address:
+  `podman compose -f deploy/docker/docker-compose.yml --profile app exec finch nginx -s reload`.
+- `lir` and `wren` can be restarted alone. LIR may give errors for up to 10 seconds.
+
 ## Add a site collector
 
 [Site collector (lab)](../DEPLOYMENT.md#site-collector-lab) runs the collector
@@ -80,6 +100,7 @@ from source against this API. For a site's DNS servers, see the
 | `task lint` | Run every package's linter |
 | `task fmt` | Format the finch and wren code |
 | `task otter-go:test` | Run one package's tests |
+| `task check:finch-locations` | Check where finch's nginx sends LIR paths; needs Podman, Helm and curl |
 | `task wren:build` | Build the LIR web app; see its [README](../../packages/wren/README.md) |
 
 `task test` and `task lint` need the frontend packages installed; `make finch`

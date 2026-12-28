@@ -1,0 +1,43 @@
+{{- if (.Values.finch).enabled }}
+{{- /*
+finch's nginx includes this file (packages/finch/nginx.conf). It makes /lir work
+where the ingress sends it to finch, which is the case for every values file
+with an `ingress.hosts` of its own.
+
+Without wren the file is empty but still there. Helm deletes objects last, so
+new finch pods could otherwise start with the old one.
+
+/api/v1/lir is left out on purpose: finch's API calls stay with otter-go, also
+in the console, whose assertions for DCIM lir does not accept.
+
+deploy/docker/check-finch-locations.sh tests this file.
+*/}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "dcim.subchartService" (dict "ctx" . "name" "finch-locations") }}
+  labels: {{- include "dcim.labels" . | nindent 4 }}
+data:
+  lir.conf: |
+    {{- if (.Values.wren).enabled }}
+    # finch also gets here for /t/dcim/lir, after it has removed /t/dcim.
+    # That is a page of finch's own, so only a path that was /lir when it
+    # arrived goes to wren.
+    location = /lir {
+        if ($request_uri !~ "^/lir(\?|$)") { rewrite ^ /index.html last; }
+        proxy_pass http://{{ include "dcim.subchartService" (dict "ctx" . "name" "wren") }}:{{ .Values.wren.service.port }};
+        proxy_http_version 1.1;
+        proxy_connect_timeout 5s;
+        proxy_set_header Host $host;
+    }
+    location ^~ /lir/ {
+        if ($request_uri !~ "^/lir/") { rewrite ^ /index.html last; }
+        proxy_pass http://{{ include "dcim.subchartService" (dict "ctx" . "name" "wren") }}:{{ .Values.wren.service.port }};
+        proxy_http_version 1.1;
+        proxy_connect_timeout 5s;
+        proxy_set_header Host $host;
+    }
+    {{- else }}
+    # wren is disabled.
+    {{- end }}
+{{- end }}

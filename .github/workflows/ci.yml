@@ -287,10 +287,11 @@ jobs:
         run: go test -race -count=1 ./...
 
   # Runs the Playwright suite (packages/finch/e2e) against a live
-  # stack assembled directly on the runner — no container builds:
-  # TimescaleDB + redis as service containers, otter-go built from
-  # source (migrations + a seeded break-glass admin), and the vite
-  # dev server, whose existing proxy already points /api at :8000.
+  # stack assembled directly on the runner: TimescaleDB + redis as
+  # service containers, otter-go and lir built from source (migrations
+  # + a seeded break-glass admin), wren as its real image, because its
+  # nginx sets the CSP, and the vite dev server, whose proxy points
+  # /api at :8000, /api/v1/lir at :8002 and /lir at :8082.
   # This is the stack-equivalence trade-off: it exercises the same
   # code paths as the deployed chart minus ingress/scheduler/heron,
   # none of which the suite touches. Every bug the suite has caught
@@ -299,6 +300,8 @@ jobs:
   e2e:
     name: E2E (Playwright vs live stack)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     services:
       postgres:
         # Timescale build of PG16 — migration 00046 CREATE EXTENSIONs
@@ -320,16 +323,27 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # Takes minutes, so it runs beside the next steps. "Start wren" waits
+      # for the exit status.
+      - name: Build the wren image (in the background)
+        run: |
+          {
+            status=0
+            podman build -t localhost/dcim-wren:e2e packages/wren || status=$?
+            echo "$status" > /tmp/wren-build.status
+          } > /tmp/wren-build.log 2>&1 &
+
       - uses: actions/setup-go@v7
         with:
           go-version: '1.27.3'
           cache-dependency-path: packages/otter-go/go.sum
 
-      - name: Build otter-go
+      - name: Build otter-go and lir
         working-directory: packages/otter-go
         run: |
           go build -o /tmp/otter-go ./cmd/otter-go
           go build -o /tmp/otter-go-migrate ./cmd/otter-go-migrate
+          go build -o /tmp/lir ./cmd/lir
 
       - name: Migrate and seed the break-glass admin
         env:
@@ -359,6 +373,19 @@ jobs:
           done
           echo "otter-go never became healthy"; cat /tmp/otter-go.log; exit 1
 
+      - name: Start lir
+        env:
+          LIR_ADDR: ":8002"
+          DCIM_POSTGRES_DSN_RAW: postgres://dcim:dcim@localhost:5432/dcim
+          DCIM_JWT_SECRET: ci-e2e-not-a-secret
+        run: |
+          /tmp/lir > /tmp/lir.log 2>&1 &
+          for _ in $(seq 1 30); do
+            curl -fs http://localhost:8002/readyz >/dev/null && exit 0
+            sleep 1
+          done
+          echo "lir never became ready"; cat /tmp/lir.log; exit 1
+
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
@@ -382,8 +409,27 @@ jobs:
         working-directory: packages/finch
         run: ./node_modules/.bin/playwright install --with-deps chromium
 
-      - name: Start finch (vite dev proxies /api to otter-go)
+      # Read-only and without rights, as in the chart.
+      - name: Start wren
+        timeout-minutes: 20
+        run: |
+          until [ -s /tmp/wren-build.status ]; do sleep 2; done
+          if [ "$(cat /tmp/wren-build.status)" != 0 ]; then
+            echo "the wren image did not build"; tail -n 100 /tmp/wren-build.log; exit 1
+          fi
+          podman run -d --name wren -p 127.0.0.1:8082:8000 --read-only --tmpfs /tmp \
+            --cap-drop ALL --security-opt no-new-privileges localhost/dcim-wren:e2e
+          for _ in $(seq 1 30); do
+            curl -fs http://127.0.0.1:8082/healthz >/dev/null && exit 0
+            sleep 1
+          done
+          echo "wren never became healthy"; podman logs wren; exit 1
+
+      - name: Start finch (vite dev proxies to otter-go, lir and wren)
         working-directory: packages/finch
+        env:
+          LIR_URL: http://localhost:8002
+          WREN_URL: http://127.0.0.1:8082
         run: |
           node scripts/sync-nic-schema.mjs
           ./node_modules/.bin/vite --host 127.0.0.1 > /tmp/vite.log 2>&1 &
@@ -399,6 +445,17 @@ jobs:
           E2E_BASE_URL: http://localhost:5173
         run: ./node_modules/.bin/playwright test
 
+      # otter-go gives the same answers, so the suite passes without lir too.
+      # The tenant spec sends values that lir refuses and logs.
+      - name: Check that the suite reached lir
+        run: |
+          awk '/request_failed/ && /"status":422/ { n++ } END { exit !n }' /tmp/lir.log ||
+            { echo "::error::lir logged no refused request: /api/v1/lir did not reach it"; exit 1; }
+
+      - name: Save the wren log
+        if: failure()
+        run: podman logs wren > /tmp/wren.log 2>&1 || true
+
       - name: Upload failure artifacts
         if: failure()
         uses: actions/upload-artifact@v7
@@ -407,13 +464,18 @@ jobs:
           path: |
             packages/finch/test-results/
             /tmp/otter-go.log
+            /tmp/lir.log
+            /tmp/wren-build.log
+            /tmp/wren.log
             /tmp/vite.log
           retention-days: 7
 
   container-build:
     name: Container images build (Podman/Buildah)
     runs-on: ubuntu-latest
-    needs: [finch, go]
+    # wren and sqlc-drift hold the tests of the LIR app and of the LIR service
+    # against a real database. finch has no LIR screens to fall back on.
+    needs: [finch, go, wren, sqlc-drift]
     env:
       # On main: tag the commit SHA and `latest` so deploys can pin.
       # On PRs: tag only `ci` for build-only validation. Job-level so
@@ -607,6 +669,8 @@ jobs:
   helm:
     name: Helm chart lint + template
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7
 
@@ -616,14 +680,60 @@ jobs:
           version: v3.15.0
 
       - name: helm lint
-        run: helm lint deploy/helm/dcim deploy/helm/dhcp-site
+        run: |
+          helm lint deploy/helm/dcim -f deploy/helm/dcim/ci/ingress-values.yaml
+          helm lint deploy/helm/dhcp-site
 
       # Render both value sets and pipe through `kubectl apply --dry-run`
       # so we catch malformed YAML / invalid manifests before they hit
       # a real cluster. We don't have a persistent k3d in CI; the full
       # install drill is documented in docs/DEPLOYMENT.md.
       - name: helm template (default values)
-        run: helm template dcim deploy/helm/dcim > /tmp/dcim-default.yaml
+        run: |
+          helm template dcim deploy/helm/dcim \
+            -f deploy/helm/dcim/ci/ingress-values.yaml > /tmp/dcim-default.yaml
+
+      # The network policies would block the ingress controller, so the chart
+      # must stop and say what to add.
+      - name: helm template (must refuse an unnamed ingress controller)
+        run: |
+          if helm template dcim deploy/helm/dcim > /dev/null 2> /tmp/refused; then
+            echo "rendered without lir.allowFrom and wren.allowFrom"; exit 1
+          fi
+          cat /tmp/refused
+          grep -q 'allowFrom:' /tmp/refused
+
+      # A site with ingress paths of its own must not need a new value. finch
+      # then passes /lir on to wren, so wren's policy has to admit it.
+      - name: helm template (a site's own ingress paths)
+        run: |
+          helm template dcim deploy/helm/dcim \
+            --set 'ingress.hosts[0].host=dcim.example.test' \
+            --set 'ingress.hosts[0].paths[0].path=/api,ingress.hosts[0].paths[0].pathType=Prefix,ingress.hosts[0].paths[0].backend=otter-go' \
+            --set 'ingress.hosts[0].paths[1].path=/,ingress.hosts[0].paths[1].pathType=Prefix,ingress.hosts[0].paths[1].backend=finch' \
+            > /tmp/dcim-own-paths.yaml
+          grep -q 'name: dcim-finch-locations' /tmp/dcim-own-paths.yaml
+          grep -A 20 'name: dcim-dcim-wren' /tmp/dcim-own-paths.yaml > /tmp/wren-policy.yaml
+          grep -q 'app.kubernetes.io/name: finch' /tmp/wren-policy.yaml
+
+      - name: helm template (trusted proxies, no wren, refused paths)
+        run: |
+          render() { helm template dcim deploy/helm/dcim -f deploy/helm/dcim/ci/ingress-values.yaml "$@"; }
+          refuse() { # <expected text> <helm arguments>
+            want=$1; shift
+            if render "$@" > /dev/null 2> /tmp/refused; then echo "rendered: $*"; exit 1; fi
+            grep -qF "$want" /tmp/refused || { cat /tmp/refused; exit 1; }
+          }
+          render --set 'global.config.trustedProxies={192.0.2.10/32,192.0.2.11/32}' > /tmp/dcim-proxies.yaml
+          test "$(grep -c 'DCIM_TRUSTED_PROXIES, value: "192.0.2.10/32,192.0.2.11/32"' /tmp/dcim-proxies.yaml)" -eq 2
+          one='ingress.hosts[0].host=dcim.example.test,ingress.hosts[0].paths[0].pathType=Prefix'
+          render --set wren.enabled=false \
+            --set "$one,ingress.hosts[0].paths[0].path=/,ingress.hosts[0].paths[0].backend=finch" > /tmp/dcim-no-wren.yaml
+          if grep -q dcim-wren /tmp/dcim-no-wren.yaml; then echo "something still leads to wren"; exit 1; fi
+          refuse 'wren.enabled is false' --set wren.enabled=false
+          refuse 'lir.enabled is false' --set lir.enabled=false
+          refuse 'must not lead to wren' \
+            --set "$one,ingress.hosts[0].paths[0].path=/t/lir,ingress.hosts[0].paths[0].backend=wren"
 
       - name: helm template (k3d values)
         run: |
@@ -671,5 +781,11 @@ jobs:
           tar -xzf /tmp/kc.tar.gz -C /usr/local/bin kubeconform
           kubeconform -summary -strict -kubernetes-version 1.30.0 /tmp/dcim-default.yaml
           kubeconform -summary -strict -kubernetes-version 1.30.0 /tmp/dcim-k3d.yaml
+          kubeconform -summary -strict -kubernetes-version 1.30.0 /tmp/dcim-own-paths.yaml
+          kubeconform -summary -strict -kubernetes-version 1.30.0 /tmp/dcim-proxies.yaml /tmp/dcim-no-wren.yaml
           kubeconform -summary -strict -kubernetes-version 1.30.0 /tmp/dcim-lir-all.yaml
           kubeconform -summary -strict -kubernetes-version 1.30.0 /tmp/dhcp-site-4.yaml /tmp/dhcp-site-6.yaml
+
+      # finch's nginx with each file that sends LIR to its own services.
+      - name: Check where finch sends /lir
+        run: deploy/docker/check-finch-locations.sh
