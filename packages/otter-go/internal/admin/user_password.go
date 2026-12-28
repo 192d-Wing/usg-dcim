@@ -10,6 +10,7 @@ import (
 
 	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
 	"github.com/usg-dcim/packages/otter-go/internal/audit"
+	"github.com/usg-dcim/packages/otter-go/internal/auth"
 	"github.com/usg-dcim/packages/otter-go/internal/httpx"
 	"github.com/usg-dcim/packages/otter-go/internal/localpw"
 )
@@ -33,6 +34,26 @@ func (h *Handler) setUserPassword(w http.ResponseWriter, r *http.Request) {
 	var req setPasswordReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		httpx.Error(w, http.StatusBadRequest, "bad request body")
+		return
+	}
+	// Whoever sets a password can sign in as that user, so it counts as
+	// granting everything the user's assigned roles allow. Mapped roles
+	// don't count: a local sign-in never carries them. There is no exception
+	// for the caller's own account, because an API token could use it to
+	// gain its owner's full access.
+	//
+	// COMPLIANCE MAPPING:
+	// - NIST 800-53: AC-6 (Least Privilege), IA-5 (Authenticator Management)
+	held, err := h.Q.GetUserCapabilities(r.Context(), id)
+	if err != nil {
+		httpx.WriteMapped(w, err)
+		return
+	}
+	p, _ := auth.From(r.Context())
+	if extra := missingCaps(p, held); len(extra) > 0 {
+		extraJSON, _ := json.Marshal(extra)
+		httpx.Error(w, http.StatusForbidden,
+			"this user has capabilities you don't hold without a scope limit: "+string(extraJSON))
 		return
 	}
 	hash, err := localpw.Hash(req.Password)

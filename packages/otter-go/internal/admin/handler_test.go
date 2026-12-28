@@ -38,6 +38,10 @@ type fakeQ struct {
 	setPwErr  error
 	gotSetPw  dbq.SetUserPasswordHashParams
 
+	// Capabilities of the user whose password is set
+	userCaps    []string
+	userCapsErr error
+
 	// Roles
 	rolesList         []dbq.Role
 	rolesCount        int64
@@ -115,6 +119,10 @@ func (f *fakeQ) UpdateAdminUser(_ context.Context, a dbq.UpdateAdminUserParams) 
 func (f *fakeQ) SetUserPasswordHash(_ context.Context, a dbq.SetUserPasswordHashParams) (int64, error) {
 	f.gotSetPw = a
 	return f.setPwRows, f.setPwErr
+}
+
+func (f *fakeQ) GetUserCapabilities(_ context.Context, _ uuid.UUID) ([]string, error) {
+	return f.userCaps, f.userCapsErr
 }
 
 // ---- Role stubs (PR 75) ----

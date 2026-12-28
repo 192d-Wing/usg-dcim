@@ -171,6 +171,55 @@ func TestRevokeToken_RejectsWithoutDeleteCap(t *testing.T) {
 	}
 }
 
+type revokeFakeQ struct {
+	fakeQ
+	owner   uuid.UUID
+	revoked bool
+}
+
+func (f *revokeFakeQ) GetApiToken(_ context.Context, id uuid.UUID) (dbq.ApiToken, error) {
+	return dbq.ApiToken{ID: id, OwnerUserID: f.owner}, nil
+}
+func (f *revokeFakeQ) RevokeApiToken(_ context.Context, _ uuid.UUID) error {
+	f.revoked = true
+	return nil
+}
+
+// Limited users manage their own tokens; other people's need the capability
+// without a limit.
+func TestTokens_LimitedVersusUnlimited(t *testing.T) {
+	me := uuid.New()
+	const capCode = "admin:api-tokens:*"
+	site := Scope{SiteIDs: map[uuid.UUID]struct{}{uuid.New(): {}}}
+	for _, tc := range []struct {
+		name  string
+		scope Scope
+		owner uuid.UUID
+		want  int
+	}{
+		{"limited, own token", site, me, 200},
+		{"limited, other's token", site, uuid.New(), 403},
+		{"unlimited, other's token", GlobalScope(), uuid.New(), 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := &revokeFakeQ{owner: tc.owner}
+			r := chi.NewRouter()
+			(&Handler{Q: q, Mint: MintConfig{Secret: []byte("s"), TTLSecond: 60}}).Mount(r)
+			h := withPrincipal(r, Principal{Subject: me, Capabilities: []string{capCode}, Scopes: map[string]Scope{capCode: tc.scope}})
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest("DELETE", "/auth/tokens/"+uuid.NewString(), nil))
+			if rec.Code != tc.want || q.revoked != (tc.want == 200) {
+				t.Errorf("revoke = %d (revoked %v), want %d", rec.Code, q.revoked, tc.want)
+			}
+			rec = httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest("POST", "/auth/tokens", strings.NewReader(`{"name":"n","permission_codes":["admin:api-tokens:read"]}`)))
+			if rec.Code != 200 {
+				t.Errorf("create own token = %d, want 200", rec.Code)
+			}
+		})
+	}
+}
+
 func TestIssueToken_NoEscalation_403(t *testing.T) {
 	h := &Handler{Q: &fakeQ{}, Mint: MintConfig{Secret: []byte("s"), TTLSecond: 60}}
 	r := chi.NewRouter()

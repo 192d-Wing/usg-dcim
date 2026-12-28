@@ -412,6 +412,7 @@ func TestIdpMappingScopeSave_Live(t *testing.T) {
 	e := newScopeEnv(t)
 	user, _ := e.newUser()
 	e.assign(user, "MappingAdmin", "")
+	e.assign(user, "Reader", "") // mapping a role needs its capabilities
 	adminCred := e.session(user)
 	var roleID string
 	if err := e.pool.QueryRow(context.Background(), `SELECT id::text FROM roles WHERE name = 'Reader'`).Scan(&roleID); err != nil {

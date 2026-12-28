@@ -92,7 +92,7 @@ func TestCreateAssignment_HappyPath(t *testing.T) {
 	userID := uuid.New()
 	roleID := uuid.New()
 	f := &fakeQ{
-		roleByID:      map[uuid.UUID]dbq.Role{roleID: {ID: roleID, Name: "viewer"}},
+		roleByID:      map[uuid.UUID]dbq.Role{roleID: {ID: roleID, Name: "viewer", PermissionCodes: json.RawMessage(`["inventory:sites:read"]`)}},
 		roleNamesByID: map[uuid.UUID]string{roleID: "viewer"},
 	}
 	body, _ := json.Marshal(map[string]any{
@@ -119,7 +119,7 @@ func TestCreateAssignment_NoScopesIsValid(t *testing.T) {
 	userID := uuid.New()
 	roleID := uuid.New()
 	f := &fakeQ{
-		roleByID:      map[uuid.UUID]dbq.Role{roleID: {ID: roleID, Name: "global"}},
+		roleByID:      map[uuid.UUID]dbq.Role{roleID: {ID: roleID, Name: "global", PermissionCodes: json.RawMessage(`["inventory:sites:read"]`)}},
 		roleNamesByID: map[uuid.UUID]string{roleID: "global"},
 	}
 	body, _ := json.Marshal(map[string]any{"user_id": userID, "role_id": roleID})
@@ -149,7 +149,7 @@ func TestCreateAssignment_UserNotFoundIs404(t *testing.T) {
 	roleID := uuid.New()
 	f := &fakeQ{
 		getErr:   pgx.ErrNoRows, // user lookup fails
-		roleByID: map[uuid.UUID]dbq.Role{roleID: {ID: roleID}},
+		roleByID: map[uuid.UUID]dbq.Role{roleID: {ID: roleID, PermissionCodes: json.RawMessage(`["inventory:sites:read"]`)}},
 	}
 	body, _ := json.Marshal(map[string]any{"user_id": uuid.New(), "role_id": roleID})
 	rec := doReq(t, mount(f), "POST", "/admin/assignments", body)
@@ -172,7 +172,7 @@ func TestCreateAssignment_DuplicateIs409(t *testing.T) {
 	userID, roleID := uuid.New(), uuid.New()
 	existing := dbq.UserRole{ID: uuid.New(), UserID: userID, RoleID: roleID}
 	f := &fakeQ{
-		roleByID:      map[uuid.UUID]dbq.Role{roleID: {ID: roleID}},
+		roleByID:      map[uuid.UUID]dbq.Role{roleID: {ID: roleID, PermissionCodes: json.RawMessage(`["inventory:sites:read"]`)}},
 		dupAssignment: map[[2]uuid.UUID]dbq.UserRole{{userID, roleID}: existing},
 	}
 	body, _ := json.Marshal(map[string]any{"user_id": userID, "role_id": roleID})

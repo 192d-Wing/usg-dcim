@@ -535,6 +535,30 @@ func matchingScope(scopes map[string]Scope, code string) *Scope {
 	return matched
 }
 
+// HoldsGlobally reports whether the principal holds code with no scope
+// limit. Use it for actions on records that belong to no site or fabric.
+//
+// It differs from asking FindScope for IsGlobal: there an exact entry
+// overrides a wildcard, so an unlimited administrator who also has a narrow
+// limited role reads as limited. Here one unlimited grant is enough.
+func HoldsGlobally(p Principal, code string) bool {
+	if !HasCapability(p.Capabilities, code) {
+		return false
+	}
+	if len(p.Scopes) == 0 && len(p.IdpScopes) == 0 {
+		return true // no scope info at all: see FindScope
+	}
+	target := strings.Split(code, ":")
+	for _, scopes := range []map[string]Scope{p.Scopes, p.IdpScopes} {
+		for pattern, s := range scopes {
+			if s.IsGlobal && patternMatches(pattern, target) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // patternMatches reports whether `pattern` grants the cap code whose
 // `:`-split is `target`. Same segmented wildcard rules as
 // HasCapability: equal segment counts, and each `pattern` segment

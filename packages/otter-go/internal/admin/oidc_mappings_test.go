@@ -72,7 +72,7 @@ func TestListOidcMappings_RequiresReadCap(t *testing.T) {
 func TestCreateOidcMapping_HappyPath(t *testing.T) {
 	roleID := uuid.New()
 	f := &fakeQ{
-		roleByID:      map[uuid.UUID]dbq.Role{roleID: {ID: roleID, Name: "admin"}},
+		roleByID:      map[uuid.UUID]dbq.Role{roleID: {ID: roleID, Name: "admin", PermissionCodes: json.RawMessage(`["inventory:sites:read"]`)}},
 		roleNamesByID: map[uuid.UUID]string{roleID: "admin"},
 	}
 	body, _ := json.Marshal(map[string]any{
@@ -92,7 +92,7 @@ func TestCreateOidcMapping_HappyPath(t *testing.T) {
 func TestCreateOidcMapping_ExplicitClaimSource(t *testing.T) {
 	roleID := uuid.New()
 	f := &fakeQ{
-		roleByID:      map[uuid.UUID]dbq.Role{roleID: {ID: roleID, Name: "admin"}},
+		roleByID:      map[uuid.UUID]dbq.Role{roleID: {ID: roleID, Name: "admin", PermissionCodes: json.RawMessage(`["inventory:sites:read"]`)}},
 		roleNamesByID: map[uuid.UUID]string{roleID: "admin"},
 	}
 	body, _ := json.Marshal(map[string]any{
@@ -110,7 +110,7 @@ func TestCreateOidcMapping_ScopeDimensionAndTarget(t *testing.T) {
 	roleID := uuid.New()
 	siteID := uuid.New().String()
 	f := &fakeQ{
-		roleByID:      map[uuid.UUID]dbq.Role{roleID: {ID: roleID, Name: "site-admin"}},
+		roleByID:      map[uuid.UUID]dbq.Role{roleID: {ID: roleID, Name: "site-admin", PermissionCodes: json.RawMessage(`["inventory:sites:read"]`)}},
 		roleNamesByID: map[uuid.UUID]string{roleID: "site-admin"},
 		scopeMatches:  map[string]int64{"site=" + siteID: 1},
 	}
@@ -137,7 +137,7 @@ func TestCreateOidcMapping_GlobalScopeNormalizesToNull(t *testing.T) {
 	// _validate_scope_dimension which returns None for "global").
 	roleID := uuid.New()
 	f := &fakeQ{
-		roleByID:      map[uuid.UUID]dbq.Role{roleID: {ID: roleID, Name: "admin"}},
+		roleByID:      map[uuid.UUID]dbq.Role{roleID: {ID: roleID, Name: "admin", PermissionCodes: json.RawMessage(`["inventory:sites:read"]`)}},
 		roleNamesByID: map[uuid.UUID]string{roleID: "admin"},
 	}
 	body, _ := json.Marshal(map[string]any{
@@ -181,7 +181,7 @@ func TestCreateOidcMapping_RoleNotFoundIs404(t *testing.T) {
 func TestCreateOidcMapping_DuplicateIdpRoleIs409(t *testing.T) {
 	roleID := uuid.New()
 	f := &fakeQ{
-		roleByID: map[uuid.UUID]dbq.Role{roleID: {ID: roleID}},
+		roleByID: map[uuid.UUID]dbq.Role{roleID: {ID: roleID, PermissionCodes: json.RawMessage(`["inventory:sites:read"]`)}},
 		oidcByIdpRole: map[string]dbq.OidcRoleMapping{
 			"dup": {ID: uuid.New(), IdpRole: "dup"},
 		},
@@ -217,7 +217,7 @@ func TestUpdateOidcMapping_HappyPath(t *testing.T) {
 	id := uuid.New()
 	roleID := uuid.New()
 	f := &fakeQ{
-		roleByID:      map[uuid.UUID]dbq.Role{roleID: {ID: roleID, Name: "admin"}},
+		roleByID:      map[uuid.UUID]dbq.Role{roleID: {ID: roleID, Name: "admin", PermissionCodes: json.RawMessage(`["inventory:sites:read"]`)}},
 		roleNamesByID: map[uuid.UUID]string{roleID: "admin"},
 		oidcUpdateOut: dbq.OidcRoleMapping{ID: id, DcimRoleID: roleID},
 	}
@@ -274,8 +274,10 @@ func TestUpdateOidcMapping_NullScopeDimensionClearsTarget(t *testing.T) {
 	// handles this; the handler forwards the *Set flag.
 	id := uuid.New()
 	dim, target := "site", "E1"
+	roleID := uuid.New()
 	f := &fakeQ{
-		oidcByID:      map[uuid.UUID]dbq.OidcRoleMapping{id: {ID: id, ScopeDimension: &dim, ScopeTarget: &target}},
+		roleByID:      map[uuid.UUID]dbq.Role{roleID: {ID: roleID, PermissionCodes: json.RawMessage(`["inventory:sites:read"]`)}},
+		oidcByID:      map[uuid.UUID]dbq.OidcRoleMapping{id: {ID: id, DcimRoleID: roleID, ScopeDimension: &dim, ScopeTarget: &target}},
 		oidcUpdateOut: dbq.OidcRoleMapping{ID: id},
 	}
 	body := []byte(`{"scope_dimension":null}`)
@@ -371,8 +373,8 @@ func TestOidcMapping_ScopeIsChecked(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &fakeQ{
-				roleByID:     map[uuid.UUID]dbq.Role{roleID: {ID: roleID}},
-				oidcByID:     map[uuid.UUID]dbq.OidcRoleMapping{id: {ID: id, ScopeDimension: &siteDim, ScopeTarget: &siteTarget}},
+				roleByID:     map[uuid.UUID]dbq.Role{roleID: {ID: roleID, PermissionCodes: json.RawMessage(`["inventory:sites:read"]`)}},
+				oidcByID:     map[uuid.UUID]dbq.OidcRoleMapping{id: {ID: id, DcimRoleID: roleID, ScopeDimension: &siteDim, ScopeTarget: &siteTarget}},
 				scopeMatches: map[string]int64{"region=EAST": 1, "site=E1": 1, "site=W1": 1, "site=DUP": 2, "enclave=e1": 1},
 			}
 			body := `{"idp_role":"r","dcim_role_id":"` + roleID.String() + `",` + tc.scope + `}`
