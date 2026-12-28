@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -18,7 +19,9 @@ import (
 
 type fakeQ struct {
 	userCaps      []string
-	idpCaps       []string
+	idpCaps       []string // mapped without a scope
+	idpRows       []dbq.GetIdpRoleScopedCapabilitiesRow
+	idpErr        error
 	revoked       bool
 	user          dbq.User
 	userErr       error
@@ -46,9 +49,13 @@ func (f *fakeQ) ActivateCollectorToken(_ context.Context, id uuid.UUID) error {
 func (f *fakeQ) GetUserCapabilities(_ context.Context, _ uuid.UUID) ([]string, error) {
 	return f.userCaps, nil
 }
-func (f *fakeQ) GetCapabilitiesForIdpRoles(_ context.Context, roles []string) ([]string, error) {
+func (f *fakeQ) GetIdpRoleScopedCapabilities(_ context.Context, roles []string) ([]dbq.GetIdpRoleScopedCapabilitiesRow, error) {
 	f.gotIdpRoles = roles
-	return f.idpCaps, nil
+	rows := slices.Clone(f.idpRows)
+	for _, code := range f.idpCaps {
+		rows = append(rows, dbq.GetIdpRoleScopedCapabilitiesRow{Code: code})
+	}
+	return rows, f.idpErr
 }
 func (f *fakeQ) GetUserScopedCapabilities(_ context.Context, _ uuid.UUID) ([]dbq.GetUserScopedCapabilitiesRow, error) {
 	return nil, nil
@@ -336,6 +343,36 @@ func TestVerifying_ScopeQueryErrorFailsClosed(t *testing.T) {
 			}
 			if called != (tc.wantStatus == http.StatusOK) {
 				t.Errorf("handler called = %v with status %d", called, rec.Code)
+			}
+		})
+	}
+}
+
+// A failed mapping lookup must stop the request: carrying on would drop
+// the mapped capabilities at best and their limits at worst.
+func TestIdpMappingQueryErrorFailsClosed(t *testing.T) {
+	bearer := func(q Querier) func(http.Handler) http.Handler {
+		return Verifying(nopLogger(), q, VerifierConfig{PrimarySecret: []byte("s")})
+	}
+	e := newDispatchEnv(t, ModeConsole)
+	e.q.idpErr = errors.New("db down")
+	for name, tc := range map[string]struct {
+		mw     func(http.Handler) http.Handler
+		header string
+		value  string
+	}{
+		"session": {bearer(&fakeQ{idpErr: errors.New("db down")}), "Authorization",
+			"Bearer " + mintJWT(t, []byte("s"), uuid.New(), "j", time.Now().Add(time.Minute), []string{"r"})},
+		"console": {e.mw, ConsoleAssertionHeader, sign(t, e.k, baseClaims(), nil)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := tc.mw(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("handler ran") }))
+			req := httptest.NewRequest("GET", "/x", nil)
+			req.Header.Set(tc.header, tc.value)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != http.StatusInternalServerError {
+				t.Errorf("status = %d, want 500", rec.Code)
 			}
 		})
 	}

@@ -76,6 +76,7 @@ type fakeQ struct {
 	oidcUpdateOut    dbq.OidcRoleMapping
 	oidcUpdateErr    error
 	oidcDeleteRows   int64
+	scopeMatches     map[string]int64 // "dimension=target" → rows found
 	gotOidcCreate    dbq.CreateOidcRoleMappingParams
 	gotOidcUpdate    dbq.UpdateOidcRoleMappingParams
 }
@@ -252,6 +253,9 @@ func (f *fakeQ) UpdateOidcRoleMapping(_ context.Context, a dbq.UpdateOidcRoleMap
 		out = dbq.OidcRoleMapping{ID: a.ID, ClaimSource: defaultString(a.ClaimSource, "")}
 	}
 	return out, nil
+}
+func (f *fakeQ) CountScopeTargetMatches(_ context.Context, a dbq.CountScopeTargetMatchesParams) (int64, error) {
+	return f.scopeMatches[a.Dimension+"="+a.Target], nil
 }
 func (f *fakeQ) DeleteOidcRoleMapping(_ context.Context, _ uuid.UUID) (int64, error) {
 	return f.oidcDeleteRows, nil

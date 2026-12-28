@@ -112,6 +112,7 @@ func TestCreateOidcMapping_ScopeDimensionAndTarget(t *testing.T) {
 	f := &fakeQ{
 		roleByID:      map[uuid.UUID]dbq.Role{roleID: {ID: roleID, Name: "site-admin"}},
 		roleNamesByID: map[uuid.UUID]string{roleID: "site-admin"},
+		scopeMatches:  map[string]int64{"site=" + siteID: 1},
 	}
 	body, _ := json.Marshal(map[string]any{
 		"idp_role":        "kc-site-admin",
@@ -143,13 +144,15 @@ func TestCreateOidcMapping_GlobalScopeNormalizesToNull(t *testing.T) {
 		"idp_role":        "x",
 		"dcim_role_id":    roleID,
 		"scope_dimension": "global",
-		"scope_target":    "some-target",
+		"scope_target":    "",
 	})
-	doReq(t, mount(f), "POST", "/admin/oidc-role-mappings", body)
+	if rec := doReq(t, mount(f), "POST", "/admin/oidc-role-mappings", body); rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d (body=%s)", rec.Code, rec.Body.String())
+	}
 	if f.gotOidcCreate.ScopeDimension != nil {
 		t.Errorf("scope_dimension = %v, want nil for 'global'", f.gotOidcCreate.ScopeDimension)
 	}
-	// Target should also be cleared when dimension is null.
+	// An empty target is stored as NULL too.
 	if f.gotOidcCreate.ScopeTarget != nil {
 		t.Errorf("scope_target = %v, want nil when dimension is null", f.gotOidcCreate.ScopeTarget)
 	}
@@ -270,7 +273,11 @@ func TestUpdateOidcMapping_NullScopeDimensionClearsTarget(t *testing.T) {
 	// even if the caller omitted it. SQL CASE in update query
 	// handles this; the handler forwards the *Set flag.
 	id := uuid.New()
-	f := &fakeQ{oidcUpdateOut: dbq.OidcRoleMapping{ID: id}}
+	dim, target := "site", "E1"
+	f := &fakeQ{
+		oidcByID:      map[uuid.UUID]dbq.OidcRoleMapping{id: {ID: id, ScopeDimension: &dim, ScopeTarget: &target}},
+		oidcUpdateOut: dbq.OidcRoleMapping{ID: id},
+	}
 	body := []byte(`{"scope_dimension":null}`)
 	rec := doReq(t, mount(f), "PATCH", "/admin/oidc-role-mappings/"+id.String(), body)
 	if rec.Code != http.StatusOK {
@@ -331,6 +338,59 @@ func TestDeleteOidcMapping_RequiresDeleteCap(t *testing.T) {
 	mount(&fakeQ{}).ServeHTTP(rec, req)
 	if rec.Code != http.StatusForbidden {
 		t.Errorf("status = %d, want 403", rec.Code)
+	}
+}
+
+// ---- scope checks ----
+
+// A mapping may only be saved with a scope that names exactly one target,
+// or with none. Creating and updating apply the same rule.
+func TestOidcMapping_ScopeIsChecked(t *testing.T) {
+	id, roleID := uuid.New(), uuid.New()
+	siteDim, siteTarget := "site", "E1"
+	for _, tc := range []struct {
+		name, scope  string // JSON members
+		createStatus int
+		updateStatus int // of a mapping now scoped to site E1
+	}{
+		{"global", `"scope_dimension":"global"`, 201, 200},
+		{"known target", `"scope_dimension":"region","scope_target":"EAST"`, 201, 200},
+		{"enclave", `"scope_dimension":"enclave","scope_target":"e1"`, 201, 200},
+		{"unknown target", `"scope_dimension":"region","scope_target":"NORTH"`, 400, 400},
+		{"ambiguous target", `"scope_dimension":"site","scope_target":"DUP"`, 400, 400},
+		{"empty target", `"scope_dimension":"site","scope_target":""`, 400, 400},
+		{"null target", `"scope_dimension":"site","scope_target":null`, 400, 400},
+		{"global with target", `"scope_dimension":"global","scope_target":"E1"`, 400, 400},
+		{"unknown dimension", `"scope_dimension":"planet","scope_target":"E1"`, 400, 400},
+		{"dimension of the wrong type", `"scope_dimension":5`, 400, 400},
+		{"target of the wrong type", `"scope_dimension":"site","scope_target":5`, 400, 400},
+		// Half a scope: an update combines it with the stored half.
+		{"target only", `"scope_target":"W1"`, 400, 200},
+		{"unknown target only", `"scope_target":"E9"`, 400, 400},
+		{"dimension only", `"scope_dimension":"region"`, 400, 400},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeQ{
+				roleByID:     map[uuid.UUID]dbq.Role{roleID: {ID: roleID}},
+				oidcByID:     map[uuid.UUID]dbq.OidcRoleMapping{id: {ID: id, ScopeDimension: &siteDim, ScopeTarget: &siteTarget}},
+				scopeMatches: map[string]int64{"region=EAST": 1, "site=E1": 1, "site=W1": 1, "site=DUP": 2, "enclave=e1": 1},
+			}
+			body := `{"idp_role":"r","dcim_role_id":"` + roleID.String() + `",` + tc.scope + `}`
+			rec := doReq(t, mount(f), "POST", "/admin/oidc-role-mappings", []byte(body))
+			if rec.Code != tc.createStatus {
+				t.Errorf("create = %d %s, want %d", rec.Code, rec.Body, tc.createStatus)
+			}
+			if rec.Code != http.StatusCreated && f.gotOidcCreate.IdpRole != "" {
+				t.Error("refused mapping was saved")
+			}
+			rec = doReq(t, mount(f), "PATCH", "/admin/oidc-role-mappings/"+id.String(), []byte(`{`+tc.scope+`}`))
+			if rec.Code != tc.updateStatus {
+				t.Errorf("update = %d %s, want %d", rec.Code, rec.Body, tc.updateStatus)
+			}
+			if rec.Code != http.StatusOK && f.gotOidcUpdate.ID != uuid.Nil {
+				t.Error("refused update was saved")
+			}
+		})
 	}
 }
 

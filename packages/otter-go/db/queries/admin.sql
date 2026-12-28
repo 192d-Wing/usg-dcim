@@ -188,6 +188,26 @@ SET claim_source    = COALESCE(sqlc.narg(claim_source)::text, claim_source),
 WHERE id = $1
 RETURNING *;
 
+-- name: CountScopeTargetMatches :one
+-- How many rows a mapping's scope target names. Only 1 is usable; see
+-- GetIdpRoleScopedCapabilities (auth.sql), and keep the two in step.
+-- Enclaves and classifications are free text with no table to check.
+SELECT (CASE sqlc.arg(dimension)::text
+    WHEN 'region' THEN (SELECT count(*) FROM regions x
+        WHERE x.code = sqlc.arg(target)::text OR x.id::text = lower(sqlc.arg(target)::text))
+    WHEN 'site' THEN (SELECT count(*) FROM sites x
+        WHERE x.code = sqlc.arg(target)::text OR x.id::text = lower(sqlc.arg(target)::text))
+    WHEN 'site_group' THEN (SELECT count(*) FROM site_groups x
+        WHERE x.name = sqlc.arg(target)::text OR x.id::text = lower(sqlc.arg(target)::text))
+    WHEN 'organization' THEN (SELECT count(*) FROM organizations x
+        WHERE x.name = sqlc.arg(target)::text OR x.id::text = lower(sqlc.arg(target)::text))
+    WHEN 'fabric' THEN (SELECT count(*) FROM fabrics x
+        WHERE x.slug = sqlc.arg(target)::text OR x.id::text = lower(sqlc.arg(target)::text))
+    WHEN 'enclave' THEN 1
+    WHEN 'classification' THEN 1
+    ELSE 0
+END)::bigint AS matches;
+
 -- name: DeleteOidcRoleMapping :execrows
 DELETE FROM oidc_role_mappings WHERE id = $1;
 

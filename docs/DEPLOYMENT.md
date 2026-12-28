@@ -277,6 +277,60 @@ helm upgrade --install dcim deploy/helm/dcim \
 
 See `deploy/helm/dcim/values.yaml` for the full surface.
 
+### Upgrading: scoped role mappings now apply
+
+**Security fix; some users lose access.** Identity provider (OIDC) role mappings
+can be limited to a region, site, site group, organization, fabric, enclave or
+classification. Until this release otter-go stored that limit but ignored it, so
+everyone with such a mapping had the mapped role everywhere. The limit now applies
+to SSO and console sign-ins alike, from the first request after the upgrade.
+
+- Users keep access only inside the scope of their mappings, plus whatever their
+  directly assigned roles allow.
+- A mapping whose target can't be found, or matches several items, now gives
+  access to nothing.
+- An `enclave` or `classification` mapping gives no access to site or fabric
+  lists.
+- Mappings without a scope, directly assigned roles and API tokens are unchanged.
+- The API now refuses to save a mapping with an unknown or ambiguous target, or
+  with a target but no dimension.
+
+Before upgrading, list the affected mappings and correct any that would leave users
+without the access they need. It only reads:
+
+```sql
+SELECT m.idp_role, r.name AS dcim_role, m.scope_dimension, m.scope_target,
+       CASE WHEN m.scope_dimension IS NULL THEN 'NO ACCESS: target without a dimension'
+            WHEN COALESCE(m.scope_target, '') = '' THEN 'NO ACCESS: no target'
+            WHEN t.matches = 0 THEN 'NO ACCESS: target not found'
+            WHEN t.matches > 1 THEN 'NO ACCESS: target matches ' || t.matches || ' items, use an ID'
+            WHEN m.scope_dimension::text IN ('enclave', 'classification') THEN 'label checks only, no lists'
+            ELSE 'limited to the target' END AS after_upgrade
+FROM oidc_role_mappings m
+JOIN roles r ON r.id = m.dcim_role_id
+CROSS JOIN LATERAL (SELECT CASE m.scope_dimension::text
+    WHEN 'region' THEN (SELECT count(*) FROM regions x
+        WHERE x.code = m.scope_target OR x.id::text = lower(m.scope_target))
+    WHEN 'site' THEN (SELECT count(*) FROM sites x
+        WHERE x.code = m.scope_target OR x.id::text = lower(m.scope_target))
+    WHEN 'site_group' THEN (SELECT count(*) FROM site_groups x
+        WHERE x.name = m.scope_target OR x.id::text = lower(m.scope_target))
+    WHEN 'organization' THEN (SELECT count(*) FROM organizations x
+        WHERE x.name = m.scope_target OR x.id::text = lower(m.scope_target))
+    WHEN 'fabric' THEN (SELECT count(*) FROM fabrics x
+        WHERE x.slug = m.scope_target OR x.id::text = lower(m.scope_target))
+    ELSE 1 END AS matches) t
+WHERE m.scope_dimension::text <> 'global'
+   OR (m.scope_dimension IS NULL AND m.scope_target <> '')
+ORDER BY m.idp_role;
+```
+
+No rows means nobody is affected. Otherwise, treat everyone who held one of those
+roles as having had the DCIM role without a limit since the mapping was created
+(`oidc_role_mappings.created_at`), and review `audit_log` for their changes. DCIM
+does not store who holds which identity provider role; get that from the identity
+provider. There is no schema change. Rolling back removes the limits again.
+
 ### Cilium BGP exposure (optional)
 
 Set `bgp.enabled=true` and the chart emits four Cilium CRDs to advertise

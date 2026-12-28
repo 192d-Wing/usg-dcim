@@ -28,15 +28,14 @@
 // preserve enterprise-default visibility by also matching NULL
 // site_scope_id / site_id). Remaining: auth-handler retrofit
 // (api_tokens, user roles), rooms/rows LIST filtering (2-hop via
-// buildings), IdP-mapping scope resolver. BGP policy resources
+// buildings). BGP policy resources
 // (asns/prefix-lists/community-lists/route-maps + entries) are
 // intentionally global — they have no scope FK and cannot be
 // ABAC-scoped without a schema change.
 //
-// OIDC-mapping scope resolution (the cross-table code→UUID lookups
-// from _resolve_mapping_scope in Python) is intentionally deferred —
-// IdP roles fall back to global scope so the behavior is no-worse than
-// today's "every cap is global" status quo.
+// Scopes on identity provider role mappings store codes or names. The
+// GetIdpRoleScopedCapabilities query turns them into UUIDs, and
+// Principal.IdpScopes holds the result.
 package auth
 
 import (
@@ -474,10 +473,25 @@ func FindScope(p Principal, code string) *Scope {
 	if !HasCapability(p.Capabilities, code) {
 		return nil
 	}
-	if p.Scopes == nil {
-		g := GlobalScope()
-		return &g
+	direct, mapped := directScope(p.Scopes, code), matchingScope(p.IdpScopes, code)
+	switch {
+	case direct != nil && mapped != nil:
+		u := direct.Union(*mapped)
+		return &u
+	case direct != nil:
+		return direct
+	case mapped != nil:
+		return mapped
 	}
+	// Held with no scope entry at all: preserve the legacy permissive
+	// default — matches Python's "held but unscoped → unrestricted".
+	g := GlobalScope()
+	return &g
+}
+
+// directScope looks up the scope that directly assigned roles give code,
+// or nil when they have no entry for it.
+func directScope(scopes map[string]Scope, code string) *Scope {
 	// Lookup order, mirroring Python find_matching_capability:
 	//   1. Exact code match wins — most-specific scope binding.
 	//   2. Bare global `*` short-circuits.
@@ -490,19 +504,23 @@ func FindScope(p Principal, code string) *Scope {
 	//      site binding and serving fleet-wide data. Now the
 	//      `audit:*` scope is correctly applied to
 	//      FindScope(p, "audit:events:read").
-	//   4. If nothing matches at the scope layer but HasCapability
-	//      returned true (cap held via some other path), preserve the
-	//      legacy permissive default of GlobalScope — matches Python's
-	//      "held but unscoped → unrestricted" semantic.
-	if s, ok := p.Scopes[code]; ok {
+	if s, ok := scopes[code]; ok {
 		return &s
 	}
-	if s, ok := p.Scopes["*"]; ok {
+	if s, ok := scopes["*"]; ok {
 		return &s
 	}
+	return matchingScope(scopes, code)
+}
+
+// matchingScope unions the scopes of every key that grants code, or
+// returns nil when none does. Mapped roles use it alone: a user often
+// holds several at once (a narrow role and the wider one that includes
+// it), and each must add access, never narrow another.
+func matchingScope(scopes map[string]Scope, code string) *Scope {
 	target := strings.Split(code, ":")
 	var matched *Scope
-	for pattern, scope := range p.Scopes {
+	for pattern, scope := range scopes {
 		if !patternMatches(pattern, target) {
 			continue
 		}
@@ -514,11 +532,7 @@ func FindScope(p Principal, code string) *Scope {
 		u := matched.Union(scope)
 		matched = &u
 	}
-	if matched != nil {
-		return matched
-	}
-	g := GlobalScope()
-	return &g
+	return matched
 }
 
 // patternMatches reports whether `pattern` grants the cap code whose
@@ -648,6 +662,23 @@ func resolveUserScopes(rows []dbq.GetUserScopedCapabilitiesRow) map[string]Scope
 		s := out[r.Code]
 		add := scopeRowToDimension(r.ScopeType, r.TargetID)
 		out[r.Code] = s.Union(add)
+	}
+	return out
+}
+
+// resolveIdpScopes is resolveUserScopes for identity provider role
+// mappings. Unlike there, a scope without a target matches nothing: the
+// query clears targets it can't resolve.
+func resolveIdpScopes(rows []dbq.GetIdpRoleScopedCapabilitiesRow) map[string]Scope {
+	out := make(map[string]Scope, len(rows))
+	for _, r := range rows {
+		var add Scope // matches nothing
+		if r.ScopeType == "" || r.ScopeType == "global" {
+			add = GlobalScope()
+		} else if r.TargetID != "" {
+			add = scopeRowToDimension(&r.ScopeType, &r.TargetID)
+		}
+		out[r.Code] = out[r.Code].Union(add)
 	}
 	return out
 }
