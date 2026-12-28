@@ -114,6 +114,17 @@ func (f *fakeQ) savedGrant() bool {
 		f.gotRoleUpdate.ID != uuid.Nil || f.gotSetPw.ID != uuid.Nil
 }
 
+// checkGrant checks the status, and that a refused change was not saved.
+func checkGrant(t *testing.T, f *fakeQ, rec *httptest.ResponseRecorder, want int) {
+	t.Helper()
+	if rec.Code != want {
+		t.Errorf("status = %d, want %d (body=%s)", rec.Code, want, rec.Body)
+	}
+	if rec.Code >= 400 && f.savedGrant() {
+		t.Error("refused change was saved")
+	}
+}
+
 // An administrator whose admin rights are unlimited may still pass on only
 // what they hold without a limit, whatever scope they put on the grant.
 func TestAdminGrants_OnlyWhatTheCallerHoldsWithoutLimit(t *testing.T) {
@@ -171,12 +182,7 @@ func TestAdminGrants_OnlyWhatTheCallerHoldsWithoutLimit(t *testing.T) {
 				if codes.allowed {
 					want = rq.ok
 				}
-				if rec.Code != want {
-					t.Errorf("status = %d, want %d (body=%s)", rec.Code, want, rec.Body)
-				}
-				if rec.Code >= 400 && f.savedGrant() {
-					t.Error("refused change was saved")
-				}
+				checkGrant(t, f, rec, want)
 			})
 		}
 	}
