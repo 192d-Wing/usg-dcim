@@ -9,7 +9,6 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
 	"github.com/usg-dcim/packages/otter-go/internal/audit"
@@ -73,7 +72,7 @@ type Handler struct {
 }
 
 // NewHandler wires the concrete pool-backed handler used by main.
-func NewHandler(q Querier, pool *pgxpool.Pool, rec audit.Recorder) *Handler {
+func NewHandler(q Querier, pool txBeginner, rec audit.Recorder) *Handler {
 	return &Handler{Q: q, Pool: pool, Audit: rec}
 }
 

@@ -136,16 +136,16 @@ pub fn PoolFields(p: &PoolFieldsProps) -> Html {
         <>
             <ErrorSummary errors={errors.clone()} attempt={p.attempt} />
             <TextField
-                id="pool-name" label="Name" value={now.name.clone()} error={error_for(errors, "pool-name")}
+                id="pool-name" label="Name" maxlength={128} value={now.name.clone()} error={error_for(errors, "pool-name")}
                 oninput={form.on(|f, v| f.name = v)}
             />
             <TextField
-                id="pool-slug" label="Short name" kind={InputKind::Code} value={now.slug.clone()}
+                id="pool-slug" label="Short name" maxlength={64} kind={InputKind::Code} value={now.slug.clone()}
                 hint="For addresses and scripts: small letters, digits and hyphens"
                 error={error_for(errors, "pool-slug")} oninput={form.on(|f, v| f.slug = v)}
             />
             <TextArea
-                id="pool-description" label="Description" optional={true} rows={2}
+                id="pool-description" label="Description" maxlength={512} optional={true} rows={2}
                 value={now.description.clone()} oninput={form.on(|f, v| f.description = v)}
             />
             <SelectField
@@ -171,17 +171,17 @@ pub fn PoolFields(p: &PoolFieldsProps) -> Html {
                 {choices} hint={fabric_hint} onchange={form.on(|f, v| f.fabric = v)}
             />
             <TextField
-                id="pool-classification" label="Classification" optional={true}
+                id="pool-classification" label="Classification" maxlength={32} optional={true}
                 value={now.classification.clone()} hint="For example NIPR or SIPR"
                 oninput={form.on(|f, v| f.classification = v)}
             />
             <TextField
-                id="pool-purpose" label="Default purpose" optional={true} value={now.purpose.clone()}
+                id="pool-purpose" label="Default purpose" maxlength={32} optional={true} value={now.purpose.clone()}
                 hint="Used for a block when the request names no purpose"
                 oninput={form.on(|f, v| f.purpose = v)}
             />
             <TextField
-                id="pool-arin" label="ARIN parent net handle" kind={InputKind::Code} optional={true}
+                id="pool-arin" label="ARIN parent net handle" maxlength={64} kind={InputKind::Code} optional={true}
                 value={now.arin.clone()}
                 hint="Such as NET-198-51-100-0-1. Blocks from this pool are then registered with ARIN. Leave empty to keep them internal"
                 oninput={form.on(|f, v| f.arin = v)}

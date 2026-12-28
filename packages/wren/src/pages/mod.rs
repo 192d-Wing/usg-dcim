@@ -3,6 +3,7 @@
 
 mod allocations;
 mod approvals;
+mod paging;
 mod parts;
 mod pending;
 mod pool;

@@ -60,8 +60,10 @@ type Querier interface {
 	GetLirPool(ctx context.Context, id uuid.UUID) (dbq.LirPool, error)
 	CreateLirPool(ctx context.Context, arg dbq.CreateLirPoolParams) (dbq.LirPool, error)
 	UpdateLirPool(ctx context.Context, arg dbq.UpdateLirPoolParams) (dbq.LirPool, error)
-	DeleteLirPool(ctx context.Context, id uuid.UUID) error
+	LockLirPoolForDelete(ctx context.Context, id uuid.UUID) (dbq.LockLirPoolForDeleteRow, error)
+	DeleteLirPool(ctx context.Context, poolID uuid.UUID) (dbq.DeleteLirPoolRow, error)
 	CountAllocationsForPool(ctx context.Context, poolID uuid.UUID) (int64, error)
+	CountRequestsForPool(ctx context.Context, poolID uuid.UUID) (int64, error)
 
 	// Pool ↔ supernet linkage
 	ListPoolSourceSupernets(ctx context.Context, arg dbq.ListPoolSourceSupernetsParams) ([]dbq.ListPoolSourceSupernetsRow, error)
@@ -69,7 +71,6 @@ type Querier interface {
 	GetSupernetForLirAttach(ctx context.Context, id uuid.UUID) (dbq.GetSupernetForLirAttachRow, error)
 	AttachSupernetToPool(ctx context.Context, arg dbq.AttachSupernetToPoolParams) error
 	DetachSupernetFromPool(ctx context.Context, arg dbq.DetachSupernetFromPoolParams) error
-	DetachAllPoolSupernets(ctx context.Context, poolID uuid.UUID) error
 	CountAllocationsForPoolSupernet(ctx context.Context, poolSupernetID uuid.UUID) (int64, error)
 
 	// Requests
@@ -98,9 +99,24 @@ type Querier interface {
 	ConfirmReturnLirAllocation(ctx context.Context, arg dbq.ConfirmReturnLirAllocationParams) (dbq.ConfirmReturnLirAllocationRow, error)
 }
 
+// TxBeginner is the part of *pgxpool.Pool that deleting a pool needs.
+type TxBeginner interface {
+	BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error)
+}
+
 type Handler struct {
 	Q     Querier
 	Audit audit.Recorder
+	// Pool runs a pool delete in one transaction. When nil (tests), its
+	// steps run on Q one by one.
+	Pool TxBeginner
+}
+
+// NewHandler returns a handler that does all its work on db. The services
+// use it, so that none can leave out Pool.
+func NewHandler(db httpx.Database) *Handler {
+	q := dbq.New(db)
+	return &Handler{Q: q, Audit: q, Pool: db}
 }
 
 func (h *Handler) Mount(r chi.Router) {

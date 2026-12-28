@@ -34,6 +34,7 @@ import (
 
 	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
 	"github.com/usg-dcim/packages/otter-go/internal/auth"
+	"github.com/usg-dcim/packages/otter-go/internal/httpx"
 	"github.com/usg-dcim/packages/otter-go/internal/lir"
 	"github.com/usg-dcim/packages/otter-go/internal/lir/arin"
 )
@@ -210,8 +211,9 @@ func (db *liveDB) organization(name string) uuid.UUID {
 }
 
 func (db *liveDB) router() http.Handler {
-	q := dbq.New(db.api)
-	return newRouter(db.api.Ping, mustAuth(db.t, q), &lir.Handler{Q: q, Audit: q})
+	pool := httpx.NameRequests(db.api)
+	q := dbq.New(pool)
+	return newRouter(db.api.Ping, defaultClientIP, mustAuth(db.t, q), lir.NewHandler(pool))
 }
 
 // call sends a request to /api/v1/lir, checks the status and decodes the

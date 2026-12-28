@@ -167,6 +167,9 @@ type Querier interface {
 	CountPrefixLists(ctx context.Context, family *string) (int64, error)
 	CountRacks(ctx context.Context, arg CountRacksParams) (int64, error)
 	CountRegions(ctx context.Context, regionIds []uuid.UUID) (int64, error)
+	// Refuses pool delete when requests still reference it, whatever their
+	// status: decided and cancelled requests keep their pool.
+	CountRequestsForPool(ctx context.Context, poolID uuid.UUID) (int64, error)
 	CountRooms(ctx context.Context, arg CountRoomsParams) (int64, error)
 	CountRouteMapEntries(ctx context.Context, routeMapID *uuid.UUID) (int64, error)
 	CountRouteMaps(ctx context.Context) (int64, error)
@@ -455,7 +458,10 @@ type Querier interface {
 	// the named zones. Operator-authored manual rows stay put.
 	DeleteIPAMRecordsInZones(ctx context.Context, zoneIds []uuid.UUID) error
 	DeleteIPAddress(ctx context.Context, id uuid.UUID) error
-	DeleteLirPool(ctx context.Context, id uuid.UUID) error
+	// Detaches the pool's source supernets, deletes the pool and returns the
+	// number of pools deleted (0 or 1) and the ids of the supernets for the
+	// audit row (ON DELETE SET NULL would not report them).
+	DeleteLirPool(ctx context.Context, poolID uuid.UUID) (DeleteLirPoolRow, error)
 	DeleteMaintenanceWindow(ctx context.Context, id uuid.UUID) error
 	// ===== Zone import (PR 82) =====
 	// Zone import replaces existing source=manual rows; IPAM-projected
@@ -498,11 +504,6 @@ type Querier interface {
 	// rows whose lease lapsed > grace_seconds ago to status=deprecated.
 	// Static + reservation rows are untouched (the source filter).
 	DeprecateExpiredDhcpLeases(ctx context.Context, dollar_1 time.Time) (int64, error)
-	// Used by DeleteLirPool: clears lir_pool_id on every source supernet
-	// so the FK doesn't ON DELETE SET NULL silently (which would still
-	// work, but losing the explicit step would also lose the audit trail
-	// for the cascade).
-	DetachAllPoolSupernets(ctx context.Context, poolID uuid.UUID) error
 	DetachIPAddressesFromAsset(ctx context.Context, assetID *uuid.UUID) (int64, error)
 	DetachSupernetFromPool(ctx context.Context, arg DetachSupernetFromPoolParams) error
 	// ===== Collectors =====
@@ -1552,6 +1553,10 @@ type Querier interface {
 	ListVtepMemberships(ctx context.Context, arg ListVtepMembershipsParams) ([]VtepVniMembership, error)
 	// ===== VTEPs =====
 	ListVteps(ctx context.Context, arg ListVtepsParams) ([]ListVtepsRow, error)
+	// First step of a pool delete, in its transaction. It waits for requests,
+	// approvals and attaches that name the pool, and holds back new ones, so
+	// the checks and the delete after it see them all.
+	LockLirPoolForDelete(ctx context.Context, id uuid.UUID) (LockLirPoolForDeleteRow, error)
 	// Records a failed attempt. The next claim picks the row up again
 	// once arin_attempts < max AND the backoff interval elapses; once
 	// arin_attempts hits the max the row sits in 'failed' indefinitely

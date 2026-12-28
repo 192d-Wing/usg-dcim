@@ -273,7 +273,7 @@ func (h *Handler) cancel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body notesReq
-	if r.ContentLength > 0 && !decodeBody(w, r, &body) {
+	if !httpx.DecodeOptionalJSON(w, r, &body) {
 		return
 	}
 	out, err := h.Q.CancelNicRegistration(r.Context(), dbq.CancelNicRegistrationParams{ID: reg.ID, Notes: body.Notes})
@@ -298,7 +298,7 @@ func (h *Handler) approve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body approveReq
-	if r.ContentLength > 0 && !decodeBody(w, r, &body) {
+	if !httpx.DecodeOptionalJSON(w, r, &body) {
 		return
 	}
 	// push_to_arin=true only makes sense for ARIN-eligible templates
@@ -329,7 +329,7 @@ func (h *Handler) reject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body notesReq
-	if r.ContentLength > 0 && !decodeBody(w, r, &body) {
+	if !httpx.DecodeOptionalJSON(w, r, &body) {
 		return
 	}
 	out, err := h.Q.RejectNicRegistration(r.Context(), dbq.RejectNicRegistrationParams{

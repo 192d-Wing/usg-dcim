@@ -162,6 +162,19 @@ mod tests {
     }
 
     #[test]
+    fn refused_values_are_explained_in_the_servers_words() {
+        for text in [
+            "a value is longer than allowed",
+            "a value contains a character that cannot be stored",
+            "a value is not allowed here",
+        ] {
+            let e = ApiError::from_reply(422, &format!(r#"{{"detail":"{text}"}}"#));
+            assert_eq!(e.to_string(), text);
+            assert!(!e.can_retry() && !e.is_outdated(), "{text}");
+        }
+    }
+
+    #[test]
     fn server_text_is_bounded_and_single_line() {
         let body = format!(r#"{{"detail":"a\nb{}"}}"#, "x".repeat(2000));
         let ApiError::Http {

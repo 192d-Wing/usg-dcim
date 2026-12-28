@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -22,6 +23,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
+	"github.com/usg-dcim/packages/otter-go/internal/clientip"
 )
 
 // memQ keeps users in memory so a whole sign-in can run end to end.
@@ -362,7 +364,7 @@ func TestLoginLimiter_AccountCeilingAndWindow(t *testing.T) {
 	var l loginLimiter
 	id, now := uuid.New(), time.Now()
 	allowed := 0
-	for i := range 500 { // a forged source address every time
+	for i := range 500 { // another source address every time
 		if ok, _, _ := l.begin(id, string(rune('a'+i)), now); ok {
 			allowed++
 		}
@@ -415,5 +417,60 @@ func TestSSO_MappingScopeLimitsSession(t *testing.T) {
 		if _, ok := s.SiteIDs[site]; !ok {
 			t.Errorf("%s: scope = %+v, want site %s", name, s, site)
 		}
+	}
+}
+
+// The proxy in front of otter-go appends the address it saw. What a client
+// writes in forwarding headers neither earns it more guesses nor reaches
+// the audit log, and clients behind one proxy do not share a limit.
+func TestLogin_SourceAddressBehindProxy(t *testing.T) {
+	const email, pw = "a@example.test", "correct-horse"
+	for _, trusted := range []string{"", "10.0.0.0/8"} {
+		t.Run("trusted="+trusted, func(t *testing.T) {
+			e := newSignInEnv(t)
+			mw, err := clientip.New(trusted)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.r = mw(e.r)
+			e.q.add(dbq.User{Email: email, IsActive: true, PasswordHash: passwordHash(t, pw)})
+			login := func(client, password string, i int) int {
+				body, _ := json.Marshal(loginReq{Email: email, Password: password})
+				req := httptest.NewRequest("POST", "/auth/login", strings.NewReader(string(body)))
+				claimed := fmt.Sprintf("203.0.113.%d", i)
+				req.Header.Set("True-Client-IP", claimed)
+				req.Header.Set("X-Real-IP", claimed)
+				req.Header.Set("X-Forwarded-For", claimed+", "+client)
+				req.RemoteAddr = "10.0.0.9:1000"
+				rec := httptest.NewRecorder()
+				e.r.ServeHTTP(rec, req)
+				return rec.Code
+			}
+			allowed := 0
+			for i := range 3 * loginMaxPerSource {
+				if login("198.51.100.7", "wrong", i) == http.StatusUnauthorized {
+					allowed++
+				}
+			}
+			if allowed != loginMaxPerSource {
+				t.Errorf("%d guesses from one client, want %d", allowed, loginMaxPerSource)
+			}
+			if got := login("198.51.100.8", pw, 1); got != http.StatusOK {
+				t.Errorf("another client behind the same proxy = %d, want 200", got)
+			}
+			rows := 0
+			for _, a := range e.q.audit {
+				if a.Success {
+					continue
+				}
+				rows++
+				if a.ActorIP == nil || *a.ActorIP != "198.51.100.7" {
+					t.Errorf("audit row with address %v, want 198.51.100.7", a.ActorIP)
+				}
+			}
+			if rows != loginMaxPerSource+1 { // and one too_many_attempts
+				t.Errorf("%d failure rows, want %d", rows, loginMaxPerSource+1)
+			}
+		})
 	}
 }

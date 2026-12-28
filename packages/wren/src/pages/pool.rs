@@ -1,5 +1,6 @@
 //! One pool: its settings and the blocks it gives out space from.
 
+use super::paging::{range_note, use_paged};
 use super::parts::{none, range, show, use_form};
 use super::pool_form::{PoolFields, PoolText};
 use super::pools::PoolState;
@@ -34,8 +35,7 @@ pub fn PoolPage(p: &PoolPageProps) -> Html {
         let patch = pool.patch.clone();
         Callback::from(move |now: Pool| patch.apply(move |shown| *shown = now))
     };
-    // A refused delete can still have changed the pool and detached its source
-    // blocks.
+    // After a refused delete the pool on screen is out of date.
     let onundeleted = {
         let (reload, stale) = (pool.reload.clone(), stale_sources.clone());
         Callback::from(move |()| {
@@ -208,9 +208,10 @@ struct SourcesProps {
 
 #[component]
 fn Sources(p: &SourcesProps) -> Html {
-    let sources = use_resource(p.pool.id.clone(), |api, id| async move {
-        api.pool_supernets(&id).await
+    let paged = use_paged(p.pool.id.clone(), |api, id, offset| async move {
+        api.pool_supernets(&id, offset).await
     });
+    let sources = &paged.list;
     use_effect_with((p.stale, sources.reload.clone()), |(stale, reload)| {
         if *stale > 0 {
             reload.emit(());
@@ -255,7 +256,7 @@ fn Sources(p: &SourcesProps) -> Html {
             }
             html! {
                 <DataTable
-                    caption={format!("Source blocks ({})", page.total)} note={page.cut_off()} {columns}
+                    caption={format!("Source blocks ({})", page.total)} note={range_note(page)} heading={paged.heading.clone()} {columns}
                     rows={page.items.iter().map(row).collect::<Vec<_>>()}
                 />
             }
@@ -279,7 +280,9 @@ fn Sources(p: &SourcesProps) -> Html {
     };
     html! {
         <section aria-label="Source blocks">
+            { paged.pager("Last") }
             { list }
+            { paged.end_pager() }
             if p.can_write {
                 <Attach pool={p.pool.clone()} onchanged={sources.reload.clone()} />
             }

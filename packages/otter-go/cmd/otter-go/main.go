@@ -27,6 +27,7 @@ import (
 	"github.com/usg-dcim/packages/otter-go/internal/authwire"
 	"github.com/usg-dcim/packages/otter-go/internal/bgp"
 	"github.com/usg-dcim/packages/otter-go/internal/cables"
+	"github.com/usg-dcim/packages/otter-go/internal/clientip"
 	"github.com/usg-dcim/packages/otter-go/internal/collectors"
 	"github.com/usg-dcim/packages/otter-go/internal/dashboards"
 	"github.com/usg-dcim/packages/otter-go/internal/dns"
@@ -50,6 +51,12 @@ import (
 
 func main() {
 	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	slog.SetDefault(log) // httpx and audit log through it
+
+	clientIP, err := clientip.FromEnv(log)
+	if err != nil {
+		os.Exit(1) // FromEnv logged why
+	}
 
 	pgDSN := env.String("DCIM_POSTGRES_DSN_RAW", "postgres://dcim:dcim@postgres:5432/dcim")
 	addr := env.String("OTTER_GO_ADDR", ":8000")
@@ -66,20 +73,21 @@ func main() {
 	}
 	defer pool.Close()
 
-	q := dbq.New(pool)
+	db := httpx.NameRequests(pool)
+	q := dbq.New(db)
 	sh := &sites.Handler{Q: q, Audit: q}
 	rh := &regions.Handler{Q: q, Audit: q}
 	lh := &locations.Handler{Q: q, Audit: q}
 	rkh := &racks.Handler{Q: q, Audit: q}
-	ah := &assets.Handler{Q: q, Audit: q, Pool: pool}
+	ah := &assets.Handler{Q: q, Audit: q, Pool: db}
 	ch := &cables.Handler{Q: q, Audit: q}
 	ih := &ipam.Handler{Q: q, Audit: q}
-	lih := &lir.Handler{Q: q, Audit: q}
+	lih := lir.NewHandler(db)
 	ph := &power.Handler{Q: q, Audit: q}
 	// Pool is wired so rotateTcpAoKeyChain wraps its insert loop in a
 	// single pgx.Tx (PR #206): partial failure rolls back atomically
 	// instead of leaving 5-of-12 freshly-rotated keys stranded.
-	bh := &bgp.Handler{Q: q, Audit: q, Pool: pool}
+	bh := &bgp.Handler{Q: q, Audit: q, Pool: db}
 	dh := &dns.Handler{Q: q, Audit: q}
 	auh := &audit.Handler{Q: q}
 	alh := &alerts.Handler{Q: q, Audit: q}
@@ -88,7 +96,7 @@ func main() {
 	oh := &organization.Handler{Q: q, Audit: q}
 	// Pool is wired so the registration create path inserts the header
 	// + typed detail row in one pgx.Tx.
-	nrh := nicreg.NewHandler(q, pool, q)
+	nrh := nicreg.NewHandler(q, db, q)
 	sth := &stencils.Handler{}
 	th := &telemetry.Handler{Q: q}
 	// JSON telemetry-ingest fallback. heron is the canonical mTLS
@@ -121,9 +129,9 @@ func main() {
 	}
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
-	r.Use(middleware.RealIP)
+	r.Use(clientIP)
 	r.Use(middleware.Recoverer)
-	r.Use(middleware.Timeout(30 * time.Second))
+	r.Use(middleware.Timeout(httpx.RequestTimeout))
 
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		httpx.JSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -195,7 +203,7 @@ func main() {
 		os.Exit(1) // Build logged why
 	}
 	authHandler.Mode = authn.Mode
-	authMW := authn.Middleware
+	authMW := limitedAfter(authn.Middleware)
 	r.Route("/api/v1", func(r chi.Router) {
 		// /api/v1/auth/{login,logout,refresh,oidc/*} must remain
 		// reachable to unauthenticated browsers — the SPA hits these
@@ -244,11 +252,7 @@ func main() {
 		})
 	})
 
-	srv := &http.Server{
-		Addr:              addr,
-		Handler:           r,
-		ReadHeaderTimeout: 5 * time.Second,
-	}
+	srv := httpx.NewServer(addr, r)
 
 	go func() {
 		log.Info("otter_go_listen", "addr", addr)

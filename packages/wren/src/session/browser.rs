@@ -14,7 +14,7 @@ use std::rc::Rc;
 use std::time::Duration;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{RequestCredentials, RequestInit, Response};
+use web_sys::{RequestCache, RequestCredentials, RequestInit, Response};
 use yew::Callback;
 use yew::platform::time::sleep;
 
@@ -68,10 +68,18 @@ impl Transport for Browser {
         }
     }
 
+    /// Standalone, a change of user shows in the shared storage.
+    fn user_can_change(&self) -> bool {
+        matches!(self, Self::Embedded(_))
+    }
+
     async fn send(&self, credential: &str, request: &Request) -> Result<Reply, NoAnswer> {
         let init = RequestInit::new();
         init.set_method(request.method.as_str());
         init.set_credentials(RequestCredentials::SameOrigin);
+        // Whatever a gateway in between allows: an old answer to "who is
+        // signed in" would let a write go out for someone else.
+        init.set_cache(RequestCache::NoStore);
         if let Some(body) = &request.body {
             init.set_body(&JsValue::from_str(body));
         }

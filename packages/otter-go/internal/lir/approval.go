@@ -45,10 +45,8 @@ func (h *Handler) approveRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body approveReq
-	if r.ContentLength > 0 {
-		if !decodeBody(w, r, &body) {
-			return
-		}
+	if !httpx.DecodeOptionalJSON(w, r, &body) {
+		return
 	}
 	existing, ok := h.loadApprovableRequest(r, w, p, requestID)
 	if !ok {

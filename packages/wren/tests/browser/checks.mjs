@@ -293,7 +293,8 @@ const checks = {
     assert.equal(asked, 1);
     await app.getByRole('button', { name: 'Submit', exact: true }).click();
     await app.getByText('submitted cancelled').waitFor();
-    assert.equal(state.log.at(-1).csrf, '1');
+    const written = state.log.find((r) => r.method === 'POST');
+    assert.equal(written.csrf, '1');
     assert.ok(state.log.filter((r) => r.method === 'GET').every((r) => !r.csrf));
     assert.deepEqual(await storage(page.frames()[1]), {});
     await done();
@@ -310,7 +311,7 @@ const checks = {
     assert.ok(page.frames()[1].url().startsWith(`${tool}/t/lir/`), 'no redirect');
     state.gate = true;
     await app.getByRole('button', { name: 'Try again' }).click();
-    await app.locator('nav').waitFor();
+    await app.locator('nav').first().waitFor();
     await done();
   },
 
@@ -352,7 +353,7 @@ const checks = {
       assert.equal(state.log.length, 0, 'no API call');
       Object.assign(state, { init: true, context: true });
       await app.getByRole('button', { name: 'Try again' }).click();
-      await app.locator('nav').waitFor();
+      await app.locator('nav').first().waitFor();
       await done();
     }
   },

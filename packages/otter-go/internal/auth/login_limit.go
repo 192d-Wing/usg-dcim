@@ -11,9 +11,9 @@ const (
 	loginWindow = 15 * time.Minute
 	// loginMaxPerSource is the attempts one address gets at one account.
 	loginMaxPerSource = 10
-	// loginMaxPerAccount holds across all addresses, because the source
-	// address can come from a forwarded header and be forged. It is
-	// higher so that one noisy source does not lock the owner out.
+	// loginMaxPerAccount holds across all addresses, because one guesser
+	// can have many. It is higher so that one noisy source does not lock
+	// the owner out.
 	loginMaxPerAccount = 50
 )
 

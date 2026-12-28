@@ -82,12 +82,14 @@ impl<T: Transport> Client<T> {
         self.empty(write(Method::Delete, path, NO_BODY)).await
     }
 
-    pub async fn pool_supernets(&self, pool: &str) -> Result<Page<PoolSupernet>, ApiError> {
-        let pool = uuid(pool)?;
-        self.json(get(format!(
-            "/api/v1/lir/pools/{pool}/supernets?limit={LIST_LIMIT}"
-        )))
-        .await
+    /// `offset` is the number of rows to skip, here and below.
+    pub async fn pool_supernets(
+        &self,
+        pool: &str,
+        offset: i64,
+    ) -> Result<Page<PoolSupernet>, ApiError> {
+        let kind = format!("pools/{}/supernets", uuid(pool)?);
+        self.json(get(list(&kind, None, offset))).await
     }
 
     pub async fn attach_supernet(&self, pool: &str, supernet: &str) -> Result<(), ApiError> {
@@ -107,8 +109,13 @@ impl<T: Transport> Client<T> {
     pub async fn requests(
         &self,
         status: Option<RequestStatus>,
+        offset: i64,
     ) -> Result<Page<AddressRequest>, ApiError> {
-        let path = list("requests", status.as_ref().map(RequestStatus::as_str));
+        let path = list(
+            "requests",
+            status.as_ref().map(RequestStatus::as_str),
+            offset,
+        );
         self.json(get(path)).await
     }
 
@@ -157,8 +164,13 @@ impl<T: Transport> Client<T> {
     pub async fn allocations(
         &self,
         status: Option<AllocationStatus>,
+        offset: i64,
     ) -> Result<Page<Allocation>, ApiError> {
-        let path = list("allocations", status.as_ref().map(AllocationStatus::as_str));
+        let path = list(
+            "allocations",
+            status.as_ref().map(AllocationStatus::as_str),
+            offset,
+        );
         self.json(get(path)).await
     }
 
@@ -222,9 +234,14 @@ impl<T: Transport> Client<T> {
     }
 }
 
-fn list(kind: &str, status: Option<&str>) -> String {
-    match status.map(encode_component) {
-        Some(status) => format!("/api/v1/lir/{kind}?status={status}&limit={LIST_LIMIT}"),
-        None => format!("/api/v1/lir/{kind}?limit={LIST_LIMIT}"),
-    }
+fn list(kind: &str, status: Option<&str>, offset: i64) -> String {
+    let status = status
+        .map(|s| format!("status={}&", encode_component(s)))
+        .unwrap_or_default();
+    let skip = if offset > 0 {
+        format!("&offset={offset}")
+    } else {
+        String::new()
+    };
+    format!("/api/v1/lir/{kind}?{status}limit={LIST_LIMIT}{skip}")
 }

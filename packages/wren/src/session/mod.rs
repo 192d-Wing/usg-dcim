@@ -19,11 +19,12 @@ pub use caps::has_cap;
 pub use screens::{HandshakeFailed, NotFramed, SessionScreen};
 pub use sign_in::{encode_component, is_return_path, login_url};
 
-use crate::api::client::{Client, Transport};
+use crate::api::client::{CONSOLE, Client, End, Transport};
 use crate::api::types::Me;
 use crate::api::{Api, ApiError};
 use crate::base::{Base, use_base};
 use gloo_events::EventListener;
+use gloo_timers::callback::Timeout;
 use std::cell::RefCell;
 use std::rc::Rc;
 use wasm_bindgen::JsCast;
@@ -100,7 +101,8 @@ pub fn use_session_state() -> SessionState {
 
 /// Whether `/auth/me` describes the kind of session this mode expects.
 fn expected(base: Base, me: &Me) -> bool {
-    base == Base::Standalone || me.auth_mode == "console"
+    base == Base::Standalone
+        || me.auth_mode == CONSOLE && me.user.as_ref().is_some_and(|u| !u.id.is_empty())
 }
 
 /// Finds out who is signed in and keeps that current.
@@ -108,31 +110,33 @@ fn expected(base: Base, me: &Me) -> bool {
 pub fn SessionProvider(p: &yew::html::ChildrenProps) -> Html {
     let base = use_base();
     let phase = use_state(|| Phase::Loading);
-    // The identity on screen, for callbacks that outlive a render.
-    let known = use_mut_ref(|| None::<Rc<Identity>>);
     let api: Api = {
         let phase = phase.setter();
         (*use_memo((), move |()| {
-            let on_end = move || phase.set(Phase::Ended);
+            let on_end = move |why| match why {
+                End::Over => phase.set(Phase::Ended),
+                End::Replaced => {
+                    // Takes the previous user's data off the screen at once.
+                    phase.set(Phase::Loading);
+                    reload();
+                }
+            };
             Rc::new(Client::new(Browser::new(base), on_end))
         }))
         .clone()
     };
 
     let look_up = {
-        let (api, phase, known) = (api.clone(), phase.setter(), known.clone());
+        let (api, phase) = (api.clone(), phase.setter());
         use_callback((), move |quiet: bool, ()| {
-            let (api, phase, known) = (api.clone(), phase.clone(), known.clone());
+            let (api, phase) = (api.clone(), phase.clone());
             yew::platform::spawn_local(async move {
                 match api.me().await {
+                    // Someone else: the page is being reloaded.
+                    Ok(me) if !api.accept_user(&me) => {}
                     Ok(me) if !expected(base, &me) => phase.set(Phase::NotConsole),
                     Ok(me) => {
                         let identity = Rc::new(Identity::from(me));
-                        if replaces_user(&known, &identity) {
-                            reload();
-                            return;
-                        }
-                        *known.borrow_mut() = Some(identity.clone());
                         phase.set(Phase::Ready(Session { api, identity }));
                     }
                     // Already in Phase::Ended through on_end.
@@ -149,6 +153,7 @@ pub fn SessionProvider(p: &yew::html::ChildrenProps) -> Html {
         use_effect_with((), move |()| look_up.emit(false));
     }
     use_shared_sign_in(base, api.clone(), look_up.clone());
+    use_console_user_check(base, look_up.clone());
 
     let retry = {
         let phase = phase.setter();
@@ -167,12 +172,6 @@ pub fn SessionProvider(p: &yew::html::ChildrenProps) -> Html {
             { p.children.clone() }
         </ContextProvider<SessionState>>
     }
-}
-
-/// True when someone else signed in since `known` was loaded. Their screens
-/// must not mix with data loaded for the previous user.
-fn replaces_user(known: &RefCell<Option<Rc<Identity>>>, now: &Identity) -> bool {
-    known.borrow().as_ref().is_some_and(|k| k.id != now.id)
 }
 
 /// Standalone: follows sign-out, sign-in and refresh in other tabs, and
@@ -203,9 +202,7 @@ fn use_shared_sign_in(base: Base, api: Api, look_up: Callback<bool>) {
                         }
                     }),
                     EventListener::new(&window, "pageshow", move |e| {
-                        if e.dyn_ref::<web_sys::PageTransitionEvent>()
-                            .is_some_and(web_sys::PageTransitionEvent::persisted)
-                        {
+                        if was_kept(e) {
                             check();
                         }
                     }),
@@ -213,6 +210,54 @@ fn use_shared_sign_in(base: Base, api: Api, look_up: Callback<bool>) {
             });
         move || drop(listeners)
     });
+}
+
+/// Coming back to a tab causes several events at once.
+const TOGETHER_MS: u32 = 50;
+
+/// Embedded: asks who is signed in when the user comes back to the tab. The
+/// console does not tell its frames when someone else signs in. The client
+/// asks by itself before writes and after a refresh.
+#[hook]
+fn use_console_user_check(base: Base, look_up: Callback<bool>) {
+    use_effect_with((), move |()| {
+        let window = web_sys::window().filter(|_| base == Base::Embedded);
+        let listeners = window.and_then(|window| {
+            let document = window.document()?;
+            let waiting = Rc::new(RefCell::new(None::<Timeout>));
+            let check = move || {
+                let done = waiting.clone();
+                let look_up = look_up.clone();
+                waiting.borrow_mut().get_or_insert_with(|| {
+                    Timeout::new(TOGETHER_MS, move || {
+                        done.borrow_mut().take();
+                        look_up.emit(true);
+                    })
+                });
+            };
+            let (on_focus, on_show, page) = (check.clone(), check.clone(), document.clone());
+            Some([
+                EventListener::new(&document, "visibilitychange", move |_| {
+                    if !page.hidden() {
+                        check();
+                    }
+                }),
+                EventListener::new(&window, "focus", move |_| on_focus()),
+                EventListener::new(&window, "pageshow", move |e| {
+                    if was_kept(e) {
+                        on_show();
+                    }
+                }),
+            ])
+        });
+        move || drop(listeners)
+    });
+}
+
+/// Whether the browser brought back a page it had kept in memory.
+fn was_kept(e: &web_sys::Event) -> bool {
+    e.dyn_ref::<web_sys::PageTransitionEvent>()
+        .is_some_and(web_sys::PageTransitionEvent::persisted)
 }
 
 fn reload() {
@@ -245,19 +290,12 @@ mod tests {
             assert!(!expected(Base::Embedded, &me(mode, "")), "{mode}");
             assert!(expected(Base::Standalone, &me(mode, "")), "{mode}");
         }
-    }
-
-    #[test]
-    fn a_different_user_is_noticed() {
-        let a = Identity::from(me("local", "a@example.test"));
-        let mut b = a.clone();
-        b.capabilities = vec!["*".into()];
-        let known = RefCell::new(None);
-        assert!(!replaces_user(&known, &a));
-        *known.borrow_mut() = Some(Rc::new(a));
-        assert!(!replaces_user(&known, &b));
-        b.id = Some("u2".into());
-        assert!(replaces_user(&known, &b));
+        // A user who cannot be told from another one is of no use here.
+        let mut nobody = me("console", "");
+        nobody.user.as_mut().expect("user").id.clear();
+        assert!(!expected(Base::Embedded, &nobody));
+        nobody.user = None;
+        assert!(!expected(Base::Embedded, &nobody));
     }
 
     #[test]

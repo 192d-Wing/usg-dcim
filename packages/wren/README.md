@@ -41,19 +41,19 @@ disposable database. Its first lines say how.
 
 ## Known limits
 
-- **Embedded, a change of user goes unnoticed.** If someone else signs in to
-  the console in another tab, an open LIR tab keeps showing the first user's
-  screens until it is reloaded. Its next change runs, and is audited, as the
-  new user. The API applies the new user's rights to every request, but the
-  new user can read what the tab already loaded for the first one, possibly for
-  organizations outside their own scope, and can decide a request on the first
-  user's screen. **Do not use embedded mode before this is built:** ask
-  `/auth/me` when the tab becomes visible, when the window gets focus and after
-  a console refresh, hold changes back until it answers, and reload if the user
-  differs. The console SDK (rev `281ab8c`) cannot help: it names the user only
-  once, when the frame connects, and its later messages, `SessionRefreshed`
-  included, do not. Standalone, the app notices the change and reloads.
+- **Embedded, a change of user is noticed a moment late.** The console does
+  not tell the app when someone else signs in, so the app asks `/auth/me`: when
+  the tab is shown again, when the window gets focus, after a console refresh,
+  and before every change, which is one small extra request each. If the user
+  differs, it hides the screen and loads again, and what was typed is lost.
+  Until one of these happens the screen stays as it was. A change is held back
+  until the answer is in, and not sent if there is none; a user who changes
+  between that answer and the change itself is not noticed.
 - **1 MiB per request.** nginx refuses more when embedded, and wren says that
   the text is too long.
-- **Lists show the first 200 rows** (500 for pools and organizations) and say
-  when there are more. There is no paging yet.
+- **Lists have pages of 200 rows.** Each page is loaded when it is opened, so
+  rows can move to another page while others add or decide requests; nothing is
+  lost, and Refresh shows the current state. "Oldest" on Approvals opens the
+  last page. Lists cannot be filtered or sorted yet.
+- **Choices show the first 500 pools and organizations and the first 200
+  fabrics and VRFs,** and say when there are more. So does the list of pools.

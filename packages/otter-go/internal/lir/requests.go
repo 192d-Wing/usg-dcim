@@ -230,10 +230,8 @@ func (h *Handler) cancelRequest(w http.ResponseWriter, r *http.Request) {
 	var body cancelReq
 	// Body is optional — empty POST body should still cancel. Don't
 	// fail the request just because the operator omitted notes.
-	if r.ContentLength > 0 {
-		if !decodeBody(w, r, &body) {
-			return
-		}
+	if !httpx.DecodeOptionalJSON(w, r, &body) {
+		return
 	}
 	out, err := h.Q.CancelLirRequest(r.Context(), dbq.CancelLirRequestParams{
 		ID: id, Notes: body.Notes,

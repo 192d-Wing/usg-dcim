@@ -36,7 +36,8 @@ packages/otter-go/
 ├── internal/                 # one package per resource, plus shared helpers
 │   ├── auth/                 # sign-in, tokens, capabilities and scopes
 │   ├── authwire/             # auth setup shared by otter-go and lir
-│   ├── httpx/                # JSON helpers, error mapping
+│   ├── clientip/             # source address of a request
+│   ├── httpx/                # JSON helpers, error mapping, body limits
 │   └── …
 ├── db/
 │   ├── sqlc.yaml             # generator config
@@ -48,13 +49,28 @@ packages/otter-go/
 └── Containerfile.lir         # dcim-lir: lir and lir-worker
 ```
 
+## Requests and errors
+
+- **Source address.** `DCIM_TRUSTED_PROXIES` tells `otter-go` and `lir` which proxies
+  may name the address used for sign-in limits and audit rows. Unset, they take what
+  the nearest proxy saw. The values are described in
+  [`internal/clientip`](internal/clientip/clientip.go) and
+  [DEPLOYMENT.md](../../docs/DEPLOYMENT.md#sites-behind-two-proxies-check-the-source-address).
+- **Body size.** Signed-in requests may have 1 MiB. In `otter-go`, the routes in
+  [`cmd/otter-go/limits.go`](cmd/otter-go/limits.go) may have 16 MiB; add a route
+  there if it takes lists or files.
+- **Timeouts.** `httpx.NewServer` sets them for both services: 5 s for the headers,
+  40 s for the whole request, 120 s idle.
+- **Database errors.** Use `httpx.Mapped`: it answers with a fixed text and logs the
+  cause as `request_failed`, with the request and without values. For a body the client may leave out, use
+  `httpx.DecodeOptionalJSON`.
+
 ## LIR service
 
 `cmd/lir` serves `/api/v1/lir` with the same handlers, database and sign-in
 checks as `otter-go`, which still serves those routes to users. It only checks
-credentials; sign-in, refresh and logout stay in `otter-go`. Unlike `otter-go`,
-it refuses request bodies over 1 MiB. `cmd/lir-worker` registers and removes
-networks at ARIN; the Helm chart leaves it off by default.
+credentials; sign-in, refresh and logout stay in `otter-go`. `cmd/lir-worker`
+registers and removes networks at ARIN; the Helm chart leaves it off by default.
 
 Each command's `main.go` lists its settings, and `internal/authwire` those for
 sign-in. To deploy them, see
