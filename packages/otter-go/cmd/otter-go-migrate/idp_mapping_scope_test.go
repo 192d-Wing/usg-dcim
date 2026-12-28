@@ -208,6 +208,19 @@ func (e *scopeEnv) console(sub string, idpRoles ...string) credential {
 	}
 }
 
+// apiToken issues a token for reading sites, owned by user.
+func (e *scopeEnv) apiToken(user uuid.UUID) credential {
+	e.t.Helper()
+	raw := "dcim_" + uuid.NewString()
+	if _, err := e.q.CreateApiToken(context.Background(), dbq.CreateApiTokenParams{
+		Name: "t", OwnerUserID: user, TokenHash: auth.HashAPIToken(raw),
+		PermissionCodes: []byte(`["inventory:sites:read"]`), ScopeJson: []byte(`{}`),
+	}); err != nil {
+		e.t.Fatal(err)
+	}
+	return func() http.Header { return http.Header{"Authorization": {"Bearer " + raw}} }
+}
+
 func (e *scopeEnv) call(c credential, method, path, body string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	for k, v := range c() {
@@ -236,18 +249,66 @@ func (e *scopeEnv) list(t *testing.T, c credential, path, field string) string {
 	return strings.Join(out, " ")
 }
 
+// reach is a mapping's scope and everything its users should then reach.
+type reach struct {
+	name, dim, target string
+	sites, orgs       string
+	fabrics           string // of "A B"
+	enclave, class    string // label the scope must match, or "any"
+}
+
+// checkLists compares what the API returns with what tc allows.
+func (e *scopeEnv) checkLists(t *testing.T, cred credential, tc reach) {
+	t.Helper()
+	if got := e.list(t, cred, "/sites", "code"); got != tc.sites {
+		t.Errorf("sites = %q, want %q", got, tc.sites)
+	}
+	if got := e.list(t, cred, "/lir/requests", "justification"); got != tc.orgs {
+		t.Errorf("LIR requests = %q, want %q", got, tc.orgs)
+	}
+	wantCode := http.StatusForbidden
+	if strings.Contains(tc.sites, "W1") {
+		wantCode = http.StatusOK
+	}
+	if got := e.call(cred, "GET", "/sites/"+siteWest, "").Code; got != wantCode {
+		t.Errorf("read of site W1 = %d, want %d", got, wantCode)
+	}
+}
+
+// checkScope compares the last request's scope with what tc allows, for the
+// dimensions checkLists does not cover.
+func (e *scopeEnv) checkScope(t *testing.T, tc reach) {
+	t.Helper()
+	s := auth.FindScope(e.last, "ipam:fabrics:read")
+	if s == nil {
+		t.Fatal("capability missing")
+	}
+	for id, name := range map[string]string{fabricA: "A", fabricB: "B"} {
+		if got, want := s.FabricMatches(uuid.MustParse(id)), strings.Contains(tc.fabrics, name); got != want {
+			t.Errorf("fabric %s in scope = %v, want %v", name, got, want)
+		}
+	}
+	checkLabel(t, "enclave", s.EnclaveMatches, tc.enclave, "enclave-1", "enclave-2", "")
+	checkLabel(t, "classification", s.ClassificationMatches, tc.class, "class-1", "class-2", "")
+}
+
+// checkLabel expects matches to accept only want, or everything for "any".
+func checkLabel(t *testing.T, dim string, matches func(string) bool, want string, labels ...string) {
+	t.Helper()
+	for _, v := range labels {
+		if got, want := matches(v), want == "any" || (v != "" && v == want); got != want {
+			t.Errorf("%s %q in scope = %v, want %v", dim, v, got, want)
+		}
+	}
+}
+
 // A mapping's scope must limit what its users reach, on every sign-in path
 // that carries identity provider roles. All of these users have no direct
 // role, so everything they reach comes from the mapping.
 func TestIdpMappingScope_Live(t *testing.T) {
 	e := newScopeEnv(t)
 	const allSites, allOrgs = "DUP DUP E1 W1", "Acme Globex"
-	for _, tc := range []struct {
-		name, dim, target string
-		sites, orgs       string
-		fabrics           string // of "A B"
-		enclave, class    string // value the scope must match
-	}{
+	for _, tc := range []reach{
 		{name: "no scope", sites: allSites, orgs: allOrgs, fabrics: "A B", enclave: "any", class: "any"},
 		{name: "global", dim: "global", sites: allSites, orgs: allOrgs, fabrics: "A B", enclave: "any", class: "any"},
 		{name: "region code", dim: "region", target: "EAST", sites: "DUP E1"},
@@ -280,38 +341,8 @@ func TestIdpMappingScope_Live(t *testing.T) {
 			"session": e.session(user, role), "console": e.console(sub, role),
 		} {
 			t.Run(tc.name+"/"+path, func(t *testing.T) {
-				if got := e.list(t, cred, "/sites", "code"); got != tc.sites {
-					t.Errorf("sites = %q, want %q", got, tc.sites)
-				}
-				if got := e.list(t, cred, "/lir/requests", "justification"); got != tc.orgs {
-					t.Errorf("LIR requests = %q, want %q", got, tc.orgs)
-				}
-				wantCode := http.StatusForbidden
-				if strings.Contains(tc.sites, "W1") {
-					wantCode = http.StatusOK
-				}
-				if got := e.call(cred, "GET", "/sites/"+siteWest, "").Code; got != wantCode {
-					t.Errorf("read of site W1 = %d, want %d", got, wantCode)
-				}
-				s := auth.FindScope(e.last, "ipam:fabrics:read")
-				if s == nil {
-					t.Fatal("capability missing")
-				}
-				for id, name := range map[string]string{fabricA: "A", fabricB: "B"} {
-					if got, want := s.FabricMatches(uuid.MustParse(id)), strings.Contains(tc.fabrics, name); got != want {
-						t.Errorf("fabric %s in scope = %v, want %v", name, got, want)
-					}
-				}
-				for _, v := range []string{"enclave-1", "enclave-2", ""} {
-					if got, want := s.EnclaveMatches(v), tc.enclave == "any" || (v != "" && tc.enclave == v); got != want {
-						t.Errorf("enclave %q in scope = %v, want %v", v, got, want)
-					}
-				}
-				for _, v := range []string{"class-1", "class-2", ""} {
-					if got, want := s.ClassificationMatches(v), tc.class == "any" || (v != "" && tc.class == v); got != want {
-						t.Errorf("classification %q in scope = %v, want %v", v, got, want)
-					}
-				}
+				e.checkLists(t, cred, tc)
+				e.checkScope(t, tc)
 			})
 		}
 	}
@@ -362,6 +393,20 @@ func TestIdpMappingScopeUnion_Live(t *testing.T) {
 	}
 }
 
+// checkResolves checks whether sign-in can resolve a mapping's scope.
+func (e *scopeEnv) checkResolves(t *testing.T, idpRole, dim string, want bool) {
+	t.Helper()
+	rows, err := e.q.GetIdpRoleScopedCapabilities(context.Background(), []string{idpRole})
+	if err != nil || len(rows) == 0 {
+		t.Fatalf("rows = %v, err = %v", rows, err)
+	}
+	for _, r := range rows {
+		if r.ScopeType != dim || (r.TargetID != "") != want {
+			t.Errorf("sign-in resolves %+v, want resolved = %v", r, want)
+		}
+	}
+}
+
 // Saving a mapping must accept exactly the targets that sign-in resolves.
 func TestIdpMappingScopeSave_Live(t *testing.T) {
 	e := newScopeEnv(t)
@@ -399,15 +444,7 @@ func TestIdpMappingScopeSave_Live(t *testing.T) {
 			if !tc.ok {
 				name = e.mapRole("Reader", tc.dim, tc.target) // as an older version could store it
 			}
-			rows, err := e.q.GetIdpRoleScopedCapabilities(context.Background(), []string{name})
-			if err != nil || len(rows) == 0 {
-				t.Fatalf("rows = %v, err = %v", rows, err)
-			}
-			for _, r := range rows {
-				if r.ScopeType != tc.dim || (r.TargetID != "") != tc.ok {
-					t.Errorf("sign-in resolves %+v, want resolved = %v", r, tc.ok)
-				}
-			}
+			e.checkResolves(t, name, tc.dim, tc.ok)
 		})
 	}
 }
@@ -431,14 +468,7 @@ func TestIdpMappingScopeApiToken_Live(t *testing.T) {
 			if tc.direct != "" {
 				e.assign(user, tc.direct, siteWest)
 			}
-			raw := "dcim_" + uuid.NewString()
-			if _, err := e.q.CreateApiToken(context.Background(), dbq.CreateApiTokenParams{
-				Name: "t", OwnerUserID: user, TokenHash: auth.HashAPIToken(raw),
-				PermissionCodes: []byte(`["inventory:sites:read"]`), ScopeJson: []byte(`{}`),
-			}); err != nil {
-				t.Fatal(err)
-			}
-			cred := func() http.Header { return http.Header{"Authorization": {"Bearer " + raw}} }
+			cred := e.apiToken(user)
 			if got := e.call(cred, "GET", "/sites", "").Code; got != tc.wantCode {
 				t.Fatalf("GET /sites = %d, want %d", got, tc.wantCode)
 			}

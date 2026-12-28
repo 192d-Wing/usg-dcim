@@ -24,6 +24,8 @@ import (
 	"github.com/usg-dcim/packages/otter-go/internal/httpx"
 )
 
+const msgMappingNotFound = "mapping not found"
+
 // validOidcScopeDimensions: the scope_type enum minus "global"
 // (which means "no dimension" → NULL).
 var validOidcScopeDimensions = map[string]struct{}{
@@ -287,6 +289,36 @@ func (u *oidcMappingUpdateReq) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// checkUpdatedScope applies checkMappingScope to the scope the row will end
+// up with, since a patch may change only half of it. Edits that leave the
+// scope alone skip the check, so a mapping whose target was since removed
+// can still be described. dim is req.ScopeDimension, normalized.
+func (h *Handler) checkUpdatedScope(w http.ResponseWriter, r *http.Request, id uuid.UUID, req *oidcMappingUpdateReq, dim *string) bool {
+	if !req.scopeDimensionSet && !req.scopeTargetSet {
+		return true
+	}
+	current, err := h.Q.GetOidcRoleMapping(r.Context(), id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		httpx.Error(w, http.StatusNotFound, msgMappingNotFound)
+		return false
+	}
+	if err != nil {
+		httpx.WriteMapped(w, err)
+		return false
+	}
+	newDim, newTarget := current.ScopeDimension, current.ScopeTarget
+	if req.scopeDimensionSet {
+		newDim = dim
+		if dim == nil {
+			newTarget = nil // the update clears it
+		}
+	}
+	if req.scopeTargetSet {
+		newTarget = req.ScopeTarget
+	}
+	return h.checkMappingScope(w, r, newDim, newTarget)
+}
+
 func (h *Handler) updateOidcMapping(w http.ResponseWriter, r *http.Request) {
 	id, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
@@ -308,32 +340,8 @@ func (h *Handler) updateOidcMapping(w http.ResponseWriter, r *http.Request) {
 		}
 		dim = d
 	}
-	// Check the scope the row will end up with, since a patch may change
-	// only half of it. Other edits skip this, so a mapping whose target
-	// was since removed can still be renamed or described.
-	if req.scopeDimensionSet || req.scopeTargetSet {
-		current, err := h.Q.GetOidcRoleMapping(r.Context(), id)
-		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				httpx.Error(w, http.StatusNotFound, "mapping not found")
-				return
-			}
-			httpx.WriteMapped(w, err)
-			return
-		}
-		newDim, newTarget := current.ScopeDimension, current.ScopeTarget
-		if req.scopeDimensionSet {
-			newDim = dim
-			if dim == nil {
-				newTarget = nil // the update clears it
-			}
-		}
-		if req.scopeTargetSet {
-			newTarget = req.ScopeTarget
-		}
-		if !h.checkMappingScope(w, r, newDim, newTarget) {
-			return
-		}
+	if !h.checkUpdatedScope(w, r, id, &req, dim) {
+		return
 	}
 	// If dcim_role_id is changing, verify the target role exists.
 	if req.DcimRoleID != nil {
@@ -360,7 +368,7 @@ func (h *Handler) updateOidcMapping(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			httpx.Error(w, http.StatusNotFound, "mapping not found")
+			httpx.Error(w, http.StatusNotFound, msgMappingNotFound)
 			return
 		}
 		status, msg := httpx.Mapped(err)
@@ -396,7 +404,7 @@ func (h *Handler) deleteOidcMapping(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if n == 0 {
-		httpx.Error(w, http.StatusNotFound, "mapping not found")
+		httpx.Error(w, http.StatusNotFound, msgMappingNotFound)
 		return
 	}
 	audit.Record(r.Context(), h.Audit, nil, audit.Event{

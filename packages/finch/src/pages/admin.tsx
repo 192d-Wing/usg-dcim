@@ -71,6 +71,15 @@ const SCOPE_DIMENSION_OPTIONS: SelectProps.Option[] = [
   { value: 'classification', label: 'classification (target = literal string)' },
 ];
 
+// Dimensions not listed take a literal string.
+const SCOPE_TARGET_PLACEHOLDERS: Record<string, string> = {
+  region: 'e.g. EUCOM',
+  site: 'e.g. EUCOM-001',
+  site_group: 'site group name',
+  organization: 'organization name',
+  fabric: 'e.g. prod (Fabric.slug)',
+};
+
 // Direct user-role assignment dimensions. Mirrors backend ScopeType
 // 1:1; missing one here makes that ABAC axis unreachable from the UI
 // (admins can still set it via OIDC mappings further down the page,
@@ -1213,14 +1222,7 @@ function MappingForm({
               <Input
                 value={scopeTarget}
                 onChange={({ detail }) => setScopeTarget(detail.value)}
-                placeholder={
-                  scopeDim.value === 'region' ? 'e.g. EUCOM' :
-                  scopeDim.value === 'site' ? 'e.g. EUCOM-001' :
-                  scopeDim.value === 'site_group' ? 'site group name' :
-                  scopeDim.value === 'organization' ? 'organization name' :
-                  scopeDim.value === 'fabric' ? 'e.g. prod (Fabric.slug)' :
-                  'literal string value'
-                }
+                placeholder={SCOPE_TARGET_PLACEHOLDERS[scopeDim.value ?? ''] ?? 'literal string value'}
               />
             </FormField>
           )}
