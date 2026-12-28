@@ -745,8 +745,7 @@ ORDER BY u.email, r.name;
 ```
 
 - `UNLIMITED`: the user holds the role everywhere.
-- `NO MATCH`: the limit gives access to nothing. The exception is an organization
-  name, which still matches sites that have it as their organization label.
+- `NO MATCH`: the limit gives access to nothing.
 
 To correct one, remove the assignment and create it again with the right target. Also
 check that every assignment without any limit is meant to be unlimited. On the Admin
