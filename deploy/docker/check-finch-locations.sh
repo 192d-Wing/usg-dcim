@@ -31,7 +31,7 @@ cp "$root/deploy/docker/finch-locations.conf" "$tmp/compose/lir.conf"
 helm template dcim "$root/deploy/helm/dcim" -f "$root/deploy/helm/dcim/ci/ingress-values.yaml" \
   -s templates/finch-locations.yaml > "$tmp/chart.yaml"
 block < "$tmp/chart.yaml" > "$tmp/chart/lir.conf"
-grep -q 'proxy_pass http://dcim-wren:8000;' "$tmp/chart/lir.conf" ||
+grep -q 'proxy_pass http://dcim-wren:8000;' "$tmp/chart/lir.conf" || # NOSONAR shell:S5332 pod-to-pod address in the file under test
   { echo "the chart's file has no route to wren" >&2; exit 1; }
 
 # The raw manifests carry a copy of the compose file, without its header and
@@ -44,8 +44,7 @@ diff "$tmp/want" "$tmp/k8s" ||
 
 # nginx does not read /etc/hosts for a name in a variable, so the compose file
 # gets the stubs' addresses. This changes nothing else in it.
-sed -e 's#http://lir:#http://127.0.0.3:#' -e 's#http://wren:#http://127.0.0.4:#' \
-  "$tmp/compose/lir.conf" > "$tmp/lir.conf"
+sed -e 's#http://lir:#http://127.0.0.3:#' -e 's#http://wren:#http://127.0.0.4:#' "$tmp/compose/lir.conf" > "$tmp/lir.conf" # NOSONAR shell:S5332 loopback stubs
 mv "$tmp/lir.conf" "$tmp/compose/lir.conf"
 
 # Each stub answers with its name and the path it was sent.
@@ -59,8 +58,10 @@ chmod -R a+rX "$tmp"
 
 bad=0
 expect() { # <path> <answer>
-  got=$(curl -s --path-as-is --max-time 10 "http://$address$1") || got="curl failed: $?"
-  [ "$got" = "$2" ] || { echo "$variant: $1 gave '$got', expected '$2'" >&2; bad=1; }
+  path=$1
+  want=$2
+  got=$(curl -s --path-as-is --max-time 10 "http://$address$path") || got="curl failed: $?" # NOSONAR shell:S5332 container on loopback
+  [ "$got" = "$want" ] || { echo "$variant: $path gave '$got', expected '$want'" >&2; bad=1; }
 }
 
 for variant in compose chart; do
@@ -73,7 +74,7 @@ for variant in compose chart; do
     -v "$tmp/html:/usr/share/nginx/html:ro" "$image")
   address=$(podman port "$container" 80/tcp)
   tries=0
-  until curl -fs "http://$address/" >/dev/null; do
+  until curl -fs "http://$address/" >/dev/null; do # NOSONAR shell:S5332 container on loopback
     tries=$((tries + 1))
     [ "$tries" -lt 20 ] || { podman logs "$container" >&2; echo "$variant: nginx did not start" >&2; exit 1; }
     sleep 1
