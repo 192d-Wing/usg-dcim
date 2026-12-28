@@ -24,7 +24,7 @@ type unsized struct{ io.Reader }
 func TestBodyLimit(t *testing.T) {
 	cleanEnv(t)
 	t.Setenv("DCIM_JWT_SECRET", testSecret)
-	srv := httptest.NewServer(newRouter(alive, mustAuth(t, &fakeStore{caps: []string{"*"}}), &lir.Handler{Q: emptyLIR{}}))
+	srv := httptest.NewServer(newRouter(alive, defaultClientIP, mustAuth(t, &fakeStore{caps: []string{"*"}}), &lir.Handler{Q: emptyLIR{}}))
 	defer srv.Close()
 	token := bearer(t, uuid.New())
 
@@ -62,16 +62,6 @@ func TestBodyLimit(t *testing.T) {
 		if resp.StatusCode != tc.code || strings.TrimSpace(string(got)) != tc.want || resp.Header.Get("Content-Type") != "application/json" {
 			t.Errorf("%s: %d %s, want %d %s", tc.name, resp.StatusCode, got, tc.code, tc.want)
 		}
-	}
-}
-
-func TestServerTimeouts(t *testing.T) {
-	srv := newServer(":0", http.NotFoundHandler())
-	if srv.ReadHeaderTimeout <= 0 || srv.IdleTimeout <= 0 {
-		t.Errorf("header %v, idle %v: both must be set", srv.ReadHeaderTimeout, srv.IdleTimeout)
-	}
-	if least := srv.ReadHeaderTimeout + requestTimeout; srv.ReadTimeout <= least {
-		t.Errorf("ReadTimeout %v: must be set and above %v, or it cancels requests still being handled", srv.ReadTimeout, least)
 	}
 }
 

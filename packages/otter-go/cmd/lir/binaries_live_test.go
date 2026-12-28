@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -69,6 +70,7 @@ func TestBinaries_Live(t *testing.T) {
 			"OTTER_CONSOLE_JWKS_URL=" + jwks.URL, "OTTER_CONSOLE_JWKS_ALLOW_HTTP=true",
 		}, extra...)
 	}
+	logs := map[string]*syncBuffer{} // by address
 	start := func(name, role string, extra ...string) string {
 		t.Helper()
 		l, err := net.Listen("tcp", "127.0.0.1:0")
@@ -79,15 +81,16 @@ func TestBinaries_Live(t *testing.T) {
 		_ = l.Close()
 		cmd := exec.Command(filepath.Join(bin, name))
 		cmd.Env = environ(addr, role, extra...)
-		var logs strings.Builder
-		cmd.Stdout, cmd.Stderr = &logs, &logs
+		out := &syncBuffer{}
+		logs["http://"+addr] = out
+		cmd.Stdout, cmd.Stderr = out, out
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() {
 			_ = cmd.Process.Signal(syscall.SIGTERM)
 			if err := cmd.Wait(); err != nil {
-				t.Errorf("%s did not stop cleanly: %v\n%s", name, err, &logs)
+				t.Errorf("%s did not stop cleanly: %v\n%s", name, err, out)
 			}
 		})
 		for range 100 {
@@ -161,6 +164,59 @@ func TestBinaries_Live(t *testing.T) {
 		t.Errorf("%d audit rows for the new pool, want 1", n)
 	}
 
+	// The log ties the database error behind a fixed answer to its request.
+	for url, aud := range map[string]string{lir: "lir", plain: "dcim"} {
+		if got := do("POST", url+pools+"?q=query-value", aud, `{"name":"P","slug":"p","ip_family":4,"min_prefix_length":25,"max_prefix_length":30}`); got != 409 {
+			t.Errorf("%s: second pool: %d, want 409", aud, got)
+		}
+		db.eventually("the log line", func() bool { return strings.Contains(logs[url].String(), "request_failed") })
+		_, line, _ := strings.Cut(logs[url].String(), `"msg":"request_failed"`)
+		if !strings.Contains(line, `"sqlstate":"23505"`) || !strings.Contains(line, `"request_id":"`) ||
+			!strings.Contains(line, `"method":"POST","route":"/api/v1/lir/pools`) || strings.Contains(line, "query-value") {
+			t.Errorf("%s logged %s", aud, line)
+		}
+	}
+
+	// Audit rows name the address the nearest proxy saw.
+	for _, tc := range []struct{ name, url, header, action string }{
+		{"lir", lir + pools, auth.ConsoleAssertionHeader, "auth.console_reject"},
+		{"otter-go", plain + "/api/v1/auth/login", "X-Unused", "auth.login"},
+	} {
+		client := map[string]string{"lir": "198.51.100.7", "otter-go": "198.51.100.8"}[tc.name]
+		req, err := http.NewRequest("POST", tc.url, strings.NewReader(`{"email":"nobody@example.test","password":"x"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set(tc.header, "not-an-assertion")
+		req.Header.Set("X-Forwarded-For", "203.0.113.1, "+client)
+		req.Header.Set("X-Real-IP", "203.0.113.1")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if n := scan[int](db, `SELECT count(*) FROM audit_log WHERE action = $1 AND actor_ip = $2`, tc.action, client); resp.StatusCode != 401 || n != 1 {
+			t.Errorf("%s: %d, %d audit rows from %s, want 401 and 1", tc.name, resp.StatusCode, n, client)
+		}
+	}
+
+	// The body limits as main() wires them.
+	for _, tc := range []struct {
+		url  string
+		size int
+		want int
+	}{
+		{lir + pools, 1<<20 + 1, 413},
+		{plain + pools, 1<<20 + 1, 413},
+		{plain + "/api/v1/auth/tokens", 1<<20 + 1, 413},
+		{plain + "/api/v1/ipam/subnets/bulk", 1<<20 + 1, 400},
+		{plain + "/api/v1/ipam/subnets/bulk", 16<<20 + 1, 413},
+	} {
+		if got := do("POST", tc.url, map[bool]string{true: "lir", false: "dcim"}[strings.HasPrefix(tc.url, lir)], strings.Repeat("a", tc.size)); got != tc.want {
+			t.Errorf("%d bytes to %s: %d, want %d", tc.size, tc.url, got, tc.want)
+		}
+	}
+
 	// Both refuse to start when the console trusts another identity provider.
 	for _, name := range []string{"lir", "otter-go"} {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -172,4 +228,34 @@ func TestBinaries_Live(t *testing.T) {
 		}
 		cancel()
 	}
+
+	// And with a proxy list they cannot read.
+	for _, name := range []string{"lir", "otter-go"} {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		cmd := exec.CommandContext(ctx, filepath.Join(bin, name))
+		cmd.Env = environ("127.0.0.1:0", "", "DCIM_TRUSTED_PROXIES=10.0.0.0/8,proxy.test")
+		out, err := cmd.CombinedOutput()
+		if err == nil || ctx.Err() != nil || !strings.Contains(string(out), "trusted_proxies_invalid") {
+			t.Errorf("%s started with an invalid proxy list: %v\n%s", name, err, out)
+		}
+		cancel()
+	}
+}
+
+// syncBuffer collects a running process's output.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
 }

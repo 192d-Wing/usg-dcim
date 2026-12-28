@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -19,6 +20,7 @@ import (
 
 	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
 	"github.com/usg-dcim/packages/otter-go/internal/auth"
+	"github.com/usg-dcim/packages/otter-go/internal/httpx"
 )
 
 // ---- fake querier ----
@@ -47,6 +49,9 @@ type fakeQ struct {
 	// controls for failure-path tests
 	allocCountByPool         map[uuid.UUID]int64
 	allocCountByPoolSupernet map[uuid.UUID]int64
+	requestCountByPool       map[uuid.UUID]int64
+	poolGone                 bool // DeleteLirPool finds no pool
+	audit                    []dbq.InsertAuditLogParams
 }
 
 func newFake() *fakeQ {
@@ -105,9 +110,32 @@ func (f *fakeQ) UpdateLirPool(_ context.Context, a dbq.UpdateLirPoolParams) (dbq
 	f.pools[a.ID] = p
 	return p, nil
 }
-func (f *fakeQ) DeleteLirPool(_ context.Context, id uuid.UUID) error {
+func (f *fakeQ) LockLirPoolForDelete(_ context.Context, id uuid.UUID) (dbq.LockLirPoolForDeleteRow, error) {
+	p, ok := f.pools[id]
+	if !ok {
+		return dbq.LockLirPoolForDeleteRow{}, pgx.ErrNoRows
+	}
+	return dbq.LockLirPoolForDeleteRow{Name: p.Name, Slug: p.Slug}, nil
+}
+func (f *fakeQ) DeleteLirPool(_ context.Context, id uuid.UUID) (dbq.DeleteLirPoolRow, error) {
+	if f.poolGone {
+		return dbq.DeleteLirPoolRow{}, nil
+	}
 	f.deleted = &id
 	delete(f.pools, id)
+	detached := []uuid.UUID{}
+	for sid, s := range f.supernets {
+		if s.LirPoolID != nil && *s.LirPoolID == id {
+			detached = append(detached, sid)
+		}
+	}
+	return dbq.DeleteLirPoolRow{Deleted: 1, DetachedSupernetIds: detached}, nil
+}
+func (f *fakeQ) CountRequestsForPool(_ context.Context, id uuid.UUID) (int64, error) {
+	return f.requestCountByPool[id], nil
+}
+func (f *fakeQ) InsertAuditLog(_ context.Context, a dbq.InsertAuditLogParams) error {
+	f.audit = append(f.audit, a)
 	return nil
 }
 func (f *fakeQ) CountAllocationsForPool(_ context.Context, id uuid.UUID) (int64, error) {
@@ -139,7 +167,6 @@ func (f *fakeQ) DetachSupernetFromPool(_ context.Context, a dbq.DetachSupernetFr
 	f.supernets[a.ID] = s
 	return nil
 }
-func (f *fakeQ) DetachAllPoolSupernets(_ context.Context, _ uuid.UUID) error { return nil }
 func (f *fakeQ) CountAllocationsForPoolSupernet(_ context.Context, id uuid.UUID) (int64, error) {
 	return f.allocCountByPoolSupernet[id], nil
 }
@@ -238,7 +265,7 @@ func mount(f *fakeQ) http.Handler {
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	})
-	(&Handler{Q: f}).Mount(r)
+	(&Handler{Q: f, Audit: f}).Mount(r)
 	return r
 }
 
@@ -349,10 +376,18 @@ func TestListPools_EmptyReturnsEmptyArray(t *testing.T) {
 
 // ---- pool delete ----
 
+func TestNewHandler(t *testing.T) {
+	db := &struct{ httpx.Database }{}
+	if h := NewHandler(db); h.Q == nil || h.Audit == nil || h.Pool != TxBeginner(db) {
+		t.Errorf("incomplete handler: %+v", h)
+	}
+}
+
 func TestDeletePool_OK(t *testing.T) {
 	f := newFake()
-	id := uuid.New()
-	f.pools[id] = dbq.LirPool{ID: id, IPFamily: 4, MinPrefixLength: 20, MaxPrefixLength: 29}
+	id, source := uuid.New(), uuid.New()
+	f.pools[id] = dbq.LirPool{ID: id, Name: "Pool", Slug: "pool"}
+	f.supernets[source] = dbq.GetSupernetForLirAttachRow{ID: source, LirPoolID: &id}
 	rec := do(t, mount(f), "DELETE", "/lir/pools/"+id.String()+"/", nil)
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("got %d", rec.Code)
@@ -360,19 +395,42 @@ func TestDeletePool_OK(t *testing.T) {
 	if f.deleted == nil || *f.deleted != id {
 		t.Errorf("delete not recorded: %+v", f.deleted)
 	}
+	if want := `{"detached_supernet_ids":["` + source.String() + `"],"name":"Pool","slug":"pool"}`; len(f.audit) != 1 ||
+		f.audit[0].Action != "lir.pool.delete" || string(f.audit[0].MetadataJson) != want {
+		t.Errorf("audit = %+v, want one lir.pool.delete with %s", f.audit, want)
+	}
 }
 
-func TestDeletePool_ConflictsWhenAllocationsExist(t *testing.T) {
-	f := newFake()
-	id := uuid.New()
-	f.pools[id] = dbq.LirPool{ID: id, IPFamily: 4, MinPrefixLength: 20, MaxPrefixLength: 29}
-	f.allocCountByPool[id] = 3
-	rec := do(t, mount(f), "DELETE", "/lir/pools/"+id.String()+"/", nil)
-	if rec.Code != http.StatusConflict {
-		t.Errorf("got %d", rec.Code)
-	}
-	if f.deleted != nil {
-		t.Errorf("should not have deleted: %+v", f.deleted)
+func TestDeletePool_Refused(t *testing.T) {
+	const inUse = "pool cannot be deleted: requests or allocations refer to it; disable it instead"
+	for name, tc := range map[string]struct {
+		allocations, requests int64
+		missing, gone         bool
+		code                  int
+		detail                string
+	}{
+		"allocations":  {allocations: 3, code: 409, detail: inUse},
+		"requests":     {requests: 1, code: 409, detail: inUse},
+		"no such pool": {missing: true, code: 404, detail: msgPoolNotFound},
+		"gone since":   {gone: true, code: 404, detail: msgPoolNotFound},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFake()
+			id := uuid.New()
+			if !tc.missing {
+				f.pools[id] = dbq.LirPool{ID: id}
+			}
+			f.poolGone = tc.gone
+			f.allocCountByPool[id] = tc.allocations
+			f.requestCountByPool = map[uuid.UUID]int64{id: tc.requests}
+			rec := do(t, mount(f), "DELETE", "/lir/pools/"+id.String()+"/", nil)
+			if want := `{"detail":"` + tc.detail + `"}`; rec.Code != tc.code || strings.TrimSpace(rec.Body.String()) != want {
+				t.Errorf("%d %s, want %d %s", rec.Code, rec.Body, tc.code, want)
+			}
+			if f.deleted != nil || len(f.audit) != 0 {
+				t.Errorf("deleted %v, audited %+v", f.deleted, f.audit)
+			}
+		})
 	}
 }
 

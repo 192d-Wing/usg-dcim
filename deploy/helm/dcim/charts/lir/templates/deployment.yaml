@@ -54,6 +54,9 @@ spec:
               valueFrom: { secretKeyRef: { name: dcim-secrets, key: jwt_old_secrets } }
             {{- end }}
             - { name: DCIM_OIDC_ISSUER, value: {{ .Values.global.config.oidc.issuer | quote }} }
+            {{- with .Values.global.config.trustedProxies }}
+            - { name: DCIM_TRUSTED_PROXIES, value: {{ join "," . | quote }} }
+            {{- end }}
             {{- with include "dcim.consoleEnv" (dict "ctx" . "tool" "lir") }}
             {{- . | nindent 12 }}
             {{- end }}

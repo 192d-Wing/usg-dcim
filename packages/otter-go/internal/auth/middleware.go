@@ -266,7 +266,7 @@ func stubMiddleware(log *slog.Logger) func(http.Handler) http.Handler {
 			log.Warn("auth_stub_in_use",
 				"path", r.URL.Path,
 				"method", r.Method,
-				"remote", r.RemoteAddr,
+				"remote", sourceIP(r),
 			)
 			p := Principal{Subject: uuid.Nil, Capabilities: []string{"*"}, Label: "stub"}
 			ctx := WithScopeFilterCache(context.WithValue(r.Context(), principalKey, p))

@@ -92,10 +92,8 @@ func (h *Handler) confirmReturnAllocation(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var body returnConfirmReq
-	if r.ContentLength > 0 {
-		if !decodeBody(w, r, &body) {
-			return
-		}
+	if !httpx.DecodeOptionalJSON(w, r, &body) {
+		return
 	}
 	existing, err := h.Q.GetLirAllocation(r.Context(), id)
 	if err != nil {

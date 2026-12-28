@@ -43,6 +43,9 @@ export function defaults() {
   };
 }
 
+// A gateway may allow caching. The app must ask the server all the same.
+const API_HEADERS = { 'content-type': 'application/json', 'cache-control': 'private, max-age=600' };
+
 export async function start() {
   const state = defaults();
   const origins = {};
@@ -57,16 +60,16 @@ export async function start() {
         if (req.method !== 'GET') await state.hold;
         const text = Buffer.concat(chunks).toString();
         const override = state.overrides[`${req.method} ${p}`];
-        const [status, body] = (typeof override === 'function' ? override() : override) ??
+        const [status, body] = (typeof override === 'function' ? await override() : override) ??
           (await state.backend({ embedded, user: state.user, method: req.method, path: p + url.search, headers: req.headers, text }));
-        res.writeHead(status, { 'content-type': 'application/json' });
+        res.writeHead(status, API_HEADERS);
         res.end(typeof body === 'string' ? body : body && JSON.stringify(body));
       });
       return;
     }
     const send = (status, body) =>
       setTimeout(() => {
-        res.writeHead(status, { 'content-type': 'application/json' });
+        res.writeHead(status, API_HEADERS);
         res.end(body);
       }, state.delay);
     const bearer = entry.auth?.replace(/^Bearer /, '');

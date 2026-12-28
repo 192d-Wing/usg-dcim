@@ -85,14 +85,41 @@ RETURNING id, name, slug, description, ip_family, fabric_id,
           default_supernet_purpose, arin_parent_net_handle,
           enabled, created_at, updated_at;
 
--- name: DeleteLirPool :exec
-DELETE FROM lir_pools WHERE id = $1;
+-- name: LockLirPoolForDelete :one
+-- First step of a pool delete, in its transaction. It waits for requests,
+-- approvals and attaches that name the pool, and holds back new ones, so
+-- the checks and the delete after it see them all.
+SELECT name, slug FROM lir_pools WHERE id = $1 FOR UPDATE;
+
+-- name: DeleteLirPool :one
+-- Detaches the pool's source supernets, deletes the pool and returns the
+-- number of pools deleted (0 or 1) and the ids of the supernets for the
+-- audit row (ON DELETE SET NULL would not report them).
+WITH detached AS (
+    UPDATE supernets
+    SET lir_pool_id = NULL, updated_at = NOW()
+    WHERE lir_pool_id = sqlc.arg(pool_id)::uuid
+    RETURNING id
+),
+deleted AS (
+    DELETE FROM lir_pools WHERE id = sqlc.arg(pool_id)::uuid
+    RETURNING id
+)
+SELECT (SELECT count(*) FROM deleted)::bigint AS deleted,
+    ARRAY(SELECT id FROM detached ORDER BY id)::uuid[] AS detached_supernet_ids;
 
 -- ===== Pool ↔ supernet linkage =====
 
 -- name: CountAllocationsForPool :one
 -- Refuses pool delete when allocations still reference it.
 SELECT count(*)::bigint FROM lir_allocations WHERE pool_id = $1;
+
+-- name: CountRequestsForPool :one
+-- Refuses pool delete when requests still reference it, whatever their
+-- status: decided and cancelled requests keep their pool.
+SELECT count(*)::bigint
+FROM lir_requests
+WHERE pool_id = sqlc.arg(pool_id)::uuid OR approved_pool_id = sqlc.arg(pool_id)::uuid;
 
 -- name: ListPoolSourceSupernets :many
 -- Returns supernets attached to a pool. The CIDR is normalized via
@@ -105,7 +132,7 @@ SELECT id, fabric_id, vrf_id, site_id,
        created_at, updated_at
 FROM supernets
 WHERE lir_pool_id = sqlc.arg(pool_id)::uuid
-ORDER BY prefix
+ORDER BY prefix, id
 LIMIT sqlc.arg(result_limit) OFFSET sqlc.arg(result_offset);
 
 -- name: CountPoolSourceSupernets :one
@@ -133,15 +160,6 @@ WHERE id = sqlc.arg(id);
 UPDATE supernets
 SET lir_pool_id = NULL, updated_at = NOW()
 WHERE id = sqlc.arg(id) AND lir_pool_id = sqlc.arg(pool_id)::uuid;
-
--- name: DetachAllPoolSupernets :exec
--- Used by DeleteLirPool: clears lir_pool_id on every source supernet
--- so the FK doesn't ON DELETE SET NULL silently (which would still
--- work, but losing the explicit step would also lose the audit trail
--- for the cascade).
-UPDATE supernets
-SET lir_pool_id = NULL, updated_at = NOW()
-WHERE lir_pool_id = sqlc.arg(pool_id)::uuid;
 
 -- name: CountAllocationsForPoolSupernet :one
 -- Refuses detach while LIVE allocations still trace back to this

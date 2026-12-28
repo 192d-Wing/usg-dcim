@@ -225,7 +225,7 @@ pub fn RequestSpace() -> Html {
                     onchange={form.on(|d: &mut Draft, v: String| d.pool = v)}
                 />
                 <TextField
-                    id="purpose" label="Purpose" optional={true} value={draft.purpose.clone()}
+                    id="purpose" label="Purpose" maxlength={32} optional={true} value={draft.purpose.clone()}
                     hint="One word, such as mgmt, data or storage"
                     oninput={form.on(|d: &mut Draft, v: String| d.purpose = v)}
                 />

@@ -1,6 +1,7 @@
 //! Allocations: the blocks organizations hold, from hand-out to return.
 
-use super::parts::{Clip, PageHead, show, text, use_names};
+use super::paging::{range_note, use_paged};
+use super::parts::{Clip, NOTES_MAX, PageHead, show, text, use_names};
 use crate::api::types::{Allocation, AllocationStatus, ArinStatus};
 use crate::api::{Api, ApiError, Load, use_action, use_resource};
 use crate::components::{
@@ -20,7 +21,10 @@ enum Step {
 #[component]
 pub fn Allocations() -> Html {
     let session = use_session();
-    let allocations = use_resource((), |api, ()| async move { api.allocations(None).await });
+    let paged = use_paged((), |api, (), offset| async move {
+        api.allocations(None, offset).await
+    });
+    let allocations = &paged.list;
     let names = use_names();
     let asking = use_state(|| None::<(Step, Allocation)>);
     let retrying = use_state(|| None::<Allocation>);
@@ -100,7 +104,7 @@ pub fn Allocations() -> Html {
             html! {
                 <DataTable
                     caption={format!("Allocations ({})", page.total)}
-                    note={page.cut_off()}
+                    note={range_note(page)} heading={paged.heading.clone()}
                     columns={vec![
                         Column::new("Address block"), Column::new("Status"), Column::new("Organization"),
                         Column::new("ARIN"), Column::new("Allocated"), Column::quiet("Actions"),
@@ -136,7 +140,9 @@ pub fn Allocations() -> Html {
                 title="Allocations" lead="Address blocks the registry has given out, newest first."
                 onrefresh={allocations.reload.clone()} refreshing={allocations.loading}
             />
+            { paged.pager("Last") }
             { list }
+            { paged.end_pager() }
             if let Some(allocation) = &*retrying {
                 <RetryDialog
                     id={allocation.id.clone()} prefix={allocation.prefix.clone()} onclose={onclose.clone()}
@@ -231,7 +237,7 @@ fn StepDialog(p: &StepDialogProps) -> Html {
                     </p>
                     <ErrorSummary errors={(*errors).clone()} attempt={*attempt} />
                     <TextArea
-                        id="return-reason" label="Reason" value={(*reason).clone()} {oninput}
+                        id="return-reason" label="Reason" maxlength={NOTES_MAX} value={(*reason).clone()} {oninput}
                         hint="Kept in the audit record" error={error_for(&errors, "return-reason")}
                     />
                 </Confirm>

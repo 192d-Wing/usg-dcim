@@ -103,7 +103,7 @@ fn Calls() -> Html {
             });
         }
     };
-    let requests = use_resource((), |api, ()| async move { api.requests(None).await });
+    let requests = use_resource((), |api, ()| async move { api.requests(None, 0).await });
     let reload = requests.reload.clone();
     html! {
         <section>

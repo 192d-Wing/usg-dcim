@@ -13,10 +13,14 @@ export const VRF = { landing: id(6, 1), campusDefault: id(6, 2), campusMgmt: id(
 export const REQ = { noPool: id(7, 1), links: id(7, 2), v6: id(7, 3), long: id(7, 4) };
 export const ALLOC = { registered: id(8, 1), unknown: id(8, 2), returning: id(8, 3), queued: id(8, 4), returned: id(8, 5), internal: id(8, 6), returning2: id(8, 7), leftover: id(8, 8) };
 
+/** The nth of `many`; the last one has waited longest. */
+export const sensor = (n) => id(9, n - 1);
+
 export const UNKNOWN = 'arin outcome unknown: the net may be registered, check ARIN before retrying: arin http 504: upstream request timeout';
 const LONG = 'The new maintenance hangar opens in March and needs its own network for badge readers, cameras and building controls. These devices cannot share the office network. We expect 80 devices in the first year and up to 110 in the second, all in building 214 and the two gate houses.';
 
-export function seed({ many = 0 } = {}) {
+/** `many` more pending requests, `blocks` more allocations and sources. */
+export function seed({ many = 0, blocks = 0 } = {}) {
   const pool = (key, name, slug, ip_family, min, max, more = {}) => ({
     id: POOL[key], name, slug, description: null, ip_family, fabric_id: null, classification: null,
     min_prefix_length: min, max_prefix_length: max, default_supernet_purpose: null, arin_parent_net_handle: null,
@@ -58,7 +62,7 @@ export function seed({ many = 0 } = {}) {
     }));
     supernets.push(net(id(4, 100 + n), prefix, { fabric_id: FABRIC.landing, vrf_id: VRF.landing, owner_organization_id: organization_id }));
     allocations.push({
-      id: ALLOC[key], request_id: rid, organization_id, pool_id, pool_supernet_id: from, tenant_supernet_id: id(4, 100 + n),
+      id: ALLOC[key] ?? id(8, 100 + n), request_id: rid, organization_id, pool_id, pool_supernet_id: from, tenant_supernet_id: id(4, 100 + n),
       prefix, allocated_at: day(days), allocated_by_user_id: USER.operator, status: 'active', return_requested_at: null,
       return_requested_by_user_id: null, return_reason: null, returned_at: null, returned_by_user_id: null, arin_status: 'none',
       arin_net_handle: null, arin_last_attempt_at: null, arin_last_error: null, arin_attempts: 0, created_at: day(days), updated_at: day(days), ...more,
@@ -80,7 +84,11 @@ export function seed({ many = 0 } = {}) {
     status: 'returned', returned_at: day(2), returned_by_user_id: USER.operator, return_reason: 'Ordered twice',
     arin_status: 'failed', arin_attempts: 5, arin_last_error: 'allocation returned before its ARIN registration finished; it is not submitted again. If an earlier attempt reached ARIN, check there for a leftover net.',
   });
-  for (let n = 0; n < many; n++) requests.push(request(id(9, n), ORG.range, 29, `Sensor network ${n + 1}`, 20 + n, { pool_id: POOL.enterprise }));
+  for (let n = 0; n < many; n++) requests.push(request(sensor(n + 1), ORG.range, 29, `Sensor network ${n + 1}`, 20 + n, { pool_id: POOL.enterprise }));
+  for (let n = 0; n < blocks; n++) {
+    supernets.push(net(id(10, n), `10.8.${n}.0/30`, { lir_pool_id: POOL.links }));
+    allocate('more', 10 + n, ORG.range, `10.9.${n}.0/29`, NET.enterprise1, POOL.enterprise, 60 + n);
+  }
 
   const org = (oid, name) => ({ id: oid, name });
   return {
@@ -143,8 +151,9 @@ export function memory(options) {
   const no = (status, detail) => [status, { detail }];
   const page = (items, url, by) => {
     const limit = Number(url.searchParams.get('limit') ?? url.searchParams.get('page_size') ?? 50);
-    const all = by ? [...items].sort((a, b) => b[by].localeCompare(a[by])) : items;
-    return [200, { items: all.slice(0, limit), total: all.length, limit, offset: 0 }];
+    const offset = Number(url.searchParams.get('offset') ?? 0);
+    const all = by ? [...items].sort((a, b) => b[by].localeCompare(a[by]) || b.id.localeCompare(a.id)) : items;
+    return [200, { items: all.slice(offset, offset + limit), total: all.length, limit, offset }];
   };
   const inScope = (user) => (row) => !user.org || row.organization_id === user.org;
   const has = (user, cap) => user.caps.some((c) => c === cap || (c.endsWith(':*:*') && cap.startsWith(c.slice(0, -3))));
@@ -189,14 +198,15 @@ export function memory(options) {
       const cap = { POST: 'create', PATCH: 'update', DELETE: 'delete' }[method];
       if (need(`lir:pools:${cap}`)) return need(`lir:pools:${cap}`);
       if (method === 'POST') {
-        if (w.pools.some((x) => x.name === body.name || x.slug === body.slug)) return no(409, 'duplicate key value violates unique constraint');
+        if (w.pools.some((x) => x.name === body.name || x.slug === body.slug)) return no(409, 'a record with these values already exists');
         const made_ = { id: id(3, 100 + (made += 1)), created_at: now(), updated_at: now(), description: null, fabric_id: null, classification: null, default_supernet_purpose: null, arin_parent_net_handle: null, ...body };
         w.pools.push(made_);
         return [201, made_];
       }
       if (method === 'PATCH') return [200, Object.assign(pool, body)];
-      if (w.allocations.some((a) => a.pool_id === one)) return no(409, 'pool still has allocations; return or detach them first');
-      if (w.requests.some((r) => r.pool_id === one || r.approved_pool_id === one)) return no(409, 'pool is still named by requests');
+      if (w.allocations.some((a) => a.pool_id === one) || w.requests.some((r) => r.pool_id === one || r.approved_pool_id === one)) {
+        return no(409, 'pool cannot be deleted: requests or allocations refer to it; disable it instead');
+      }
       w.pools = w.pools.filter((x) => x !== pool);
       for (const s of w.supernets) if (s.lir_pool_id === one) s.lir_pool_id = null;
       return [204];

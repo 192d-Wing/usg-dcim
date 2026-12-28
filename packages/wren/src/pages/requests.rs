@@ -1,9 +1,10 @@
 //! My requests: every request of the user's organizations.
 
-use super::parts::{Clip, PageHead, Wanted, none, show, text, use_names};
+use super::paging::{range_note, use_paged};
+use super::parts::{Clip, NOTES_MAX, PageHead, Wanted, none, show, text, use_names};
 use super::use_pending;
 use crate::api::types::{AddressRequest, RequestStatus};
-use crate::api::{use_action, use_resource};
+use crate::api::use_action;
 use crate::components::{
     Button, Column, Confirm, DataTable, Empty, RequestState, Row, TextArea, Variant, When,
     use_announce,
@@ -16,7 +17,10 @@ use yew::prelude::*;
 pub fn Requests() -> Html {
     let session = use_session();
     let can_cancel = session.can("lir:requests:cancel");
-    let requests = use_resource((), |api, ()| async move { api.requests(None).await });
+    let paged = use_paged((), |api, (), offset| async move {
+        api.requests(None, offset).await
+    });
+    let requests = &paged.list;
     let names = use_names();
     let cancelling = use_state(|| None::<AddressRequest>);
 
@@ -74,7 +78,7 @@ pub fn Requests() -> Html {
             html! {
                 <DataTable
                     caption={format!("Requests ({})", page.total)}
-                    note={page.cut_off()}
+                    note={range_note(page)} heading={paged.heading.clone()}
                     columns={vec![
                         Column::new("Size"), Column::new("Status"), Column::new("Organization"),
                         Column::new("Sent"), Column::new("Reason"), Column::new("Decision"),
@@ -111,7 +115,9 @@ pub fn Requests() -> Html {
                 title="My requests" lead="Space your organizations have asked for, newest first."
                 onrefresh={requests.reload.clone()} refreshing={requests.loading}
             />
+            { paged.pager("Last") }
             { list }
+            { paged.end_pager() }
             if let Some(request) = &*cancelling {
                 <CancelDialog
                     request={request.clone()} {onclose} {oncancelled} onoutdated={requests.reload.clone()}
@@ -168,7 +174,7 @@ fn CancelDialog(p: &CancelDialogProps) -> Html {
         >
             <p>{ "The registry will not decide it any more. To get the space later, send a new request." }</p>
             <TextArea
-                id="cancel-notes" label="Notes" optional={true} rows={2} value={(*notes).clone()}
+                id="cancel-notes" label="Notes" maxlength={NOTES_MAX} optional={true} rows={2} value={(*notes).clone()}
                 hint="The registry can read them" {oninput}
             />
         </Confirm>

@@ -200,6 +200,9 @@ pub fn use_form<T: Clone + 'static>(start: impl FnOnce() -> T) -> Form<T> {
     }
 }
 
+/// The most characters that notes and reasons can have.
+pub const NOTES_MAX: u32 = 2048;
+
 /// Trimmed text, or `None` if nothing is left.
 pub fn text(s: &str) -> Option<String> {
     let s = s.trim();

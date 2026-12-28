@@ -63,6 +63,9 @@ spec:
             - name: DCIM_DNS_DNSSEC_SECRET
               valueFrom: { secretKeyRef: { name: dcim-secrets, key: dnssec_secret } }
             {{- end }}
+            {{- with .Values.global.config.trustedProxies }}
+            - { name: DCIM_TRUSTED_PROXIES, value: {{ join "," . | quote }} }
+            {{- end }}
             {{- with include "dcim.consoleEnv" (dict "ctx" . "tool" "dcim") }}
             {{- . | nindent 12 }}
             {{- end }}

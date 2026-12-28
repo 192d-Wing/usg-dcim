@@ -203,7 +203,7 @@ FROM lir_requests
 WHERE ($3::uuid[] IS NULL
        OR organization_id = ANY($3::uuid[]))
   AND ($4::text IS NULL OR status = $4::text)
-ORDER BY submitted_at DESC
+ORDER BY submitted_at DESC, id DESC
 LIMIT $1 OFFSET $2
 `
 

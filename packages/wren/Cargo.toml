@@ -34,7 +34,7 @@ wasm-bindgen-futures = "0.4.80"
 web-sys = { version = "0.3.107", features = [
   "Document", "Element", "Headers", "HtmlDialogElement", "HtmlElement", "HtmlInputElement",
   "HtmlSelectElement", "HtmlTextAreaElement", "Location", "PageTransitionEvent", "Request",
-  "RequestCredentials", "RequestInit", "Response", "Storage", "StorageEvent", "Window",
+  "RequestCache", "RequestCredentials", "RequestInit", "Response", "Storage", "StorageEvent", "Window",
 ] }
 yew = { version = "0.23.0", features = ["csr"] }
 yew-router = "0.20.0"

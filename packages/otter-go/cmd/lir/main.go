@@ -10,6 +10,8 @@
 //	DCIM_POSTGRES_DSN_RAW    same database otter-go uses; db/roles/lir-role.sql
 //	                         creates a restricted role for it
 //	LIR_ADDR                 bind address (default :8000)
+//	DCIM_TRUSTED_PROXIES     which proxies may name the client address; see
+//	                         internal/clientip
 //	DCIM_OIDC_ISSUER         same value as otter-go; used only to check
 //	                         OTTER_CONSOLE_UPSTREAM_ISSUER in console modes
 //
@@ -18,10 +20,8 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -37,6 +37,7 @@ import (
 	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
 	"github.com/usg-dcim/packages/otter-go/internal/auth"
 	"github.com/usg-dcim/packages/otter-go/internal/authwire"
+	"github.com/usg-dcim/packages/otter-go/internal/clientip"
 	"github.com/usg-dcim/packages/otter-go/internal/httpx"
 	"github.com/usg-dcim/packages/otter-go/internal/lir"
 	"github.com/usg-dcim/packages/shared-go/env"
@@ -44,6 +45,7 @@ import (
 
 func main() {
 	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	slog.SetDefault(log) // httpx and audit log through it
 
 	pgDSN := env.String("DCIM_POSTGRES_DSN_RAW", "postgres://dcim:dcim@postgres:5432/dcim")
 	addr := env.String("LIR_ADDR", ":8000")
@@ -56,7 +58,7 @@ func main() {
 		os.Exit(1) // newService logged why
 	}
 	defer closeDB()
-	srv := newServer(addr, handler)
+	srv := httpx.NewServer(addr, handler)
 
 	go func() {
 		log.Info("lir_listen", "addr", addr)
@@ -75,29 +77,15 @@ func main() {
 	}
 }
 
-const (
-	requestTimeout = 30 * time.Second // as in otter-go
-	maxBodyBytes   = 1 << 20          // as in wren's nginx
-)
-
-// newServer bounds how long a client can hold a connection.
-//
-// ReadTimeout must stay above requestTimeout plus ReadHeaderTimeout:
-// when it passes, net/http also cancels a request that is still being
-// handled.
-func newServer(addr string, h http.Handler) *http.Server {
-	return &http.Server{
-		Addr:              addr,
-		Handler:           h,
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       40 * time.Second,
-		IdleTimeout:       120 * time.Second,
-	}
-}
+const maxBodyBytes = httpx.MiB // as in otter-go and wren's nginx
 
 // newService opens the database pools and returns the API handler. The
 // caller closes the pools with the returned function.
 func newService(ctx context.Context, log *slog.Logger, dsn string) (http.Handler, func(), error) {
+	clientIP, err := clientip.FromEnv(log)
+	if err != nil {
+		return nil, nil, err // FromEnv logged why
+	}
 	pgCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	pool, err := pgxpool.New(pgCtx, dsn)
@@ -112,13 +100,14 @@ func newService(ctx context.Context, log *slog.Logger, dsn string) (http.Handler
 		return nil, nil, err
 	}
 	closeDB := func() { probe.Close(); pool.Close() }
-	q := dbq.New(pool)
+	db := httpx.NameRequests(pool)
+	q := dbq.New(db)
 	authMW, err := buildAuth(log, q)
 	if err != nil {
 		closeDB()
 		return nil, nil, err // buildAuth logged why
 	}
-	return newRouter(probe.Ping, authMW, &lir.Handler{Q: q, Audit: q}), closeDB, nil
+	return newRouter(probe.Ping, clientIP, authMW, lir.NewHandler(db)), closeDB, nil
 }
 
 // newProbePool returns a one-connection pool for /readyz. Return and
@@ -155,17 +144,17 @@ func buildAuth(log *slog.Logger, q authwire.Store) (func(http.Handler) http.Hand
 }
 
 // newRouter mirrors cmd/otter-go: same middleware in the same order,
-// same timeout and same health endpoints. The body limit is extra.
+// same timeout, same health endpoints and same body limit.
 //
 // COMPLIANCE MAPPING:
 // - NIST 800-53: AC-3 (Access Enforcement) — every /api/v1 route is behind authMW; lir.Handler checks the capability on every route, and organization scope on requests and allocations; pools are registry-wide
 // - NIST 800-53: CM-7 (Least Functionality) — serves the LIR API and health checks only
-func newRouter(ping func(context.Context) error, authMW func(http.Handler) http.Handler, h *lir.Handler) chi.Router {
+func newRouter(ping func(context.Context) error, clientIP, authMW func(http.Handler) http.Handler, h *lir.Handler) chi.Router {
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
-	r.Use(middleware.RealIP)
+	r.Use(clientIP)
 	r.Use(middleware.Recoverer)
-	r.Use(middleware.Timeout(requestTimeout))
+	r.Use(middleware.Timeout(httpx.RequestTimeout))
 
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		httpx.JSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -181,34 +170,8 @@ func newRouter(ping func(context.Context) error, authMW func(http.Handler) http.
 	})
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Use(authMW)
-		r.Use(limitBody)
+		r.Use(httpx.LimitBody(func(*http.Request) int64 { return maxBodyBytes }))
 		h.Mount(r)
 	})
 	return r
-}
-
-// limitBody reads the body before the handler runs and answers 413 when
-// it is over maxBodyBytes. The handlers cannot: they report every body
-// error as a 400. It runs after authentication, so only signed-in
-// callers get a body buffered.
-//
-// COMPLIANCE MAPPING:
-// - NIST 800-53: SC-5 (Denial-of-Service Protection) — request bodies limited to 1 MiB
-func limitBody(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
-		var tooLarge *http.MaxBytesError
-		switch {
-		case errors.As(err, &tooLarge):
-			httpx.Error(w, http.StatusRequestEntityTooLarge, "request body is larger than 1 MiB")
-			return
-		case err != nil:
-			httpx.Error(w, http.StatusBadRequest, "bad request body")
-			return
-		}
-		// ContentLength stays as sent: handlers use it to tell whether
-		// an optional body is there.
-		r.Body = io.NopCloser(bytes.NewReader(body))
-		next.ServeHTTP(w, r)
-	})
 }

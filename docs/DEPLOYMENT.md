@@ -1,5 +1,9 @@
 # Deployment
 
+> [!IMPORTANT]
+> Upgrading an existing installation? Read [Before you upgrade](#before-you-upgrade)
+> first.
+
 ## Local development
 
 Requires Podman with Compose, Go, and Node.
@@ -291,6 +295,113 @@ See `deploy/helm/dcim/values.yaml` for the full surface.
 > and database password before the first install. The values in the chart are
 > examples only.
 
+### Before you upgrade
+
+`helm list -n dcim` shows the chart version you run. Read every note that is newer.
+
+| Chart version | Note |
+|---|---|
+| 0.5.0 | [Source addresses and API answers](#upgrading-to-chart-050-source-addresses-and-api-answers) |
+| 0.5.0, and later images for 0.4.0 | [Limited administrators can no longer change admin records](#upgrading-limited-administrators-can-no-longer-change-admin-records) |
+| 0.4.0, and later images for 0.3.0 | [Scoped role mappings now apply](#upgrading-scoped-role-mappings-now-apply) |
+
+### Upgrading to chart 0.5.0: source addresses and API answers
+
+There is no schema change.
+
+#### Sites behind two proxies: check the source address
+
+`otter-go` and `lir` use the source address of a request to limit sign-in attempts
+and to fill `actor_ip` in `audit_log`. They now take it from the last entry of
+`X-Forwarded-For`, which is what the nearest proxy saw. They no longer read
+`True-Client-IP` and `X-Real-IP`.
+
+Behind one ingress controller, nothing needs to be set. If another load balancer or
+proxy stands in front of it, every user may now appear with that proxy's address.
+Everyone who tries to sign in to the same account then shares one limit of 10
+attempts in 15 minutes, and audit rows do not show who tried.
+
+**After the upgrade, check it.** From a normal client, sign in once with a wrong
+password, then run:
+
+```sql
+SELECT occurred_at, actor_ip FROM audit_log
+WHERE action = 'auth.login' AND NOT success
+ORDER BY occurred_at DESC LIMIT 5;
+```
+
+If `actor_ip` is the address of a proxy and not of that client, list your proxies
+and upgrade again:
+
+```yaml
+global:
+  config:
+    trustedProxies: ["192.0.2.10/32", "192.0.2.11/32"]
+```
+
+| Value | Source address used |
+|---|---|
+| `[]` (default) | The last entry of `X-Forwarded-For`; without a valid one, the TCP peer |
+| A list of networks | The TCP peer, if it is not in the list. Otherwise the first entry of `X-Forwarded-For`, from the right, that is not in the list |
+| `["none"]` | Always the TCP peer |
+
+- **List only the proxies' own addresses**, as the next one sees them, starting with
+  the ingress controller. Never list a network that carries other traffic, such as
+  the pod network: a listed address is skipped, and the client may have written the
+  entry before it.
+- If the ingress controller has no fixed address, leave the list empty and set up
+  the controller so that the last entry it sends is the client.
+- Write each entry as a network, such as `192.0.2.10/32`. With an invalid entry the
+  new pods log `trusted_proxies_invalid` and do not start; the old ones keep running.
+- At startup both services log `client_address` with the rule in use.
+- Without a list, callers inside the cluster that reach the API directly are trusted
+  to name their address ([LIR-08](compliance/POAM.md#open-entries)).
+
+#### API clients: changed answers
+
+These apply to the whole API of `otter-go` and to `lir`. Clients should go by the
+status, not the text.
+
+| Case | Before | Now |
+|---|---|---|
+| A value is longer than its field allows | 500 | 422 `a value is longer than allowed` |
+| A text contains a character that cannot be stored, such as NUL | 500 | 422 `a value contains a character that cannot be stored` |
+| The database refuses a value for another reason | 500 | 422 `a value is not allowed here` |
+| A record with the same values exists | 409 with database text | 409 `a record with these values already exists` |
+| A related record is missing or still in use | 409 with database text | 409 `a related record is missing, or other records still refer to this one` |
+| Request body over the limit, in `otter-go` | No limit | 413 `request body is larger than 1 MiB`, or `16 MiB`; see below |
+| Optional body sent without a length (chunked) | Ignored | Used. If it is not valid JSON: 400 `bad request body` |
+| Deleting a LIR pool that requests or allocations refer to | 409; its source blocks could be detached all the same | 409 `pool cannot be deleted: requests or allocations refer to it; disable it instead`; nothing changes |
+
+- **The limit is 1 MiB, and 16 MiB for these calls:** `POST` to
+  `/ingest/telemetry`, `/inventory/assets/bulk`, `/ipam/subnets/bulk`,
+  `/ipam/addresses/bulk`, `/dns/zones/{id}/import`,
+  `/dns/blocklists/{id}/entries/bulk` and `/ipam/dhcp/servers/{id}/scopes`, and
+  `PATCH /ipam/dhcp/scopes/{id}`, all under `/api/v1`. A proxy in front can have a
+  lower limit; finch's nginx accepts 1 MiB. Split larger imports.
+- Optional bodies are those of LIR approve, cancel and return-confirm, and of the
+  approve, reject and cancel calls for NIC registrations.
+- `otter-go` now closes a connection if the whole request has not arrived within 40
+  seconds, as `lir` already did. A request already ended after 30 seconds before, so
+  no upload that used to work is cut off.
+- Import calls still report errors per row, with their old texts.
+- LIR lists have a fixed order for rows with the same time, so paging neither
+  repeats nor skips them.
+
+#### Logs
+
+`otter-go` and `lir` now write all their log lines as JSON to stdout. Some went to
+stderr as plain text before. The database error behind a fixed answer is in the line
+`request_failed`, with the request id, method and route, but without the refused
+values. A client can choose the id by sending `X-Request-Id`.
+
+#### Going back to chart 0.4.0
+
+Use the revision number, as in [Rolling back](#rolling-back). Older versions ignore
+`trustedProxies` and find the source address the old way. If you had set
+`global.config.console.lirToolId`, clear it before you go back to chart 0.4.0, whose
+LIR app does not check for a change of user.
+
 ### LIR service and web app
 
 The chart runs `lir`, a separate LIR API, and `wren`, a new LIR web app. **No
@@ -308,6 +419,7 @@ registry under the tag you deploy. To leave them out, set `lir.enabled=false` an
 | `lir.postgresql.maxConns` | 5 | Connections per pod for requests; the readiness check uses one more |
 | `lir.allowFrom`, `wren.allowFrom` | `[]` | NetworkPolicy peers that may connect. `lir` always accepts `wren`; `wren` accepts nobody by default |
 | `lir.worker.*` | off | See [The ARIN worker](#the-arin-worker) |
+| `global.config.trustedProxies` | `[]` | Which proxies may name the source address, for `otter-go` and `lir` together. See [above](#sites-behind-two-proxies-check-the-source-address) |
 | `global.config.console.*` | mode `standalone` | Sign-in through usg-ops-console, for `otter-go` and `lir` together |
 | `global.config.console.lirToolId` | empty | The LIR app's tool id in the console. Set, `otter-go` accepts it on the five calls the app needs. **Leave empty for now**, see below |
 
@@ -315,10 +427,12 @@ registry under the tag you deploy. To leave them out, set `lir.enabled=false` an
   The chart refuses to render without it.
 - **Never expose `/t/lir/`.** That page is for the console gateway, which must set
   the framing policy. The chart refuses ingress paths to `wren` other than `/lir`.
-- **Do not use the LIR app inside the console yet.** It does not notice when
-  another person signs in to the console; see the known limits in the
-  [wren README](../packages/wren/README.md#known-limits). Signing in to DCIM itself
-  through the console is not affected.
+- **Do not use the LIR app inside the console yet.** It now checks who is signed in
+  before every change, but this has only been tested against a stand-in for the
+  console. The console also needs an entry for the app, and its gateway must set the
+  framing policy ([LIR-15](compliance/POAM.md#open-entries)). See the known limits in
+  the [wren README](../packages/wren/README.md#known-limits). Signing in to DCIM
+  itself through the console is not affected.
 
 To check `lir` after an upgrade, call it directly. It must answer 200:
 

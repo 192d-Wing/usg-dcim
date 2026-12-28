@@ -87,6 +87,21 @@ func (q *Queries) CountPoolSourceSupernets(ctx context.Context, poolID uuid.UUID
 	return column_1, err
 }
 
+const countRequestsForPool = `-- name: CountRequestsForPool :one
+SELECT count(*)::bigint
+FROM lir_requests
+WHERE pool_id = $1::uuid OR approved_pool_id = $1::uuid
+`
+
+// Refuses pool delete when requests still reference it, whatever their
+// status: decided and cancelled requests keep their pool.
+func (q *Queries) CountRequestsForPool(ctx context.Context, poolID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countRequestsForPool, poolID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const createLirPool = `-- name: CreateLirPool :one
 INSERT INTO lir_pools (
     id, name, slug, description, ip_family, fabric_id,
@@ -156,28 +171,34 @@ func (q *Queries) CreateLirPool(ctx context.Context, arg CreateLirPoolParams) (L
 	return i, err
 }
 
-const deleteLirPool = `-- name: DeleteLirPool :exec
-DELETE FROM lir_pools WHERE id = $1
+const deleteLirPool = `-- name: DeleteLirPool :one
+WITH detached AS (
+    UPDATE supernets
+    SET lir_pool_id = NULL, updated_at = NOW()
+    WHERE lir_pool_id = $1::uuid
+    RETURNING id
+),
+deleted AS (
+    DELETE FROM lir_pools WHERE id = $1::uuid
+    RETURNING id
+)
+SELECT (SELECT count(*) FROM deleted)::bigint AS deleted,
+    ARRAY(SELECT id FROM detached ORDER BY id)::uuid[] AS detached_supernet_ids
 `
 
-func (q *Queries) DeleteLirPool(ctx context.Context, id uuid.UUID) error {
-	_, err := q.db.Exec(ctx, deleteLirPool, id)
-	return err
+type DeleteLirPoolRow struct {
+	Deleted             int64       `json:"deleted"`
+	DetachedSupernetIds []uuid.UUID `json:"detached_supernet_ids"`
 }
 
-const detachAllPoolSupernets = `-- name: DetachAllPoolSupernets :exec
-UPDATE supernets
-SET lir_pool_id = NULL, updated_at = NOW()
-WHERE lir_pool_id = $1::uuid
-`
-
-// Used by DeleteLirPool: clears lir_pool_id on every source supernet
-// so the FK doesn't ON DELETE SET NULL silently (which would still
-// work, but losing the explicit step would also lose the audit trail
-// for the cascade).
-func (q *Queries) DetachAllPoolSupernets(ctx context.Context, poolID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, detachAllPoolSupernets, poolID)
-	return err
+// Detaches the pool's source supernets, deletes the pool and returns the
+// number of pools deleted (0 or 1) and the ids of the supernets for the
+// audit row (ON DELETE SET NULL would not report them).
+func (q *Queries) DeleteLirPool(ctx context.Context, poolID uuid.UUID) (DeleteLirPoolRow, error) {
+	row := q.db.QueryRow(ctx, deleteLirPool, poolID)
+	var i DeleteLirPoolRow
+	err := row.Scan(&i.Deleted, &i.DetachedSupernetIds)
+	return i, err
 }
 
 const detachSupernetFromPool = `-- name: DetachSupernetFromPool :exec
@@ -325,7 +346,7 @@ SELECT id, fabric_id, vrf_id, site_id,
        created_at, updated_at
 FROM supernets
 WHERE lir_pool_id = $1::uuid
-ORDER BY prefix
+ORDER BY prefix, id
 LIMIT $3 OFFSET $2
 `
 
@@ -384,6 +405,25 @@ func (q *Queries) ListPoolSourceSupernets(ctx context.Context, arg ListPoolSourc
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockLirPoolForDelete = `-- name: LockLirPoolForDelete :one
+SELECT name, slug FROM lir_pools WHERE id = $1 FOR UPDATE
+`
+
+type LockLirPoolForDeleteRow struct {
+	Name string `json:"name"`
+	Slug string `json:"slug"`
+}
+
+// First step of a pool delete, in its transaction. It waits for requests,
+// approvals and attaches that name the pool, and holds back new ones, so
+// the checks and the delete after it see them all.
+func (q *Queries) LockLirPoolForDelete(ctx context.Context, id uuid.UUID) (LockLirPoolForDeleteRow, error) {
+	row := q.db.QueryRow(ctx, lockLirPoolForDelete, id)
+	var i LockLirPoolForDeleteRow
+	err := row.Scan(&i.Name, &i.Slug)
+	return i, err
 }
 
 const updateLirPool = `-- name: UpdateLirPool :one

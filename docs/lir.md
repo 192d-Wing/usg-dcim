@@ -136,6 +136,10 @@ domain in [`capabilities.go`](../packages/otter-go/internal/admin/capabilities.g
 | `POST /lir/pools/{id}/supernets` | `lir:pools:update` |
 | `DELETE /lir/pools/{id}/supernets/{sid}` | `lir:pools:update` |
 
+A pool can be deleted only while no request or allocation refers to it, whatever
+their status. Otherwise the answer is 409 and nothing changes; disable the pool
+instead. Deleting a pool detaches its source supernets.
+
 ### Requests
 
 | Method + path | Cap |
@@ -156,6 +160,10 @@ domain in [`capabilities.go`](../packages/otter-go/internal/admin/capabilities.g
 | `POST /lir/allocations/{id}/return-request` | `lir:allocations:return-request` |
 | `POST /lir/allocations/{id}/return-confirm` | `lir:allocations:return-confirm` |
 | `POST /lir/allocations/{id}/arin/retry` | `lir:allocations:arin-retry` |
+
+Lists take `limit` and `offset` and return `total`. Requests and allocations are
+sorted newest first. For the error answers, see
+[changed answers](DEPLOYMENT.md#api-clients-changed-answers).
 
 ### IPAM bridge
 

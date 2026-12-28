@@ -3,9 +3,12 @@
 package httpx
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -54,10 +57,6 @@ func DecodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 	return true
 }
 
-// MapPGError converts pgx sentinel errors to HTTP status codes.
-// Returns (status, message). Use Mapped() to short-circuit a handler:
-//
-//	if err != nil { status, msg := httpx.Mapped(err); httpx.Error(w, status, msg); return }
 // ErrOutsideScope is the ABAC denial sentinel. Lives in httpx so
 // Mapped can errors.Is-match it without importing internal/auth
 // (auth → httpx is the existing direction; reversing it would cycle).
@@ -80,33 +79,95 @@ var ErrFKViolation = errors.New("resource has dependent rows")
 // of the default 500.
 var ErrUniqueViolation = errors.New("resource already exists")
 
+// SQLSTATEs Mapped has an answer for.
+const (
+	pgTooLong            = "22001" // string_data_right_truncation
+	pgNotInRepertoire    = "22021" // character_not_in_repertoire: NUL or invalid UTF-8
+	pgUntranslatable     = "22P05" // untranslatable_character: NUL inside jsonb
+	pgForeignKeyViolated = "23503"
+	pgUniqueViolated     = "23505"
+	pgCheckViolated      = "23514"
+)
+
+// Mapped converts a query error to an HTTP status and a message for the
+// client. Use it to short-circuit a handler:
+//
+//	if err != nil { status, msg := httpx.Mapped(err); httpx.Error(w, status, msg); return }
+//
+// The messages are fixed, so no table, constraint or value reaches the
+// client. What the database said is logged instead. Postgres does not
+// tell reliably whether an insert or a delete broke a foreign key, hence
+// one text for both.
+//
+// COMPLIANCE MAPPING:
+// - NIST 800-53: SI-11 (Error Handling) — database details go to the log, not to the client
 func Mapped(err error) (int, string) {
+	code := ""
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		code = pgErr.Code
+	}
+	status, msg := http.StatusInternalServerError, "internal error"
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return http.StatusNotFound, "not found"
 	case errors.Is(err, ErrOutsideScope):
 		return http.StatusForbidden, err.Error()
-	case errors.Is(err, ErrFKViolation) || isPgFKViolation(err):
-		return http.StatusConflict, err.Error()
-	case errors.Is(err, ErrUniqueViolation) || isPgUniqueViolation(err):
-		return http.StatusConflict, err.Error()
-	default:
-		return http.StatusInternalServerError, "internal error"
+	case errors.Is(err, ErrFKViolation), code == pgForeignKeyViolated:
+		status, msg = http.StatusConflict, "a related record is missing, or other records still refer to this one"
+	case errors.Is(err, ErrUniqueViolation), code == pgUniqueViolated:
+		status, msg = http.StatusConflict, "a record with these values already exists"
+	case code == pgTooLong:
+		status, msg = http.StatusUnprocessableEntity, "a value is longer than allowed"
+	case code == pgNotInRepertoire, code == pgUntranslatable:
+		status, msg = http.StatusUnprocessableEntity, "a value contains a character that cannot be stored"
+	case code == pgCheckViolated:
+		status, msg = http.StatusUnprocessableEntity, "a value is not allowed here"
 	}
+	logMapped(status, err, pgErr)
+	return status, msg
 }
 
-// isPgFKViolation matches Postgres SQLSTATE 23503 (foreign_key_violation)
-// so DELETE handlers don't need to wrap pgx errors by hand.
-func isPgFKViolation(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "23503"
+// logMapped records the error behind a fixed answer, with the request if
+// the error came through NameRequests. A client that went away is not
+// worth a line.
+func logMapped(status int, err error, pgErr *pgconn.PgError) {
+	if errors.Is(err, context.Canceled) {
+		return
+	}
+	level := slog.LevelWarn
+	if status >= http.StatusInternalServerError {
+		level = slog.LevelError
+	}
+	attrs := []slog.Attr{slog.Int("status", status), slog.String("err", loggable(err, pgErr))}
+	if pgErr != nil {
+		attrs = append(attrs, slog.String("sqlstate", pgErr.Code), slog.String("table", pgErr.TableName),
+			slog.String("column", pgErr.ColumnName), slog.String("constraint", pgErr.ConstraintName))
+	}
+	var req *requestError
+	if errors.As(err, &req) {
+		attrs = append(attrs, slog.String("request_id", req.id), slog.String("method", req.method), slog.String("route", req.route))
+	}
+	slog.LogAttrs(context.Background(), level, "request_failed", attrs...)
 }
 
-// isPgUniqueViolation matches Postgres SQLSTATE 23505 (unique_violation)
-// so INSERT handlers don't need to wrap pgx errors by hand.
-func isPgUniqueViolation(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+// loggable returns the error text without submitted or stored values.
+// Postgres puts them into Detail, and into Message for data exceptions
+// (class 22) and what triggers raise (class P0); pgx into its texts about
+// arguments and columns it cannot convert.
+func loggable(err error, pgErr *pgconn.PgError) string {
+	var scan pgx.ScanArgError
+	switch {
+	case pgErr != nil && (strings.HasPrefix(pgErr.Code, "22") || strings.HasPrefix(pgErr.Code, "P0")):
+		return "database refused a value"
+	case pgErr != nil:
+		return pgErr.Message
+	case errors.As(err, &scan):
+		return "cannot read column " + scan.FieldName
+	case strings.Contains(err.Error(), "failed to encode args["):
+		return "cannot encode a query argument"
+	}
+	return err.Error()
 }
 
 // WriteMapped translates err through Mapped and writes it — the

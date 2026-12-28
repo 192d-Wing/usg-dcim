@@ -16,7 +16,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/http"
 	"slices"
 	"strings"
@@ -29,6 +28,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
+	"github.com/usg-dcim/packages/otter-go/internal/clientip"
 	"github.com/usg-dcim/packages/otter-go/internal/httpx"
 )
 
@@ -478,14 +478,8 @@ func (l *auditLimiter) takeSuppressedLocked() map[string]int {
 	return s
 }
 
-// sourceIP is the TCP peer (finch-nginx or the gateway). Forwarded
-// headers are not trusted here.
-func sourceIP(r *http.Request) string {
-	if h, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-		return h
-	}
-	return r.RemoteAddr
-}
+// sourceIP is the address internal/clientip settled on.
+func sourceIP(r *http.Request) string { return clientip.From(r) }
 
 // audit writes one console auth row. metadata must never contain the
 // assertion or its claims beyond sid/jti identifiers.

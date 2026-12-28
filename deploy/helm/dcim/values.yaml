@@ -54,6 +54,26 @@ global:
       # your role mappings use group names: anyone who can create or
       # assign groups at the IdP can then grant a mapped DCIM role.
       groupsAsRoles: false
+    # How otter-go and lir find the source address of a request, which is
+    # used for sign-in limits and audit rows.
+    #
+    # Empty: the last entry of X-Forwarded-For, which is what the nearest
+    # proxy saw. Correct behind a single ingress controller. If there is another
+    # load balancer in front of it, all users may appear as that load
+    # balancer and share its sign-in limit. To check, fail one sign-in and
+    # look at actor_ip of the auth.login row in audit_log.
+    #
+    # A list of networks, for several proxies in a row: X-Forwarded-For is
+    # read from right to left. A listed address is skipped and the entry to
+    # its left is used, WHICH THE CLIENT MAY HAVE WRITTEN. So list only the
+    # proxies' own addresses, as the next one sees them, and start with the
+    # ingress controller. Never list a network with other traffic in it, such
+    # as the pod network: Kubernetes can give a client an address from there.
+    # Example: ["192.0.2.10/32", "192.0.2.11/32"]
+    #
+    # ["none"]: always the TCP peer. An invalid entry keeps the pods from
+    # starting. Compliance: NIST 800-53 AC-7, AU-3.
+    trustedProxies: []
     # Sign-in through usg-ops-console. One set of values for otter-go and
     # lir, so they always agree. With mode standalone the rest is unused.
     console:

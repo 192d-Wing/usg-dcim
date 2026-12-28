@@ -1,6 +1,7 @@
 //! Unassigned: allocations to move from the LIR landing fabric to the fabric
 //! where they will be used.
 
+use super::paging::{range_note, use_paged};
 use super::parts::{PageHead, choices_hint, lookup_hint, show, use_names};
 use crate::api::types::{Allocation, AllocationStatus, Page, Vrf};
 use crate::api::{Load, use_action, use_resource};
@@ -14,9 +15,11 @@ use yew::prelude::*;
 #[component]
 pub fn Unassigned() -> Html {
     let can_move = use_session().can("ipam:supernets:update");
-    let allocations = use_resource((), |api, ()| async move {
-        api.allocations(Some(AllocationStatus::Active)).await
+    let paged = use_paged((), |api, (), offset| async move {
+        api.allocations(Some(AllocationStatus::Active), offset)
+            .await
     });
+    let allocations = &paged.list;
     let names = use_names();
     let moving = use_state(|| None::<Allocation>);
 
@@ -65,7 +68,7 @@ pub fn Unassigned() -> Html {
             }
             html! {
                 <DataTable
-                    caption={format!("Active allocations ({})", page.total)} note={page.cut_off()} {columns}
+                    caption={format!("Active allocations ({})", page.total)} note={range_note(page)} heading={paged.heading.clone()} {columns}
                     rows={page.items.iter().map(row).collect::<Vec<_>>()}
                 />
             }
@@ -82,7 +85,9 @@ pub fn Unassigned() -> Html {
                 lead="Move each block to the fabric and VRF where you will use it. Blocks that were already moved stay in this list until they are returned."
                 onrefresh={allocations.reload.clone()} refreshing={allocations.loading}
             />
+            { paged.pager("Last") }
             { list }
+            { paged.end_pager() }
             if let Some(allocation) = &*moving {
                 <MoveDialog allocation={allocation.clone()} {onclose} onchanged={allocations.reload.clone()} />
             }

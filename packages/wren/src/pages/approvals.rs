@@ -1,8 +1,10 @@
 //! Approvals: requests that wait for the registry, list and detail side by
 //! side.
 
+use super::paging::{Paged, is_last_of_many, range_note, use_paged};
 use super::parts::{
-    Form, PageHead, choices_hint, lookup_hint, range, show, text, use_form, use_names, wanted_size,
+    Form, NOTES_MAX, PageHead, choices_hint, lookup_hint, range, show, text, use_form, use_names,
+    wanted_size,
 };
 use super::use_pending;
 use crate::api::types::{AddressRequest, Page, Pool, RequestStatus};
@@ -14,6 +16,7 @@ use crate::components::{
 use crate::session::use_session;
 use futures::lock::Mutex;
 use std::collections::HashMap;
+use web_sys::HtmlElement;
 use yew::prelude::*;
 
 /// What the user has entered for one request, and how its approval went. Kept
@@ -26,8 +29,8 @@ struct Draft {
     errors: Vec<FieldError>,
     attempt: u32,
     problem: Option<ApiError>,
-    /// "/28 for Harbor Logistics", for a problem that outlives the request's
-    /// row: someone else decided it first.
+    /// "/28 for Harbor Logistics", for a problem whose request is not in the
+    /// list on screen: someone else decided it first, or it is on another page.
     label: String,
 }
 
@@ -48,12 +51,18 @@ fn usable_pool(chosen: &str, pools: &Load<Page<Pool>>, r: &AddressRequest) -> St
         .unwrap_or_default()
 }
 
-/// The request shown: the chosen one while it is listed, else the first.
-fn shown<'a>(items: &'a [AddressRequest], chosen: Option<&str>) -> Option<&'a AddressRequest> {
+/// The request shown: the chosen one while it is listed, else the first. On the
+/// last of several pages, which "Oldest" opens, it is the oldest instead.
+fn shown<'a>(page: &'a Page<AddressRequest>, chosen: Option<&str>) -> Option<&'a AddressRequest> {
+    let items = &page.items;
     items
         .iter()
         .find(|r| Some(r.id.as_str()) == chosen)
-        .or(items.first())
+        .or(if is_last_of_many(page) {
+            items.last()
+        } else {
+            items.first()
+        })
 }
 
 /// The request that follows `id`, or the one before if it is the last.
@@ -85,9 +94,11 @@ fn focus_detail(heading: &NodeRef) {
 #[component]
 pub fn Approvals() -> Html {
     let session = use_session();
-    let requests = use_resource((), |api, ()| async move {
-        api.requests(Some(RequestStatus::PendingApproval)).await
+    let paged = use_paged((), |api, (), offset| async move {
+        api.requests(Some(RequestStatus::PendingApproval), offset)
+            .await
     });
+    let requests = &paged.list;
     let pools = use_resource((), |api, ()| async move { api.pools().await });
     let names = use_names();
     let pending = use_pending();
@@ -113,7 +124,7 @@ pub fn Approvals() -> Html {
     let current = requests
         .load
         .ready()
-        .and_then(|page| shown(&page.items, chosen.borrow().as_deref()).map(|r| r.id.clone()));
+        .and_then(|page| shown(page, chosen.borrow().as_deref()).map(|r| r.id.clone()));
     // A reload can take away the request being read, and focus with it.
     let before = use_mut_ref(|| None::<String>);
     use_effect_with(current, {
@@ -150,7 +161,7 @@ pub fn Approvals() -> Html {
         Callback::from(move |id: String| {
             let (chosen, select, gone) = (chosen.clone(), select.clone(), id.clone());
             patch.apply(move |page| {
-                let current = shown(&page.items, chosen.borrow().as_deref()).map(|r| r.id.clone());
+                let current = shown(page, chosen.borrow().as_deref()).map(|r| r.id.clone());
                 let next = next_after(&page.items, &gone);
                 page.remove(|r| r.id == gone);
                 if current.as_deref() == Some(&gone) {
@@ -231,13 +242,14 @@ pub fn Approvals() -> Html {
         })
     };
 
+    let (reload, loading) = (requests.reload.clone(), requests.loading);
     let body = show(
         &requests.load,
         "Loading requests",
         "Requests could not be loaded",
         &requests.reload,
         |page| {
-            let Some(current) = shown(&page.items, chosen.borrow().as_deref()) else {
+            let Some(current) = shown(page, chosen.borrow().as_deref()) else {
                 return html! {
                     <Empty title="Nothing to decide.">{ "New requests appear here when you refresh." }</Empty>
                 };
@@ -263,7 +275,7 @@ pub fn Approvals() -> Html {
                 <div class="@container">
                     <div class="grid items-start gap-6 @3xl:grid-cols-[minmax(15rem,20rem)_minmax(0,1fr)]">
                         <Queue
-                            page={page.clone()} current={current.id.clone()} onselect={select.reform(Some)}
+                            page={page.clone()} heading={paged.heading.clone()} current={current.id.clone()} onselect={select.reform(Some)}
                             organizations={page.items.iter().map(|r| names.get(&r.organization_id)).collect::<Vec<_>>()}
                             busy={page.items.iter().map(|r| drafts.now.get(&r.id).is_some_and(|d| d.busy)).collect::<Vec<_>>()}
                         />
@@ -301,7 +313,7 @@ pub fn Approvals() -> Html {
                 };
                 html! {
                     <div {key} class="mb-5 max-w-3xl space-y-2">
-                        <p class="font-semibold">{ format!("{} is no longer waiting", draft.label) }</p>
+                        <p class="font-semibold">{ format!("{} is no longer on this page", draft.label) }</p>
                         <Problem error={draft.problem.clone()} />
                         <Button about={format!("message about {}", draft.label)} onclick={dismiss}>{ "Dismiss" }</Button>
                     </div>
@@ -309,6 +321,22 @@ pub fn Approvals() -> Html {
             })
             .collect::<Vec<_>>()
     });
+    // What was typed is kept for when the user comes back to the request; old
+    // refusals are not worth carrying along.
+    let turn = {
+        let (turn, chosen, patch) = (paged.turn.clone(), chosen.clone(), drafts.patch.clone());
+        Callback::from(move |offset| {
+            *chosen.borrow_mut() = None;
+            patch.apply(|all| {
+                for draft in all.values_mut() {
+                    draft.problem = None;
+                    draft.errors.clear();
+                }
+            });
+            turn.emit(offset);
+        })
+    };
+    let pager = Paged { turn, ..paged }.pager("Oldest");
     let onclose = {
         let rejecting = rejecting.setter();
         Callback::from(move |()| rejecting.set(None))
@@ -317,14 +345,15 @@ pub fn Approvals() -> Html {
         <>
             <PageHead
                 title="Approvals" lead="Requests that wait for the registry's decision, newest first."
-                onrefresh={requests.reload.clone()} refreshing={requests.loading}
+                onrefresh={reload.clone()} refreshing={loading}
             />
             { for gone.into_iter().flatten() }
+            { pager }
             { body }
             if let Some(request) = &*rejecting {
                 <RejectDialog
                     request={request.clone()} organization={names.get(&request.organization_id)}
-                    {onclose} {ondecided} onoutdated={requests.reload.clone()}
+                    {onclose} {ondecided} onoutdated={reload}
                 />
             }
         </>
@@ -334,6 +363,7 @@ pub fn Approvals() -> Html {
 #[derive(Properties, PartialEq)]
 struct QueueProps {
     page: Page<AddressRequest>,
+    heading: NodeRef,
     current: String,
     /// For each request, in order.
     organizations: Vec<AttrValue>,
@@ -343,6 +373,24 @@ struct QueueProps {
 
 #[component]
 fn Queue(p: &QueueProps) -> Html {
+    // The list scrolls by itself, and the open request can be anywhere in it.
+    let (list, open) = (use_node_ref(), use_node_ref());
+    use_effect_with(p.current.clone(), {
+        let (list, open) = (list.clone(), open.clone());
+        move |_| {
+            if let (Some(list), Some(open)) =
+                (list.cast::<HtmlElement>(), open.cast::<HtmlElement>())
+            {
+                let top = open.offset_top() - list.offset_top();
+                let bottom = top + open.offset_height();
+                if top < list.scroll_top() {
+                    list.set_scroll_top(top);
+                } else if bottom > list.scroll_top() + list.client_height() {
+                    list.set_scroll_top(bottom - list.client_height());
+                }
+            }
+        }
+    });
     let entries = p.page.items.iter().zip(&p.organizations).zip(&p.busy).map(|((r, organization), busy)| {
         let current = r.id == p.current;
         let look = if current {
@@ -355,7 +403,7 @@ fn Queue(p: &QueueProps) -> Html {
             move |_| onselect.emit(id.clone())
         };
         html! {
-            <li key={r.id.clone()}>
+            <li key={r.id.clone()} ref={if current { open.clone() } else { NodeRef::default() }}>
                 <button
                     type="button" aria-current={current.then_some("true")} {onclick}
                     class={classes!("w-full", "border-l-4", "px-3", "py-2.5", "text-left", look)}
@@ -374,13 +422,13 @@ fn Queue(p: &QueueProps) -> Html {
     });
     html! {
         <section aria-labelledby="queue">
-            <h2 id="queue" class="mb-2 font-semibold">
+            <h2 id="queue" ref={p.heading.clone()} tabindex="-1" class="mb-2 font-semibold outline-none">
                 { format!("Waiting ({})", p.page.total) }
-                if let Some(note) = p.page.cut_off() {
+                if let Some(note) = range_note(&p.page) {
                     <span class="block font-normal text-muted">{ note }</span>
                 }
             </h2>
-            <ul class="max-h-80 divide-y divide-line overflow-y-auto border-y border-line @3xl:max-h-[70vh]">
+            <ul ref={list} class="max-h-80 divide-y divide-line overflow-y-auto border-y border-line @3xl:max-h-[70vh]">
                 { for entries }
             </ul>
         </section>
@@ -519,7 +567,7 @@ fn ApproveFields(p: &ApproveFieldsProps) -> Html {
                 disabled={p.draft.busy} onchange={p.onchange.reform(|v| (Some(v), None))}
             />
             <TextArea
-                id="approve-notes" label="Notes" optional={true} rows={2} value={p.draft.notes.clone()}
+                id="approve-notes" label="Notes" maxlength={NOTES_MAX} optional={true} rows={2} value={p.draft.notes.clone()}
                 hint="The organization can read them" oninput={p.onchange.reform(|v| (None, Some(v)))}
             />
             <Problem error={p.draft.problem.clone()} />
@@ -592,7 +640,7 @@ fn RejectDialog(p: &RejectDialogProps) -> Html {
             <p>{ format!("This is final. {} has to send a new request to try again.", p.organization) }</p>
             <ErrorSummary errors={(*errors).clone()} attempt={*attempt} />
             <TextArea
-                id="reject-reason" label="Reason" value={(*reason).clone()} {oninput}
+                id="reject-reason" label="Reason" maxlength={NOTES_MAX} value={(*reason).clone()} {oninput}
                 hint="The organization can read it" error={error_for(&errors, "reject-reason")}
             />
         </Confirm>
@@ -616,9 +664,15 @@ mod tests {
         assert_eq!(next_after(items, "c").as_deref(), Some("b"));
         assert_eq!(next_after(items, "x"), None);
         assert_eq!(next_after(&items[..1], "a"), None);
-        assert_eq!(shown(items, Some("b")).map(|r| r.id.as_str()), Some("b"));
-        assert_eq!(shown(items, Some("x")).map(|r| r.id.as_str()), Some("a"));
-        assert_eq!(shown(&[], Some("a")), None);
+        let open = |page: &Page<_>, chosen| shown(page, chosen).map(|r| r.id.clone());
+        assert_eq!(open(&page, Some("b")).as_deref(), Some("b"));
+        assert_eq!(open(&page, Some("x")).as_deref(), Some("a"));
+        let mut end = page.clone();
+        (end.offset, end.total) = (400, 403);
+        assert_eq!(open(&end, None).as_deref(), Some("c"), "the oldest");
+        assert_eq!(open(&end, Some("a")).as_deref(), Some("a"));
+        end.items.clear();
+        assert_eq!(open(&end, Some("a")), None);
         page.remove(|r| r.id == "a");
         assert_eq!((page.items.len(), page.total), (2, 730));
     }

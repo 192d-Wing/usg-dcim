@@ -35,9 +35,12 @@ pub struct Row {
 pub struct DataTableProps {
     /// What the table holds, with a count: "Requests (12)".
     pub caption: AttrValue,
-    /// Next to the caption, for [`crate::api::types::Page::cut_off`].
+    /// Next to the caption: which part of the list this is.
     #[prop_or_default]
     pub note: Option<AttrValue>,
+    /// Set to move focus to the table, which is then read out by its caption.
+    #[prop_or_default]
+    pub heading: NodeRef,
     pub columns: Vec<Column>,
     pub rows: Vec<Row>,
 }
@@ -84,7 +87,10 @@ pub fn DataTable(p: &DataTableProps) -> Html {
     });
     html! {
         <div class="@container">
-            <table role="table" class="block w-full border-b border-line bg-raised @4xl:table">
+            <table
+                role="table" ref={p.heading.clone()} tabindex="-1"
+                class="block w-full scroll-mt-20 border-b border-line bg-raised outline-none @4xl:table"
+            >
                 <caption class="block bg-page pb-2 text-left font-semibold @4xl:table-caption">
                     { &p.caption }
                     if let Some(note) = &p.note {

@@ -26,9 +26,11 @@ import (
 	"github.com/usg-dcim/packages/otter-go/internal/authwire"
 	"github.com/usg-dcim/packages/otter-go/internal/bgp"
 	"github.com/usg-dcim/packages/otter-go/internal/cables"
+	"github.com/usg-dcim/packages/otter-go/internal/clientip"
 	"github.com/usg-dcim/packages/otter-go/internal/collectors"
 	"github.com/usg-dcim/packages/otter-go/internal/dashboards"
 	"github.com/usg-dcim/packages/otter-go/internal/dns"
+	"github.com/usg-dcim/packages/otter-go/internal/httpx"
 	"github.com/usg-dcim/packages/otter-go/internal/ingest"
 	"github.com/usg-dcim/packages/otter-go/internal/ipam"
 	"github.com/usg-dcim/packages/otter-go/internal/lir"
@@ -103,6 +105,9 @@ func (emptyLIR) CountLirPools(context.Context) (int64, error) { return 0, nil }
 func (emptyLIR) GetLirPool(context.Context, uuid.UUID) (dbq.LirPool, error) {
 	return dbq.LirPool{}, pgx.ErrNoRows
 }
+func (emptyLIR) LockLirPoolForDelete(context.Context, uuid.UUID) (dbq.LockLirPoolForDeleteRow, error) {
+	return dbq.LockLirPoolForDeleteRow{}, pgx.ErrNoRows
+}
 func (emptyLIR) GetSupernetForLirAttach(context.Context, uuid.UUID) (dbq.GetSupernetForLirAttachRow, error) {
 	return dbq.GetSupernetForLirAttachRow{}, pgx.ErrNoRows
 }
@@ -130,9 +135,13 @@ func (emptyLIR) GetLirAllocation(context.Context, uuid.UUID) (dbq.GetLirAllocati
 func otterGoRouter(authMW func(http.Handler) http.Handler, h *lir.Handler) chi.Router {
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
-	r.Use(middleware.RealIP)
+	r.Use(defaultClientIP)
 	r.Use(middleware.Recoverer)
 	r.Use(middleware.Timeout(30 * time.Second))
+	// limitedAfter in cmd/otter-go, without the larger bulk routes.
+	limit := httpx.LimitBody(func(*http.Request) int64 { return httpx.MiB })
+	signIn := authMW
+	authMW = func(next http.Handler) http.Handler { return signIn(limit(next)) }
 	r.Route("/api/v1", func(r chi.Router) {
 		(&auth.Handler{}).Mount(r, authMW)
 		r.Group(func(r chi.Router) {
@@ -197,7 +206,7 @@ func wantRoutes() []string {
 
 func cleanEnv(t *testing.T) {
 	for _, k := range []string{
-		"DCIM_JWT_SECRET", "DCIM_JWT_OLD_SECRETS", auth.EnvInsecureStub, "OTTER_AUTH_MODE", "DCIM_OIDC_ISSUER",
+		"DCIM_JWT_SECRET", "DCIM_JWT_OLD_SECRETS", "DCIM_TRUSTED_PROXIES", auth.EnvInsecureStub, "OTTER_AUTH_MODE", "DCIM_OIDC_ISSUER",
 		"OTTER_CONSOLE_UPSTREAM_ISSUER", "OTTER_CONSOLE_JWKS_URL", "OTTER_CONSOLE_JWKS_ALLOW_HTTP",
 		"OTTER_CONSOLE_JWKS_REFRESH_SECS", "OTTER_CONSOLE_REQUIRED_ACR", "OTTER_CONSOLE_ISSUER",
 		"OTTER_CONSOLE_TOOL_ID", "OTTER_CONSOLE_LEEWAY_SECS", "OTTER_CONSOLE_DEV_ACR_ALLOWED",
@@ -238,11 +247,20 @@ func send(h http.Handler, method, path, authorization, body string) *httptest.Re
 
 func alive(context.Context) error { return nil }
 
+// defaultClientIP is the client address middleware with its default setting.
+func defaultClientIP(next http.Handler) http.Handler {
+	mw, err := clientip.New("")
+	if err != nil {
+		panic(err)
+	}
+	return mw(next)
+}
+
 func TestRouteSet_SameAsOtterGo(t *testing.T) {
 	cleanEnv(t)
 	t.Setenv("DCIM_JWT_SECRET", testSecret)
 	mw := mustAuth(t, &fakeStore{})
-	mine := newRouter(alive, mw, &lir.Handler{})
+	mine := newRouter(alive, defaultClientIP, mw, &lir.Handler{})
 	want := wantRoutes()
 	if got := routes(t, mine, "/api/"); !slices.Equal(got, want) {
 		t.Errorf("lir serves:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -262,7 +280,7 @@ func TestResponses_SameAsOtterGo(t *testing.T) {
 	store := &fakeStore{}
 	mw := mustAuth(t, store)
 	h := &lir.Handler{Q: emptyLIR{}}
-	mine, otter := newRouter(alive, mw, h), otterGoRouter(mw, h)
+	mine, otter := newRouter(alive, defaultClientIP, mw, h), otterGoRouter(mw, h)
 	token := bearer(t, uuid.New())
 
 	var others []string // every capability, to drop one at a time
@@ -287,6 +305,8 @@ func TestResponses_SameAsOtterGo(t *testing.T) {
 			{"only this capability", token, "", []string{rt.capability}, 0},
 			{"malformed body", token, "{", []string{rt.capability}, 0},
 			{"valid body", token, `{"reason":"x"}`, []string{rt.capability}, 0},
+			{"oversized body", token, strings.Repeat(" ", httpx.MiB+1), []string{rt.capability}, 413},
+			{"oversized body, no credential", "", strings.Repeat(" ", httpx.MiB+1), nil, 401},
 		} {
 			store.caps = tc.caps
 			a, b := send(mine, rt.method, path, tc.authorization, tc.body), send(otter, rt.method, path, tc.authorization, tc.body)
@@ -317,7 +337,7 @@ func TestResponses_SameAsOtterGo(t *testing.T) {
 func TestHealth(t *testing.T) {
 	deny := func(http.Handler) http.Handler { return http.NotFoundHandler() }
 	pingErr := error(nil)
-	r := newRouter(func(context.Context) error { return pingErr }, deny, &lir.Handler{})
+	r := newRouter(func(context.Context) error { return pingErr }, defaultClientIP, deny, &lir.Handler{})
 	for _, tc := range []struct {
 		path string
 		err  error

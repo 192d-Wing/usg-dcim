@@ -130,6 +130,9 @@ pub struct TextFieldProps {
     pub oninput: Callback<String>,
     #[prop_or_default]
     pub kind: InputKind,
+    /// The most characters the database column takes.
+    #[prop_or_default]
+    pub maxlength: Option<u32>,
     #[prop_or_default]
     pub optional: bool,
     #[prop_or_default]
@@ -160,6 +163,7 @@ pub fn TextField(p: &TextFieldProps) -> Html {
                 type="text"
                 id={p.id.clone()}
                 value={p.value.clone()}
+                maxlength={p.maxlength.map(|n| n.to_string())}
                 class={control(p.error.is_some(), look)}
                 inputmode={(p.kind == InputKind::Number).then_some("numeric")}
                 autocomplete="off"
@@ -183,6 +187,9 @@ pub struct TextAreaProps {
     pub oninput: Callback<String>,
     #[prop_or(3)]
     pub rows: u32,
+    /// The most characters the database column takes.
+    #[prop_or_default]
+    pub maxlength: Option<u32>,
     #[prop_or_default]
     pub optional: bool,
     #[prop_or_default]
@@ -205,6 +212,7 @@ pub fn TextArea(p: &TextAreaProps) -> Html {
                 id={p.id.clone()}
                 value={p.value.clone()}
                 rows={p.rows.to_string()}
+                maxlength={p.maxlength.map(|n| n.to_string())}
                 class={control(p.error.is_some(), "")}
                 aria-required={(!p.optional).then_some("true")}
                 aria-invalid={p.error.is_some().then_some("true")}

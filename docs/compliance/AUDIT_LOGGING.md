@@ -22,7 +22,7 @@ DCIM write to the same table; their events are not listed here yet. See the
 | `actor_user_id` | The user. For an API token, the token's owner |
 | `actor_label` | `user:<id>`, `token:<id>` or `anonymous` |
 | `actor_token_id` | Not filled; the token's id is in `actor_label` |
-| `actor_ip` | Filled for failed sign-ins and for console sign-in events only ([LIR-08](POAM.md#open-entries)) |
+| `actor_ip` | Filled for failed sign-ins and for console sign-in events only. The address the nearest proxy reported, or, with `global.config.trustedProxies` set, the first one before the listed proxies ([LIR-08](POAM.md#open-entries)). In the console this is the gateway's address, not the user's |
 | `action` | Event name, see below |
 | `target_type`, `target_id` | The object changed |
 | `site_id` | The site, if the event has one. LIR events have none |
@@ -65,7 +65,7 @@ router and checks that each leaves a row with an actor.
 |---|---|---|
 | `lir.pool.create` | `lir_pool` | |
 | `lir.pool.update` | `lir_pool` | Changed fields in `diff_json` |
-| `lir.pool.delete` | `lir_pool` | |
+| `lir.pool.delete` | `lir_pool` | `name` and `slug` of the pool, and `detached_supernet_ids`, the source blocks it had. Empty if it had none |
 | `lir.pool.attach_supernet`, `lir.pool.detach_supernet` | `lir_pool` | `supernet_id` |
 | `lir.request.submit` | `lir_request` | `organization_id` |
 | `lir.request.cancel` | `lir_request` | |
@@ -75,6 +75,8 @@ router and checks that each leaves a row with an actor.
 | `lir.allocation.return-confirm` | `lir_allocation` | `prior_arin_status`, `new_arin_status`, `notes` |
 | `lir.allocation.arin.retry` | `lir_allocation` | |
 | `ipam.supernet.move` (written by `otter-go`) | `supernet` | `prefix`, source and target fabric and VRF, `owner_organization` |
+
+A refused pool delete changes nothing and leaves no row (`TestPoolDelete_Live`).
 
 ## Sign-in events
 

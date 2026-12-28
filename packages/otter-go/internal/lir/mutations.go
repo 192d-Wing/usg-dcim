@@ -5,8 +5,13 @@
 package lir
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
 	"github.com/usg-dcim/packages/otter-go/internal/audit"
@@ -248,41 +253,66 @@ func (u updatePoolReq) diff() map[string]any {
 
 // ---- delete ----
 
+var errPoolInUse = errors.New("requests or allocations refer to the pool")
+
 func (h *Handler) deletePool(w http.ResponseWriter, r *http.Request) {
 	id, ok := parseUUIDParam(w, r, "id")
 	if !ok {
 		return
 	}
-	if _, err := h.Q.GetLirPool(r.Context(), id); err != nil {
-		mapErr(w, err, msgPoolNotFound)
-		return
-	}
-	// Refuse if any allocation still references the pool. The FK
-	// would block the DELETE anyway, but a 409 here gives a clearer
-	// error than the underlying constraint violation envelope.
-	n, err := h.Q.CountAllocationsForPool(r.Context(), id)
-	if err != nil {
-		mapErr(w, err, "")
-		return
-	}
-	if n > 0 {
+	pool, detached, err := h.removePool(r.Context(), id)
+	if errors.Is(err, errPoolInUse) {
 		httpx.Error(w, http.StatusConflict,
-			"pool still has allocations; return or detach them first")
+			"pool cannot be deleted: requests or allocations refer to it; disable it instead")
 		return
 	}
-	// Explicit detach of source supernets so the audit trail captures
-	// the cascade. The FK's ON DELETE SET NULL would do the same
-	// effect but without a visible record.
-	if err := h.Q.DetachAllPoolSupernets(r.Context(), id); err != nil {
-		mapErr(w, err, "")
-		return
-	}
-	if err := h.Q.DeleteLirPool(r.Context(), id); err != nil {
+	if err != nil {
 		mapErr(w, err, msgPoolNotFound)
 		return
 	}
 	audit.Record(r.Context(), h.Audit, nil, audit.Event{
 		Action: "lir.pool.delete", TargetType: "lir_pool", TargetID: id.String(),
+		Metadata: map[string]any{"name": pool.Name, "slug": pool.Slug, "detached_supernet_ids": detached},
 	})
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// removePool detaches the pool's source supernets and deletes the pool, or
+// changes nothing. The lock comes first, so that the checks see every
+// request and the returned ids every source, however late they came.
+func (h *Handler) removePool(ctx context.Context, id uuid.UUID) (dbq.LockLirPoolForDeleteRow, []uuid.UUID, error) {
+	var pool dbq.LockLirPoolForDeleteRow
+	var detached []uuid.UUID
+	run := func(q Querier) (err error) {
+		if pool, err = q.LockLirPoolForDelete(ctx, id); err != nil {
+			return err
+		}
+		allocations, err := q.CountAllocationsForPool(ctx, id)
+		if err != nil {
+			return err
+		}
+		requests, err := q.CountRequestsForPool(ctx, id)
+		if err != nil {
+			return err
+		}
+		if allocations > 0 || requests > 0 {
+			return errPoolInUse
+		}
+		row, err := q.DeleteLirPool(ctx, id)
+		if err != nil {
+			return err
+		}
+		if row.Deleted == 0 {
+			return pgx.ErrNoRows
+		}
+		detached = row.DetachedSupernetIds
+		return nil
+	}
+	var err error
+	if h.Pool == nil {
+		err = run(h.Q)
+	} else {
+		err = pgx.BeginTxFunc(ctx, h.Pool, pgx.TxOptions{}, func(tx pgx.Tx) error { return run(dbq.New(tx)) })
+	}
+	return pool, detached, err
 }

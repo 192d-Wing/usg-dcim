@@ -409,7 +409,7 @@ FROM lir_allocations
 WHERE ($3::uuid[] IS NULL
        OR organization_id = ANY($3::uuid[]))
   AND ($4::text IS NULL OR status = $4::text)
-ORDER BY allocated_at DESC
+ORDER BY allocated_at DESC, id DESC
 LIMIT $1 OFFSET $2
 `
 

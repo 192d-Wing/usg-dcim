@@ -46,7 +46,7 @@ FROM lir_requests
 WHERE (sqlc.narg(scope_org_ids)::uuid[] IS NULL
        OR organization_id = ANY(sqlc.narg(scope_org_ids)::uuid[]))
   AND (sqlc.narg(status_filter)::text IS NULL OR status = sqlc.narg(status_filter)::text)
-ORDER BY submitted_at DESC
+ORDER BY submitted_at DESC, id DESC
 LIMIT $1 OFFSET $2;
 
 -- name: CountLirRequests :one
