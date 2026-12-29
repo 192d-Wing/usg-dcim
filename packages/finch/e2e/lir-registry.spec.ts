@@ -48,7 +48,9 @@ test('creates a pool, attaches a block, approves from it instead of the preferre
   await dialog.getByLabel('Smallest block').fill('29');
   await button(dialog, 'Create pool').click();
   await expect(said(page, `Pool ${name} created`)).toBeVisible();
-  await page.getByLabel('Add a source block by supernet id').fill(block.id);
+  await page.getByRole('combobox', { name: 'Add a source block' }).fill(block.prefix);
+  // The fabric too: another one can have the same prefix.
+  await page.getByRole('option').filter({ hasText: block.prefix }).filter({ hasText: `E2E Campus ${world.run}` }).click();
   await button(page, 'Add source block').click();
   await expect(said(page, `Source block added to ${name}`)).toBeVisible();
   await expect(rowOf(page, block.prefix)).toBeVisible();
