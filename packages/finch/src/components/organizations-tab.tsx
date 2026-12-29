@@ -20,6 +20,7 @@ import SpaceBetween from '@cloudscape-design/components/space-between';
 import Table from '@cloudscape-design/components/table';
 
 import { http } from '@/lib/http';
+import { LoadError } from './dhcp/shared';
 
 type Organization = {
   id: string;
@@ -73,6 +74,11 @@ export function OrganizationsTab({ canWrite }: { canWrite: boolean }) {
     } catch (err: any) {
       toast.error(err?.message ?? 'failed');
     }
+  }
+
+  // Not the empty table: its text would give the wrong reason.
+  if (orgsQ.isError && !orgsQ.data) {
+    return <LoadError what="organizations" error={orgsQ.error} onRetry={() => orgsQ.refetch()} />;
   }
 
   return (
@@ -133,8 +139,8 @@ export function OrganizationsTab({ canWrite }: { canWrite: boolean }) {
         empty={
           <Box textAlign="center" color="inherit" padding="m">
             <SpaceBetween size="xs">
-              <b>No organizations yet</b>
-              <Box variant="p" color="inherit">Add one to start tagging ASNs with an owner.</Box>
+              <b>No organizations to show</b>
+              <Box variant="p" color="inherit">There are none yet, or none that your account may see.</Box>
             </SpaceBetween>
           </Box>
         }

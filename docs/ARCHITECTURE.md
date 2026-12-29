@@ -164,7 +164,7 @@ See [lir.md](lir.md) for how LIR works and
 - Region, Site, Building, Room, Row, Rack, Asset (PDU, sensor, UPS, CRAC, switch, server, etc.)
 - Cables, circuits, power feeds, RU positions
 - Users, roles, permissions, scopes (RBAC + ABAC)
-- API tokens, scoped to site/role/integration
+- API tokens, with their own capabilities
 - Alert rules (enterprise + site overrides), maintenance windows, suppressions
 - Audit log. Not complete yet: ARIN registrations and removals and most
   refused requests are missing, among others. See
@@ -193,7 +193,8 @@ Indexes are designed around: `site_id`, `rack_id`, `device_id`, `collector_id`, 
   - Capabilities: `inventory:read`, `inventory:write`, `power:control`, `alerts:ack`, `audit:read`, etc.
   - Scopes: any combination of `region_id`, `site_id`, `org`, `enclave`, `mission`, plus a set-based `site_group_id`.
 - **Power-control** capabilities are separately permissioned and may require dual-approval (configurable per site).
-- **API tokens** carry their own scope subset (cannot exceed user's scope).
+- **API tokens** have their own capabilities, cut to what their owner's directly assigned roles
+  still allow, and the scopes of those roles. A scope stored with a token is not applied.
 
 ## Resiliency
 

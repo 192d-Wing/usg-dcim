@@ -267,6 +267,20 @@ func TestRestrictedRole_Live(t *testing.T) {
 	}
 	call(t, h, "GET", "/pools", nic, "", 200)
 	call(t, h, "GET", "/pools/"+pool, nic, "", 200)
+	// An administrator limited to one organization reads pools, no more.
+	limited := bearer(t, db.user([]string{"lir:*:*"}, orgA))
+	call(t, h, "POST", "/pools", limited, poolBody, 403)
+	call(t, h, "PATCH", "/pools/"+pool, limited, `{"enabled":false}`, 403)
+	call(t, h, "DELETE", "/pools/"+pool, limited, "", 403)
+	call(t, h, "POST", "/pools/"+pool+"/supernets", limited, `{"supernet_id":"`+spare.String()+`"}`, 403)
+	call(t, h, "DELETE", "/pools/"+pool+"/supernets/"+source.String(), limited, "", 403)
+	call(t, h, "GET", "/pools", limited, "", 200)
+	if got := call(t, h, "GET", "/pools/"+pool, limited, "", 200); got["enabled"] != true {
+		t.Errorf("pool after refused changes: %v", got)
+	}
+	if n := call(t, h, "GET", "/pools/"+pool+"/supernets", limited, "", 200)["total"]; n != 1.0 {
+		t.Errorf("source supernets after refused changes: %v, want 1", n)
+	}
 	other := call(t, h, "POST", "/pools", nic, `{"name":"P3","slug":"p3","ip_family":6,"min_prefix_length":48,"max_prefix_length":64}`, 201)["id"].(string)
 	call(t, h, "DELETE", "/pools/"+other, nic, "", 204)
 
@@ -476,23 +490,25 @@ func TestConsoleSignIn_Live(t *testing.T) {
 	db.exec(`INSERT INTO roles (id, name, permission_codes, is_system) VALUES ($1, 'lir', '["lir:*:*"]', FALSE)`, role)
 	db.exec(`INSERT INTO oidc_role_mappings (id, idp_role, dcim_role_id, claim_source) VALUES ($1, 'dcim:lir-test', $2, 'keycloak')`, uuid.New(), role)
 
-	get := func(h http.Handler, aud string) int {
+	request := func(h http.Handler, aud, sub, idpRole, method, body string) int {
 		now := time.Now()
 		tok := jwt.NewWithClaims(jwt.SigningMethodES256, jwt.MapClaims{
-			"iss": "https://console.test", "aud": aud, "sub": "kc-1", "acr": "urn:test:cac", "sid": "s", "jti": uuid.NewString(),
-			"roles": []string{"dcim:lir-test"}, "iat": now.Unix(), "nbf": now.Unix(), "exp": now.Add(time.Minute).Unix(),
+			"iss": "https://console.test", "aud": aud, "sub": sub, "acr": "urn:test:cac", "sid": "s", "jti": uuid.NewString(),
+			"roles": []string{idpRole}, "iat": now.Unix(), "nbf": now.Unix(), "exp": now.Add(time.Minute).Unix(),
 		})
 		tok.Header["typ"], tok.Header["kid"] = "console-assertion+jwt", "k1"
 		s, err := tok.SignedString(key)
 		if err != nil {
 			t.Error(err)
 		}
-		req := httptest.NewRequest("GET", "/api/v1/lir/pools", nil)
+		req := httptest.NewRequest(method, "/api/v1/lir/pools", strings.NewReader(body))
 		req.Header.Set(auth.ConsoleAssertionHeader, s)
+		req.Header.Set(auth.CSRFHeader, "1")
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		return rec.Code
 	}
+	get := func(h http.Handler, aud string) int { return request(h, aud, "kc-1", "dcim:lir-test", "GET", "") }
 	instances := []http.Handler{db.router(), db.router()}
 	if code := get(instances[0], "dcim"); code != 401 {
 		t.Errorf("aud=dcim: %d, want 401", code)
@@ -520,6 +536,24 @@ func TestConsoleSignIn_Live(t *testing.T) {
 	}
 	if !scan[bool](db, `SELECT last_login_at IS NOT NULL FROM users WHERE sso_subject = 'kc-1'`) {
 		t.Error("last_login_at not updated")
+	}
+
+	// The scope on a mapping limits pool changes, not reads.
+	db.organization("Org A")
+	db.exec(`INSERT INTO oidc_role_mappings (id, idp_role, dcim_role_id, claim_source, scope_dimension, scope_target)
+		VALUES ($1, 'dcim:lir-org-a', $2, 'keycloak', 'organization', 'Org A')`, uuid.New(), role)
+	const poolBody = `{"name":"P","slug":"p","ip_family":4,"min_prefix_length":25,"max_prefix_length":30}`
+	for _, tc := range []struct {
+		idpRole, method, body string
+		want                  int
+	}{
+		{"dcim:lir-org-a", "GET", "", 200},
+		{"dcim:lir-org-a", "POST", poolBody, 403},
+		{"dcim:lir-test", "POST", poolBody, 201},
+	} {
+		if code := request(instances[0], "lir", "sub-"+tc.idpRole, tc.idpRole, tc.method, tc.body); code != tc.want {
+			t.Errorf("%s /pools as %s: %d, want %d", tc.method, tc.idpRole, code, tc.want)
+		}
 	}
 }
 

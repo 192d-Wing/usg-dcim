@@ -1,7 +1,7 @@
 # Plan of action and milestones
 
-Open gaps in the LIR service, its ARIN worker and web app, and the shared mechanisms
-they use. This is not a list for the whole system; see the
+Gaps in the LIR service, its ARIN worker and web app, the organization records they
+use, and the shared mechanisms they rely on. This is not a list for the whole system; see the
 [scope note](README.md).
 
 - **Origin:** *Existing* gaps were there before the LIR service was added.
@@ -23,17 +23,27 @@ they use. This is not a list for the whole system; see the
 | LIR-07 | SR-3, SR-4, SA-10, SA-11, CM-2 | Images are not signed or scanned and have no SBOM. The Go images use base images by tag, `wren` one from outside Iron Bank. `wren` can be published although cargo-deny or the end-to-end tests fail | Extended | Sign, scan and add SBOMs; pin base images by digest; approve or replace the `wren` base; make the checks required before merging | TBD | TBD |
 | LIR-08 | AU-3, AC-7 | The source address in audit rows and sign-in limits is the one the nearest proxy reports. Callers that reach the service without passing a proxy are trusted to name it, and behind several proxies it is right only if they are configured | Existing; closed for clients behind a single proxy | Set `global.config.trustedProxies` for each installation; limit who can reach `otter-go` directly | TBD | TBD |
 | LIR-09 | AU-5, AU-12 | An audit row is written after the change, as a separate statement. If that fails, only a log line remains | Existing | Write the change and its audit row in one transaction | TBD | TBD |
-| LIR-10 | AU-2, AU-12 | Not audited: requests refused for a missing right, ARIN registrations and removals, changes to the ARIN settings | Existing | Audit refusals with a rate limit; audit the worker's actions before it is enabled | TBD | Before the worker is enabled |
-| LIR-11 | AU-3 | LIR audit rows lack the source address and request id. No row names the service that wrote it or the console tool used | Existing; matters more with two services | Fill these fields in `audit.Record` | TBD | TBD |
+| LIR-10 | AU-2, AU-12 | Not audited: requests refused for a missing right or because a right is limited, ARIN registrations and removals, changes to the ARIN settings | Existing | Audit refusals with a rate limit; audit the worker's actions before it is enabled | TBD | Before the worker is enabled |
+| LIR-11 | AU-3 | LIR audit rows lack the source address and request id. No row names the service that wrote it or the console tool used. Rows for changed organizations and ASNs do not name the changed fields | Existing; matters more with two services | Fill these fields in `audit.Record` | TBD | TBD |
 | LIR-12 | IA-5, SC-12, CM-6 | The chart and services do not check that secrets were set for the installation | Existing; the chart now refuses an empty session key for `lir` | Refuse to render or start without installation-specific secrets | TBD | TBD |
 | LIR-13 | SC-28, IA-5, SC-8 | DCIM does not encrypt the ARIN credential before storing it, and accepts an ARIN address without TLS | Existing | Encrypt it, as is done for DNSSEC private keys; refuse addresses without TLS | TBD | Before the worker is enabled |
-| LIR-14 | AC-3 | LIR pool changes and the organization list are not limited by organization | Existing; error texts and request size are closed or moved to LIR-21 | Fix in `otter-go` and `lir` together | TBD | TBD |
 | LIR-15 | SC-18, AC-4 | The embedded page of `wren` relies on the console gateway for its framing policy | New | Verify the gateway's policy; keep the page closed to others, as the chart does | TBD | Before embedded use |
 | LIR-18 | AU-10 | Embedded in the console, `wren` asks who is signed in before every change. A change of user between that answer and the change itself is not noticed. Tested against a stub console only | New; reduced | Let the client name the expected user and the API compare; test with the real console | TBD | Before embedded use |
 | LIR-19 | SI-10 | Choosing a free block and saving it are not one step, so approvals at the same time can overlap | Existing | Lock per pool, or a database constraint against overlaps | TBD | Before the worker is enabled |
 | LIR-20 | IA-5 | `otter-go` and other existing components get the database login in the pod definition. `lir` and `lir-worker` read it from a Secret | Existing | Move it to a Secret everywhere | TBD | TBD |
 | LIR-21 | SI-11, SC-5 | Error texts for single rows of an import can contain database details. `heron` has no request size limit, and `otter-go` does not limit how many large uploads run at the same time | Existing | Use the fixed texts for import rows; add the limits | TBD | TBD |
+| LIR-22 | AC-3 | ASNs, and the organization a site belongs to, are not checked against the caller's organizations. Lists of ASNs, role mappings and role assignments can show IDs or names of other organizations, but no contacts | Existing; reduced: clearing an ASN owner that the caller cannot see is refused, but replacing it or deleting the ASN is not | Check the organization when it is set or changed; filter the lists | TBD | TBD |
+| LIR-23 | AC-3, AC-6, SI-10 | A directly assigned role and its limits are not saved in one step, and a limit is accepted without a valid target. A role whose limit is missing or has no target counts as unlimited | Existing | Save both in one transaction, require an existing target, and correct existing assignments | TBD | TBD |
+| LIR-24 | PT-2, PT-3, RA-8, AC-3(14) | Organizations hold names, email addresses and phone numbers of contacts. Whoever may see an organization sees all of them, and reading them is not audited. Purpose, authority and retention are not documented | Existing; reduced: limited users see only their organizations | Privacy assessment by the system owner; then decide whether to show contacts only with `inventory:organizations:read` | TBD | TBD |
+| LIR-25 | SI-10 | Updating an organization accepts values of the wrong type and empty required fields, and stores them as empty | Existing | Validate as on create | TBD | Before the worker is enabled |
+| LIR-26 | AC-3 | For each request, the capabilities of a user's directly assigned roles and their limits are read in two steps. A change to the user's roles at that moment can be applied only in part | Existing | Read both in one step | TBD | TBD |
 | POAM-028 | IA-2(12) | The production `acr` value for CAC/PIV sign-in through the console is not settled | Existing | Set and test the production value | TBD | TBD |
+
+## Closed entries
+
+| ID | Controls | Gap | Closed by | Evidence |
+|---|---|---|---|---|
+| LIR-14 | AC-3 | LIR pool changes and the organization list were not limited by organization | Chart 0.6.1 | `TestPoolScope_Live`, `TestOrganizationScope_Live`, `TestResponses_SameAsOtterGo`. What is left: LIR-22, LIR-24 |
 
 ## Notes in the code
 
@@ -42,5 +52,6 @@ they use. This is not a list for the whole system; see the
 | [`internal/auth/console.go`](../../packages/otter-go/internal/auth/console.go), `replayCache` | LIR-05 |
 | [`internal/auth/console.go`](../../packages/otter-go/internal/auth/console.go), `userCache` | LIR-05 |
 | [`internal/auth/console.go`](../../packages/otter-go/internal/auth/console.go), `authenticate` | POAM-028 |
+| [`internal/bgp/mutations.go`](../../packages/otter-go/internal/bgp/mutations.go), `updateAsn` | LIR-22 |
 | [`internal/clientip/clientip.go`](../../packages/otter-go/internal/clientip/clientip.go) | LIR-08 |
 | [`internal/lir/arin/redact.go`](../../packages/otter-go/internal/lir/arin/redact.go) | LIR-13 |

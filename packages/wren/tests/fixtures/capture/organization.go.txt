@@ -2,6 +2,7 @@ package organization
 
 import (
 	"context"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
+	"github.com/usg-dcim/packages/otter-go/internal/auth"
 )
 
 func save(t *testing.T, name string, want int, rec *httptest.ResponseRecorder) {
@@ -32,12 +34,21 @@ type wrenQ struct {
 func (q *wrenQ) ListOrganizations(context.Context, dbq.ListOrganizationsParams) ([]dbq.Organization, error) {
 	return q.orgs, nil
 }
-func (q *wrenQ) CountOrganizations(context.Context) (int64, error) { return int64(len(q.orgs)), nil }
+func (q *wrenQ) CountOrganizations(context.Context, []uuid.UUID) (int64, error) {
+	return int64(len(q.orgs)), nil
+}
 
 func TestWrenCapture(t *testing.T) {
 	at := time.Date(2026, 12, 1, 14, 30, 5, 123456000, time.UTC)
-	get := func(q Querier) *httptest.ResponseRecorder {
+	const read = "inventory:organizations:read"
+	get := func(q Querier, scope auth.Scope) *httptest.ResponseRecorder {
+		p := auth.Principal{Capabilities: []string{read}, Scopes: map[string]auth.Scope{read: scope}}
 		r := chi.NewRouter()
+		r.Use(func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				next.ServeHTTP(w, r.WithContext(auth.WithPrincipal(r.Context(), p)))
+			})
+		})
 		(&Handler{Q: q}).Mount(r)
 		return do(t, r, "/organizations?page_size=500")
 	}
@@ -46,7 +57,7 @@ func TestWrenCapture(t *testing.T) {
 		AddressLine1: "1 Main St", City: "Springfield", Country: "US",
 		AdminPocName: "A", AdminPocEmail: "a@example.test", TechPocName: "T", TechPocEmail: "t@example.test",
 		AbusePocName: "B", AbusePocEmail: "b@example.test", CreatedAt: at, UpdatedAt: at,
-	}}}))
-	// The query returns a nil slice when there are no rows.
-	save(t, "organizations_none", 200, get(&fakeQ{}))
+	}}}, auth.GlobalScope()))
+	// Limited, but to no organization.
+	save(t, "organizations_none", 200, get(&fakeQ{}, auth.Scope{}))
 }

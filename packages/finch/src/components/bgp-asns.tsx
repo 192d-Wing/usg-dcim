@@ -63,6 +63,38 @@ export function asnKindFor(n: number): AsnKind {
   return 'public';
 }
 
+const NO_ORG = '__none__';
+
+function orgLabel(o: Organization): string {
+  return o.arin_org_id ? `${o.name} (${o.arin_org_id})` : o.name;
+}
+
+/**
+ * Choices for the owner of an ASN. Every ID in `keep` gets an option even if
+ * `orgs` does not have it: the user may not see that organization, or the list
+ * is still loading or failed to load. Without the option, saving the form
+ * would clear the owner.
+ */
+export function orgOptions(orgs: Organization[], keep: (string | null | undefined)[]): SelectProps.Option[] {
+  const listed = new Set(orgs.map((o) => o.id));
+  const missing = new Set(keep.filter((id): id is string => !!id && !listed.has(id)));
+  return [
+    { value: NO_ORG, label: '(none)' },
+    ...[...missing].map((id) => ({ value: id, label: `${id.slice(0, 8)}…`, description: 'Not in your list of organizations' })),
+    ...orgs.map((o) => ({ value: o.id, label: orgLabel(o) })),
+  ];
+}
+
+/** The option for an owner. `options` must come from `orgOptions` with `id` in `keep`. */
+export function selectedOrgOption(options: SelectProps.Option[], id: string | null): SelectProps.Option | null {
+  return options.find((o) => o.value === (id ?? NO_ORG)) ?? null;
+}
+
+/** The `organization_id` an option stands for. */
+export function orgIdOf(option: SelectProps.Option): string | null {
+  return !option.value || option.value === NO_ORG ? null : option.value;
+}
+
 export function AsnsPanel({ canWrite }: { canWrite: boolean }) {
   const qc = useQueryClient();
   const asnsQ = useQuery({
@@ -82,6 +114,11 @@ export function AsnsPanel({ canWrite }: { canWrite: boolean }) {
   });
   const asns = asnsQ.data ?? [];
   const orgs = orgsQ.data ?? [];
+  const orgsStatus = {
+    orgs,
+    orgsLoading: orgsQ.isLoading,
+    orgsError: orgsQ.isError ? `Could not load organizations: ${orgsQ.error.message}` : undefined,
+  };
   const orgsById = new Map(orgs.map((o) => [o.id, o]));
 
   const [createOpen, setCreateOpen] = useState(false);
@@ -137,7 +174,7 @@ export function AsnsPanel({ canWrite }: { canWrite: boolean }) {
               if (!a.organization_id) return '—';
               const o = orgsById.get(a.organization_id);
               if (!o) return <span style={{ fontFamily: 'ui-monospace, monospace' }}>{a.organization_id.slice(0, 8)}…</span>;
-              return o.arin_org_id ? `${o.name} (${o.arin_org_id})` : o.name;
+              return orgLabel(o);
             },
           },
           {
@@ -172,7 +209,7 @@ export function AsnsPanel({ canWrite }: { canWrite: boolean }) {
             size="medium"
           >
             <AsnForm
-              orgs={orgs}
+              {...orgsStatus}
               onSaved={async () => {
                 setCreateOpen(false);
                 await qc.invalidateQueries({ queryKey: ['bgp-asns'] });
@@ -188,7 +225,7 @@ export function AsnsPanel({ canWrite }: { canWrite: boolean }) {
             {editing && (
               <AsnForm
                 asn={editing}
-                orgs={orgs}
+                {...orgsStatus}
                 onSaved={async () => {
                   setEditing(null);
                   await qc.invalidateQueries({ queryKey: ['bgp-asns'] });
@@ -203,26 +240,24 @@ export function AsnsPanel({ canWrite }: { canWrite: boolean }) {
 }
 
 function AsnForm({
-  asn, orgs, onSaved,
-}: Readonly<{ asn?: Asn; orgs: Organization[]; onSaved: () => void }>) {
+  asn, orgs, orgsLoading, orgsError, onSaved,
+}: Readonly<{
+  asn?: Asn;
+  orgs: Organization[];
+  orgsLoading: boolean;
+  orgsError?: string;
+  onSaved: () => void;
+}>) {
   const editing = !!asn;
   const [asnNumber, setAsnNumber] = useState(asn ? String(asn.asn) : '');
   const [name, setName] = useState(asn?.name ?? '');
   const [kindOpt, setKindOpt] = useState<SelectProps.Option>(
     KIND_OPTIONS.find((o) => o.value === (asn?.kind ?? 'private')) ?? KIND_OPTIONS[1],
   );
-  const NONE = '__none__';
-  const orgOptions: SelectProps.Option[] = [
-    { value: NONE, label: '(none)' },
-    ...orgs.map((o) => ({
-      value: o.id,
-      label: o.arin_org_id ? `${o.name} (${o.arin_org_id})` : o.name,
-    })),
-  ];
-  const [orgOpt, setOrgOpt] = useState<SelectProps.Option>(() => {
-    if (!asn?.organization_id) return orgOptions[0];
-    return orgOptions.find((o) => o.value === asn.organization_id) ?? orgOptions[0];
-  });
+  // The ID is the state, not the option: the list can arrive, change or fail
+  // while the form is open, and only the label may follow it.
+  const [orgId, setOrgId] = useState<string | null>(asn?.organization_id ?? null);
+  const orgOpts = orgOptions(orgs, [asn?.organization_id, orgId]);
   const [description, setDescription] = useState(asn?.description ?? '');
   const [submitting, setSubmitting] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -254,7 +289,6 @@ function AsnForm({
     if (Object.keys(errs).length > 0) return;
     setSubmitting(true);
     try {
-      const orgId = orgOpt.value === NONE ? null : orgOpt.value;
       if (editing && asn) {
         await http.patch(`/bgp/asns/${asn.id}`, {
           name,
@@ -336,13 +370,15 @@ function AsnForm({
           <FormField
             label="Organization"
             description="Owning entity. Manage the list under IPAM → Organizations."
+            errorText={orgsError}
           >
             <Select
-              selectedOption={orgOpt}
-              onChange={({ detail }) => {
-                if (detail.selectedOption.value) setOrgOpt(detail.selectedOption);
-              }}
-              options={orgOptions}
+              data-testid="asn-organization"
+              selectedOption={selectedOrgOption(orgOpts, orgId)}
+              onChange={({ detail }) => setOrgId(orgIdOf(detail.selectedOption))}
+              options={orgOpts}
+              statusType={orgsLoading ? 'loading' : 'finished'}
+              loadingText="Loading organizations…"
               expandToViewport
               filteringType="auto"
             />

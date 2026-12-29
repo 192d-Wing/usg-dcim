@@ -39,6 +39,7 @@ type Querier interface {
 	// Mutations (PR 44). TCP AO + asn bulk-rotate deferred.
 	CreateAsn(ctx context.Context, arg dbq.CreateAsnParams) (dbq.Asn, error)
 	UpdateAsn(ctx context.Context, arg dbq.UpdateAsnParams) (dbq.Asn, error)
+	AsnExists(ctx context.Context, id uuid.UUID) (bool, error)
 	DeleteAsn(ctx context.Context, id uuid.UUID) error
 	CreatePrefixList(ctx context.Context, arg dbq.CreatePrefixListParams) (dbq.PrefixList, error)
 	UpdatePrefixList(ctx context.Context, arg dbq.UpdatePrefixListParams) (dbq.PrefixList, error)
@@ -218,9 +219,9 @@ func (h *Handler) listPrefixLists(w http.ResponseWriter, r *http.Request) {
 
 type prefixListEntriesPage struct {
 	Items  []dbq.ListPrefixListEntriesRow `json:"items"`
-	Total  int64                 `json:"total"`
-	Limit  int32                 `json:"limit"`
-	Offset int32                 `json:"offset"`
+	Total  int64                          `json:"total"`
+	Limit  int32                          `json:"limit"`
+	Offset int32                          `json:"offset"`
 }
 
 func (h *Handler) listPrefixListEntries(w http.ResponseWriter, r *http.Request) {

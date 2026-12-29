@@ -12,11 +12,15 @@ import (
 )
 
 const countOrganizations = `-- name: CountOrganizations :one
-SELECT count(*)::bigint FROM organizations
+SELECT count(*)::bigint
+FROM organizations
+WHERE ($1::uuid[] IS NULL
+       OR id = ANY($1::uuid[]))
 `
 
-func (q *Queries) CountOrganizations(ctx context.Context) (int64, error) {
-	row := q.db.QueryRow(ctx, countOrganizations)
+// Counts what ListOrganizations returns over all pages.
+func (q *Queries) CountOrganizations(ctx context.Context, scopeOrgIds []uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countOrganizations, scopeOrgIds)
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
@@ -79,17 +83,21 @@ SELECT id, name, arin_org_id,
        noc_poc_name,   noc_poc_email,   noc_poc_phone,
        description, created_at, updated_at
 FROM organizations
+WHERE ($3::uuid[] IS NULL
+       OR id = ANY($3::uuid[]))
 ORDER BY name
 LIMIT $1 OFFSET $2
 `
 
 type ListOrganizationsParams struct {
-	Limit  int32 `json:"limit"`
-	Offset int32 `json:"offset"`
+	Limit       int32       `json:"limit"`
+	Offset      int32       `json:"offset"`
+	ScopeOrgIds []uuid.UUID `json:"scope_org_ids"`
 }
 
+// scope_org_ids: NULL for no filter, otherwise only these organizations.
 func (q *Queries) ListOrganizations(ctx context.Context, arg ListOrganizationsParams) ([]Organization, error) {
-	rows, err := q.db.Query(ctx, listOrganizations, arg.Limit, arg.Offset)
+	rows, err := q.db.Query(ctx, listOrganizations, arg.Limit, arg.Offset, arg.ScopeOrgIds)
 	if err != nil {
 		return nil, err
 	}

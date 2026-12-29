@@ -46,6 +46,7 @@ type Querier interface {
 	// Atomic submitted → approved. push_to_arin is the NIC reviewer's upstream
 	// routing decision (NULL/true/false). decided_* are always set.
 	ApproveNicRegistration(ctx context.Context, arg ApproveNicRegistrationParams) (NicRegistration, error)
+	AsnExists(ctx context.Context, id uuid.UUID) (bool, error)
 	// The migration's ck_supernet_lir_xor_owner CHECK rejects setting
 	// lir_pool_id when owner_organization_id is non-null; the handler
 	// pre-checks via GetSupernetForLirAttach so the user gets a 409 with
@@ -159,7 +160,8 @@ type Querier interface {
 	CountNicRegistrations(ctx context.Context, arg CountNicRegistrationsParams) (int64, error)
 	CountNotificationChannels(ctx context.Context) (int64, error)
 	CountOidcRoleMappings(ctx context.Context) (int64, error)
-	CountOrganizations(ctx context.Context) (int64, error)
+	// Counts what ListOrganizations returns over all pages.
+	CountOrganizations(ctx context.Context, scopeOrgIds []uuid.UUID) (int64, error)
 	CountOverlays(ctx context.Context, arg CountOverlaysParams) (int64, error)
 	CountPduPowerDrops(ctx context.Context, pduAssetID uuid.UUID) (int64, error)
 	CountPoolSourceSupernets(ctx context.Context, poolID uuid.UUID) (int64, error)
@@ -1339,6 +1341,7 @@ type Querier interface {
 	// Aggregation for the rack detail's per-asset open_alerts column.
 	// Group by asset_id; only firing alerts count.
 	ListOpenAlertsByAssetIDs(ctx context.Context, dollar_1 []uuid.UUID) ([]ListOpenAlertsByAssetIDsRow, error)
+	// scope_org_ids: NULL for no filter, otherwise only these organizations.
 	ListOrganizations(ctx context.Context, arg ListOrganizationsParams) ([]Organization, error)
 	ListOutletsByPdu(ctx context.Context, pduAssetID uuid.UUID) ([]Outlet, error)
 	// Outlets for the rack's PDUs — feeds compute_power_chain. The Python
@@ -1783,6 +1786,8 @@ type Querier interface {
 	UpdateAdminUser(ctx context.Context, arg UpdateAdminUserParams) (UpdateAdminUserRow, error)
 	UpdateAlertRule(ctx context.Context, arg UpdateAlertRuleParams) (AlertRule, error)
 	UpdateAnycastGroup(ctx context.Context, arg UpdateAnycastGroupParams) (UpdateAnycastGroupRow, error)
+	// scope_org_ids: the organizations the caller may see, NULL for all. A change
+	// that would clear an owner outside that list matches no row.
 	UpdateAsn(ctx context.Context, arg UpdateAsnParams) (Asn, error)
 	// Placement validation (u-grid fit, slot collision) is deferred — same
 	// transaction-scoping reason as above. The handler should refuse a

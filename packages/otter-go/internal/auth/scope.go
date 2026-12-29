@@ -408,6 +408,38 @@ func ScopedFabricFilter(p Principal, capCode string) (ids []uuid.UUID, scoped bo
 	return out, true
 }
 
+// ScopedOrganizationFilter returns the organizations the caller may see,
+// given the capabilities that let someone see one. The result is for a
+// scope_org_ids SQL parameter:
+//
+//   - (nil, false)  — one of the codes is held without a limit; no filter.
+//   - (ids, true)   — only these. ids is never nil here, as nil means "no
+//     filter" in SQL. Empty means none, also for a caller who holds none of
+//     the codes; return an empty page without a query.
+//
+// Sites, regions and fabrics don't expand to organizations.
+//
+// COMPLIANCE MAPPING:
+// - NIST 800-53: AC-3 (Access Enforcement) — organizations limited to the caller's scope
+func ScopedOrganizationFilter(p Principal, codes ...string) (ids []uuid.UUID, scoped bool) {
+	set := map[uuid.UUID]struct{}{}
+	for _, code := range codes {
+		if HoldsGlobally(p, code) {
+			return nil, false
+		}
+		if s := FindScope(p, code); s != nil {
+			for id := range s.OrganizationIDs {
+				set[id] = struct{}{}
+			}
+		}
+	}
+	ids = make([]uuid.UUID, 0, len(set))
+	for id := range set {
+		ids = append(ids, id)
+	}
+	return ids, true
+}
+
 // SiteMatches reports whether site_id is reachable under s. Walks the
 // region + site-group + organization dimensions via DB lookups when
 // needed; for site-scoped principals it's a pure set check.

@@ -176,13 +176,56 @@ export function flows(modes, services = inMemory) {
     await done();
   });
 
-  flow('request outside the tenant scope is refused', async ({ as }) => {
+  flow('only permitted organizations can be chosen', async ({ as }) => {
+    for (const [user, names] of [
+      ['tenant', ['192d Airlift Wing']],
+      ['operator', ['192d Airlift Wing', 'Harbor Logistics Group', 'Range Operations Center']],
+    ]) {
+      const { ui, done } = await as(user, '/request');
+      await option(ui, '192d Airlift Wing');
+      assert.deepEqual(await ui.getByLabel('Organization').locator('option').allInnerTexts(), ['Choose an organization', ...names]);
+      await done();
+    }
+  });
+
+  flow('request for an organization that is no longer permitted is refused', async ({ as, other }) => {
+    // The form was loaded before the user lost this organization.
+    state.overrides['GET /api/v1/organizations'] = [200, await other('operator', 'GET', '/api/v1/organizations?page_size=500')];
     const { ui, done } = await as('tenant', '/request', { allow: ['status of 403'] });
+    await option(ui, 'Harbor Logistics Group');
+    state.overrides = {};
     await ui.getByLabel('Organization').selectOption({ label: 'Harbor Logistics Group' });
     await ui.getByLabel('Why you need it').fill('Not ours');
     await button(ui, 'Send request').click();
     await problem(ui, 'outside your');
     assert.equal(await ui.getByLabel('Why you need it').inputValue(), 'Not ours');
+    await done();
+  });
+
+  flow('no organization to request space for', async ({ as }) => {
+    const limited = await as('nowhere', '/request');
+    await heading(limited.ui, 'Request space');
+    await limited.ui.getByText('Your account is not assigned to an organization.').waitFor();
+    await limited.ui.getByText('Ask an administrator to assign you to one').waitFor();
+    assert.equal(await limited.ui.locator('main form').count(), 0);
+    await axe(limited.ui, 'no organization');
+    await shot(limited.ui, 'request-no-organization');
+    await limited.done();
+
+    // Nobody has one yet: that is not a matter of this account.
+    state.overrides['GET /api/v1/organizations'] = [200, { items: [], total: 0, limit: 500, offset: 0 }];
+    const { ui, done } = await as('operator', '/request');
+    await ui.getByText('No organizations yet.').waitFor();
+    assert.equal(await ui.getByText('not assigned').count(), 0);
+    await done();
+  });
+
+  flow('an organization without a known name shows the start of its id', async ({ as }) => {
+    state.overrides['GET /api/v1/organizations'] = [200, { items: [], total: 0, limit: 500, offset: 0 }];
+    const { ui, done } = await as('tenant', '/requests');
+    await row(ui, '/27').first().getByText(`${ORG.wing.slice(0, 8)}…`).waitFor();
+    await nav(ui).getByText('Allocations').click();
+    await row(ui, '198.51.100.0/27').getByText(`${ORG.wing.slice(0, 8)}…`).waitFor();
     await done();
   });
 
@@ -671,6 +714,64 @@ export function flows(modes, services = inMemory) {
     await ui.getByText('NET-198-51-100-0-1').waitFor();
     await axe(ui, 'pool, read only');
     assert.ok(!(await nav(ui).allInnerTexts()).some((t) => /Approvals|Request space/.test(t)));
+    await done();
+  });
+
+  const LIMITED = 'Only administrators without a scope limit can change pools.';
+
+  flow('pools for a limited administrator', async ({ as }) => {
+    const { ui, done } = await as('limited', '/pools');
+    await ui.getByRole('table', { name: 'Pools (4)' }).waitFor();
+    await ui.getByText(LIMITED).waitFor();
+    assert.equal(await button(ui, 'New pool').count(), 0);
+    await axe(ui, 'pools, limited');
+    await shot(ui, 'pools-limited');
+    await ui.getByRole('link', { name: 'Enterprise' }).click();
+    await heading(ui, /Enterprise/);
+    await row(ui, '203.0.113.0/24').waitFor();
+    await ui.getByText(LIMITED).waitFor();
+    await ui.getByText('NET-198-51-100-0-1').waitFor();
+    assert.equal(await ui.locator('main button').count(), 0);
+    assert.equal(await ui.getByRole('textbox').count(), 0);
+    await axe(ui, 'pool, limited');
+    await shot(ui, 'pool-limited');
+    await done();
+  });
+
+  flow('each pool change needs its own capability without a limit', async ({ as, other, embedded }) => {
+    const me = await other('operator', 'GET', '/api/v1/auth/me');
+    // [held without a limit, New pool, change settings and blocks, Delete pool, the note on the pool]
+    for (const [unlimited, create, update, remove, note] of [
+      ['lir:pools:create', true, false, false, 'change'],
+      ['lir:pools:update', false, true, false, 'delete'],
+      ['lir:pools:delete', false, false, true, 'change'],
+    ]) {
+      state.overrides['GET /api/v1/auth/me'] = [200, { ...me, unlimited_capabilities: [unlimited], auth_mode: embedded ? 'console' : 'local' }];
+      const { ui, done } = await as('operator', '/pools');
+      await ui.getByRole('table', { name: 'Pools (4)' }).waitFor();
+      assert.equal(await button(ui, 'New pool').count(), Number(create), unlimited);
+      assert.equal(await ui.getByText(LIMITED).count(), Number(!create), unlimited);
+      await ui.getByRole('link', { name: 'Enterprise' }).click();
+      await row(ui, '203.0.113.0/24').waitFor();
+      for (const name of ['Save changes', 'Add source block', 'Detach 203.0.113.0/24']) {
+        assert.equal(await button(ui, name).count(), Number(update), `${unlimited}: ${name}`);
+      }
+      assert.equal(await button(ui, 'Delete pool').count(), Number(remove), unlimited);
+      await ui.getByText(`Only administrators without a scope limit can ${note} pools.`).waitFor();
+      await done();
+    }
+  });
+
+  flow('an API that does not report limits: the server refuses', async ({ as, other, embedded }) => {
+    const { unlimited_capabilities, ...me } = await other('limited', 'GET', '/api/v1/auth/me');
+    assert.deepEqual(unlimited_capabilities, []);
+    state.overrides['GET /api/v1/auth/me'] = [200, { ...me, auth_mode: embedded ? 'console' : 'local' }];
+    const { ui, done } = await as('limited', `/pools/${POOL.enterprise}`, { allow: ['status of 403'] });
+    await ui.getByLabel('Description').fill('Changed');
+    assert.equal(await ui.getByText(LIMITED).count(), 0);
+    await button(ui, 'Save changes').click();
+    await problem(ui, 'needs it without a limit');
+    assert.equal(await ui.getByLabel('Description').inputValue(), 'Changed');
     await done();
   });
 

@@ -7,8 +7,8 @@ use super::use_pending;
 use crate::api::types::NewRequest;
 use crate::api::{ApiError, Load, use_action, use_resource};
 use crate::components::{
-    Button, Choice, ErrorSummary, FieldError, InputKind, Problem, SelectField, TextArea, TextField,
-    Variant, error_for, use_announce,
+    Button, Choice, Empty, ErrorSummary, FieldError, InputKind, Problem, SelectField, TextArea,
+    TextField, Variant, error_for, use_announce,
 };
 use crate::session::use_session;
 use std::cell::RefCell;
@@ -87,6 +87,7 @@ fn kept(user: Option<&str>) -> Option<Draft> {
 pub fn RequestSpace() -> Html {
     let session = use_session();
     let user = session.identity.id.clone();
+    let is_limited = session.identity.is_limited("lir:requests:create");
     let form = use_form(|| kept(user.as_deref()).unwrap_or_default());
     let draft = &form.now;
     let errors = use_state(Vec::new);
@@ -187,12 +188,32 @@ pub fn RequestSpace() -> Html {
         }
         Load::Failed(e) => lookup_hint("Pools", e),
     };
+    let head = html! {
+        <PageHead
+            title="Request space"
+            lead="Ask the registry for an address block. You get a decision under My requests."
+        />
+    };
+    // Every request is for an organization, so without one there is no form.
+    if matches!(&organizations, Load::Ready(page) if page.items.is_empty()) {
+        return html! {
+            <>
+                { head }
+                if is_limited {
+                    <Empty title="Your account is not assigned to an organization.">
+                        { "You can request space only for your own organizations. Ask an administrator to assign you to one." }
+                    </Empty>
+                } else {
+                    <Empty title="No organizations yet.">
+                        { "Space is requested for an organization. An administrator must add one first." }
+                    </Empty>
+                }
+            </>
+        };
+    }
     html! {
         <>
-            <PageHead
-                title="Request space"
-                lead="Ask the registry for an address block. You get a decision under My requests."
-            />
+            { head }
             <form novalidate={true} {onsubmit} class="max-w-xl space-y-5">
                 <ErrorSummary errors={(*errors).clone()} attempt={*attempt} />
                 <div class="border-l-4 border-accent py-1 pl-4">

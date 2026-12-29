@@ -14,9 +14,8 @@ use yew_router::prelude::*;
 
 #[component]
 pub fn Pools() -> Html {
-    // As in finch, this one capability opens every pool change. The server
-    // checks the exact one.
-    let can_write = use_session().can("lir:pools:create");
+    let me = use_session().identity;
+    let can_create = me.can_unlimited("lir:pools:create");
     let pools = use_resource((), |api, ()| async move { api.pools().await });
     let creating = use_state(|| false);
 
@@ -58,7 +57,7 @@ pub fn Pools() -> Html {
             if page.items.is_empty() {
                 return html! {
                     <Empty title="No pools yet.">
-                        { if can_write { "Create one to start approving requests." } else { "The registry has not set one up." } }
+                        { if can_create { "Create one to start approving requests." } else { "The registry has not set one up." } }
                     </Empty>
                 };
             }
@@ -85,16 +84,36 @@ pub fn Pools() -> Html {
                 title="Pools" lead="Each pool gives out blocks of certain sizes from its source blocks."
                 onrefresh={pools.reload.clone()} refreshing={pools.loading}
             >
-                if can_write {
+                if can_create {
                     <Button variant={Variant::Primary} onclick={toggle(true).reform(|_| ())}>{ "New pool" }</Button>
                 }
             </PageHead>
+            if me.is_limited("lir:pools:create") {
+                <LimitNote change="change" />
+            }
             { list }
             if *creating {
                 <CreateDialog onclose={toggle(false)} onoutdated={pools.reload.clone()} />
             }
         </>
     }
+}
+
+/// Why a user who holds a capability for pool changes does not see them.
+/// Pools are shared by all organizations.
+#[component]
+pub fn LimitNote(p: &LimitNoteProps) -> Html {
+    html! {
+        <p class="mb-5 max-w-prose text-muted">
+            { format!("Only administrators without a scope limit can {} pools.", p.change) }
+        </p>
+    }
+}
+
+#[derive(Properties, PartialEq)]
+pub struct LimitNoteProps {
+    /// "change", or the one change that is meant: "delete".
+    pub change: &'static str,
 }
 
 #[derive(Properties, PartialEq)]

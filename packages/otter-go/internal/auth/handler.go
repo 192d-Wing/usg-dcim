@@ -121,6 +121,9 @@ type meResponse struct {
 	User         *meUser  `json:"user"`
 	ViaToken     bool     `json:"via_token"`
 	Capabilities []string `json:"capabilities"`
+	// UnlimitedCapabilities are the entries of Capabilities held without a
+	// scope limit. For display only: every route checks again.
+	UnlimitedCapabilities []string `json:"unlimited_capabilities"`
 	// AuthMode is how this request authenticated: "console" (gateway
 	// assertion), "oidc" (session JWT for an SSO-linked user), "local"
 	// (session JWT for a password user) or "api_token". Additive field.
@@ -135,7 +138,13 @@ func (h *Handler) me(w http.ResponseWriter, r *http.Request) {
 	}
 	caps := append([]string(nil), p.Capabilities...)
 	sort.Strings(caps)
-	resp := meResponse{ViaToken: false, Capabilities: caps, AuthMode: p.Method}
+	unlimited := make([]string, 0, len(caps)) // [] in JSON, never null
+	for _, c := range caps {
+		if HoldsGlobally(p, c) {
+			unlimited = append(unlimited, c)
+		}
+	}
+	resp := meResponse{ViaToken: false, Capabilities: caps, UnlimitedCapabilities: unlimited, AuthMode: p.Method}
 	if u, err := h.Q.GetUser(r.Context(), p.Subject); err == nil {
 		resp.User = &meUser{ID: u.ID.String(), Email: u.Email}
 		if resp.AuthMode == "" {

@@ -647,3 +647,34 @@ func TestMe_ReportsAuthMode(t *testing.T) {
 		}
 	}
 }
+
+func TestMe_UnlimitedCapabilities(t *testing.T) {
+	site := Scope{SiteIDs: singletonUUID(uuid.New())}
+	for name, tc := range map[string]struct {
+		p    Principal
+		want string
+	}{
+		"none":           {Principal{}, `[]`},
+		"limited":        {Principal{Capabilities: []string{"*"}, Scopes: map[string]Scope{"*": site}}, `[]`},
+		"mapped limited": {Principal{Capabilities: []string{"lir:*:*"}, IdpScopes: map[string]Scope{"lir:*:*": site}}, `[]`},
+		"unlimited":      {Principal{Capabilities: []string{"*"}, Scopes: map[string]Scope{"*": GlobalScope()}}, `["*"]`},
+		"mixed, sorted": {Principal{Capabilities: []string{"lir:pools:update", "lir:pools:delete", "lir:pools:create"},
+			Scopes:    map[string]Scope{"lir:pools:update": GlobalScope(), "lir:pools:delete": site},
+			IdpScopes: map[string]Scope{"lir:pools:create": GlobalScope()}}, `["lir:pools:create","lir:pools:update"]`},
+		"limited, inside an unlimited wildcard": {Principal{Capabilities: []string{"lir:*:*", "lir:pools:create"},
+			Scopes: map[string]Scope{"lir:*:*": GlobalScope(), "lir:pools:create": site}}, `["lir:*:*","lir:pools:create"]`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := httptest.NewRequest("GET", "/auth/me", nil)
+			rec := httptest.NewRecorder()
+			mountAuth(&Handler{Q: &fakeQ{}}).ServeHTTP(rec, req.WithContext(WithPrincipal(req.Context(), tc.p)))
+			var body map[string]json.RawMessage
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); rec.Code != http.StatusOK || err != nil {
+				t.Fatalf("%d %s", rec.Code, rec.Body)
+			}
+			if got := string(body["unlimited_capabilities"]); got != tc.want {
+				t.Errorf("unlimited_capabilities = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}

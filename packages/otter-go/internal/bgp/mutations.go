@@ -15,7 +15,9 @@ import (
 
 	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
 	"github.com/usg-dcim/packages/otter-go/internal/audit"
+	"github.com/usg-dcim/packages/otter-go/internal/auth"
 	"github.com/usg-dcim/packages/otter-go/internal/httpx"
+	"github.com/usg-dcim/packages/otter-go/internal/organization"
 )
 
 func idFromURL(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
@@ -96,6 +98,14 @@ func (u *asnUpdateReq) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// updateAsn refuses with 409 to clear an owner the caller cannot see: a page
+// that does not know the owner sends null for it. Other changes are not
+// limited by organization.
+//
+// POAM: LIR-22 — ASNs are not limited to the caller's organizations
+//
+// COMPLIANCE MAPPING:
+// - NIST 800-53: AC-3 (Access Enforcement) — an owner outside the caller's scope is not cleared
 func (h *Handler) updateAsn(w http.ResponseWriter, r *http.Request) {
 	id, ok := idFromURL(w, r)
 	if !ok {
@@ -106,11 +116,26 @@ func (h *Handler) updateAsn(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusBadRequest, "bad request body")
 		return
 	}
+	p, _ := auth.From(r.Context()) // without one, no organization is visible
+	visible, scoped := organization.VisibleTo(p)
 	out, err := h.Q.UpdateAsn(r.Context(), dbq.UpdateAsnParams{
-		ID: id, Name: req.Name, Kind: req.Kind,
+		ScopeOrgIds: visible,
+		ID:          id, Name: req.Name, Kind: req.Kind,
 		OrgSet: req.orgSet, OrganizationID: req.OrganizationID,
 		DescriptionSet: req.descriptionSet, Description: req.Description,
 	})
+	if errors.Is(err, pgx.ErrNoRows) && scoped && req.orgSet && req.OrganizationID == nil {
+		// Missing, or refused by the scope. Nothing was saved either way.
+		var exists bool
+		if exists, err = h.Q.AsnExists(r.Context(), id); err == nil && exists {
+			httpx.Error(w, http.StatusConflict,
+				"nothing was saved: this ASN belongs to an organization you cannot see, so its owner cannot be cleared; reload the page and try again")
+			return
+		}
+		if err == nil {
+			err = pgx.ErrNoRows
+		}
+	}
 	if err != nil {
 		mapErr(w, err, "asn not found")
 		return
@@ -701,7 +726,7 @@ func (h *Handler) updateRouteMapEntry(w http.ResponseWriter, r *http.Request) {
 		ASPSet: req.aspSet, MatchAsPathRegex: req.MatchAsPathRegex,
 		SLPSet: req.slpSet, SetLocalPref: req.SetLocalPref,
 		MedSet: req.medSet, SetMed: req.SetMed,
-		SCSet:  req.scSet, SetCommunity: req.SetCommunity,
+		SCSet: req.scSet, SetCommunity: req.SetCommunity,
 		DescriptionSet: req.descriptionSet, Description: req.Description,
 	})
 	if err != nil {

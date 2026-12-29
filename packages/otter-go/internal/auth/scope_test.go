@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -628,5 +629,63 @@ func TestScopedSiteFilter_NoCacheStillWorks(t *testing.T) {
 	}
 	if len(ids1) != 1 || len(ids2) != 1 {
 		t.Errorf("result shape: ids1=%v ids2=%v", ids1, ids2)
+	}
+}
+
+func TestScopedOrganizationFilter(t *testing.T) {
+	const read, submit = "inventory:organizations:read", "lir:requests:create"
+	a, b := uuid.New(), uuid.New()
+	org := func(ids ...uuid.UUID) Scope {
+		var s Scope
+		for _, id := range ids {
+			s = s.Union(Scope{OrganizationIDs: singletonUUID(id)})
+		}
+		return s
+	}
+	site := Scope{SiteIDs: singletonUUID(uuid.New())}
+	for name, tc := range map[string]struct {
+		p   Principal
+		all bool
+		ids []uuid.UUID
+	}{
+		"unlimited":              {p: Principal{Capabilities: []string{"*"}, Scopes: map[string]Scope{"*": GlobalScope()}}, all: true},
+		"no scope info":          {p: Principal{Capabilities: []string{"*"}}, all: true},
+		"* for one organization": {p: Principal{Capabilities: []string{"*"}, Scopes: map[string]Scope{"*": org(a)}}, ids: []uuid.UUID{a}},
+		"two roles, two capabilities": {p: Principal{Capabilities: []string{read, submit},
+			Scopes: map[string]Scope{read: org(a), submit: org(b)}}, ids: []uuid.UUID{a, b}},
+		"two roles, one capability": {p: Principal{Capabilities: []string{submit}, Scopes: map[string]Scope{submit: org(a, b)}}, ids: []uuid.UUID{a, b}},
+		"direct and mapped": {p: Principal{Capabilities: []string{submit},
+			Scopes: map[string]Scope{submit: org(a)}, IdpScopes: map[string]Scope{submit: org(b)}}, ids: []uuid.UUID{a, b}},
+		"same organization twice": {p: Principal{Capabilities: []string{read, submit},
+			Scopes: map[string]Scope{read: org(a), submit: org(a)}}, ids: []uuid.UUID{a}},
+		"site only":                    {p: Principal{Capabilities: []string{"*"}, Scopes: map[string]Scope{"*": site}}},
+		"organization name, not an ID": {p: Principal{Capabilities: []string{"*"}, Scopes: map[string]Scope{"*": {Organizations: singletonStr("Acme")}}}},
+		"unresolved mapping":           {p: Principal{Capabilities: []string{submit}, IdpScopes: map[string]Scope{submit: {}}}},
+		"no capability":                {p: Principal{}},
+		"unrelated capability, unlimited": {p: Principal{Capabilities: []string{"dns:zones:read"},
+			Scopes: map[string]Scope{"dns:zones:read": GlobalScope()}}},
+		"unlimited wildcard, narrower exact entry": {p: Principal{Capabilities: []string{"*", read},
+			Scopes: map[string]Scope{"*": GlobalScope(), read: org(a)}}, all: true},
+		// An API token has fewer capabilities than its owner has scopes.
+		"token without a relevant capability": {p: Principal{Capabilities: []string{"dns:zones:read"},
+			Scopes: map[string]Scope{"*": GlobalScope()}, Method: MethodAPIToken}},
+		"token of a limited owner": {p: Principal{Capabilities: []string{submit},
+			Scopes: map[string]Scope{"*": org(a), "dns:zones:read": GlobalScope()}, Method: MethodAPIToken}, ids: []uuid.UUID{a}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ids, scoped := ScopedOrganizationFilter(tc.p, read, submit)
+			if scoped == tc.all {
+				t.Fatalf("scoped = %v, want %v", scoped, !tc.all)
+			}
+			if (ids == nil) != tc.all {
+				t.Fatalf("ids = %v; must be nil only without a limit", ids)
+			}
+			byID := func(x, y uuid.UUID) int { return slices.Compare(x[:], y[:]) }
+			slices.SortFunc(ids, byID)
+			slices.SortFunc(tc.ids, byID)
+			if !slices.Equal(ids, tc.ids) {
+				t.Errorf("ids = %v, want %v", ids, tc.ids)
+			}
+		})
 	}
 }

@@ -5,7 +5,7 @@ const id = (kind, n) => `${String(kind).padStart(8, '0')}-0000-4000-8000-${Strin
 const day = (n, hour = 14) => new Date(Date.UTC(2026, 11, 26 - n, hour, 20)).toISOString();
 
 export const ORG = { wing: id(1, 1), harbor: id(1, 2), range: id(1, 3) };
-export const USER = { operator: id(2, 1), tenant: id(2, 2), reader: id(2, 3) };
+export const USER = { operator: id(2, 1), tenant: id(2, 2), reader: id(2, 3), limited: id(2, 4), nowhere: id(2, 5) };
 export const POOL = { enterprise: id(3, 1), links: id(3, 2), site6: id(3, 3), retired: id(3, 4) };
 export const NET = { enterprise1: id(4, 1), links: id(4, 3), site6: id(4, 4), spare4: id(4, 5), spare6: id(4, 6) };
 export const FABRIC = { landing: id(5, 1), campus: id(5, 2), lab: id(5, 3) };
@@ -91,11 +91,16 @@ export function seed({ many = 0, blocks = 0 } = {}) {
   }
 
   const org = (oid, name) => ({ id: oid, name });
+  const everything = ['lir:*:*', 'ipam:fabrics:read', 'ipam:vrfs:read', 'ipam:supernets:update', 'ipam:subnets:read'];
+  // `org` or `site` limits everything the user holds to that one.
   return {
     users: [
-      { id: USER.operator, name: 'operator', caps: ['lir:*:*', 'ipam:fabrics:read', 'ipam:vrfs:read', 'ipam:supernets:update', 'ipam:subnets:read'], org: null },
+      { id: USER.operator, name: 'operator', caps: everything, org: null },
       { id: USER.tenant, name: 'tenant', caps: ['lir:requests:create', 'lir:requests:read', 'lir:requests:cancel', 'lir:allocations:read', 'lir:allocations:return-request', 'lir:pools:read', 'ipam:subnets:read'], org: ORG.wing },
       { id: USER.reader, name: 'reader', caps: ['lir:pools:read', 'lir:requests:read', 'lir:allocations:read'], org: null },
+      { id: USER.limited, name: 'limited', caps: everything, org: ORG.wing },
+      // Limited, but to no organization.
+      { id: USER.nowhere, name: 'nowhere', caps: ['lir:requests:create', 'lir:requests:read', 'lir:pools:read'], org: null, site: id(11, 1) },
     ],
     organizations: [org(ORG.wing, '192d Airlift Wing'), org(ORG.harbor, 'Harbor Logistics Group'), org(ORG.range, 'Range Operations Center')],
     fabrics: [
@@ -155,7 +160,9 @@ export function memory(options) {
     const all = by ? [...items].sort((a, b) => b[by].localeCompare(a[by]) || b.id.localeCompare(a.id)) : items;
     return [200, { items: all.slice(offset, offset + limit), total: all.length, limit, offset }];
   };
-  const inScope = (user) => (row) => !user.org || row.organization_id === user.org;
+  const isLimited = (user) => Boolean(user.org || user.site);
+  const mayUse = (user, organization) => !isLimited(user) || organization === user.org;
+  const inScope = (user) => (row) => mayUse(user, row.organization_id);
   const has = (user, cap) => user.caps.some((c) => c === cap || (c.endsWith(':*:*') && cap.startsWith(c.slice(0, -3))));
 
   return function call(userName, method, url, body) {
@@ -163,10 +170,12 @@ export function memory(options) {
     const p = url.pathname.replace('/api/v1/', '');
     const [area, kind, one, verb, sub] = p.split('/');
     const need = (cap) => !has(user, cap) && no(403, `missing capability: ${cap}`);
+    // Pools belong to all organizations, so a limit rules out every change.
+    const needUnlimited = (cap) => need(cap) || (isLimited(user) && no(403, `${cap} is limited by scope; this change needs it without a limit`));
     const status = url.searchParams.get('status');
     const byStatus = (r) => !status || r.status === status;
-    if (p === 'auth/me') return [200, { user: { id: user.id, email: `${user.name}@example.test` }, via_token: false, capabilities: user.caps, auth_mode: user.embedded ? 'console' : 'local' }];
-    if (p === 'organizations') return page(w.organizations, url);
+    if (p === 'auth/me') return [200, { user: { id: user.id, email: `${user.name}@example.test` }, via_token: false, capabilities: user.caps, unlimited_capabilities: isLimited(user) ? [] : user.caps, auth_mode: user.embedded ? 'console' : 'local' }];
+    if (p === 'organizations') return page(w.organizations.filter((o) => mayUse(user, o.id)), url);
     if (p === 'ipam/fabrics') return need('ipam:fabrics:read') || page(w.fabrics, url);
     if (p === 'ipam/vrfs') return need('ipam:vrfs:read') || page(w.vrfs.filter((v) => v.fabric_id === url.searchParams.get('fabric_id')), url);
     if (area === 'ipam' && kind === 'supernets' && verb === 'move') {
@@ -177,11 +186,13 @@ export function memory(options) {
     }
 
     if (kind === 'pools') {
+      const cap = verb === 'supernets' ? 'lir:pools:update' : `lir:pools:${{ POST: 'create', PATCH: 'update', DELETE: 'delete' }[method]}`;
+      const refused = method === 'GET' ? need('lir:pools:read') : needUnlimited(cap);
+      if (refused) return refused;
       const pool = w.pools.find((x) => x.id === one);
       if (one && !pool) return no(404, 'pool not found');
       if (verb === 'supernets') {
-        if (method === 'GET') return need('lir:pools:read') || page(w.supernets.filter((s) => s.lir_pool_id === one), url);
-        if (need('lir:pools:update')) return need('lir:pools:update');
+        if (method === 'GET') return page(w.supernets.filter((s) => s.lir_pool_id === one), url);
         const net = w.supernets.find((s) => s.id === (sub ?? body.supernet_id));
         if (!net) return no(404, 'supernet not found');
         if (method === 'DELETE') {
@@ -194,9 +205,7 @@ export function memory(options) {
         net.lir_pool_id = one;
         return [204];
       }
-      if (method === 'GET') return need('lir:pools:read') || (one ? [200, pool] : page([...w.pools].sort((a, b) => a.name.localeCompare(b.name)), url));
-      const cap = { POST: 'create', PATCH: 'update', DELETE: 'delete' }[method];
-      if (need(`lir:pools:${cap}`)) return need(`lir:pools:${cap}`);
+      if (method === 'GET') return one ? [200, pool] : page([...w.pools].sort((a, b) => a.name.localeCompare(b.name)), url);
       if (method === 'POST') {
         if (w.pools.some((x) => x.name === body.name || x.slug === body.slug)) return no(409, 'a record with these values already exists');
         const made_ = { id: id(3, 100 + (made += 1)), created_at: now(), updated_at: now(), description: null, fabric_id: null, classification: null, default_supernet_purpose: null, arin_parent_net_handle: null, ...body };
@@ -217,7 +226,7 @@ export function memory(options) {
       const cap = `lir:requests:${verb ?? 'create'}`;
       if (need(cap)) return need(cap);
       if (!one) {
-        if (user.org && body.organization_id !== user.org) return no(403, 'organization is outside your lir:requests:create scope');
+        if (!mayUse(user, body.organization_id)) return no(403, 'organization is outside your lir:requests:create scope');
         const r = { pool_id: null, purpose: null, site_id: null, classification: null, ...body, id: id(7, 1000 + (made += 1)), requester_user_id: user.id, status: 'pending_approval', submitted_at: now(), decided_at: null, decided_by_user_id: null, decision_notes: null, approved_pool_id: null, created_at: now(), updated_at: now() };
         w.requests.push(r);
         return [201, r];

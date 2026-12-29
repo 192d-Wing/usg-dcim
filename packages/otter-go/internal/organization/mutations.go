@@ -11,6 +11,7 @@ import (
 
 	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
 	"github.com/usg-dcim/packages/otter-go/internal/audit"
+	"github.com/usg-dcim/packages/otter-go/internal/auth"
 	"github.com/usg-dcim/packages/otter-go/internal/httpx"
 )
 
@@ -24,29 +25,29 @@ func mapErr(w http.ResponseWriter, err error, notFoundMsg string) {
 }
 
 type createReq struct {
-	Name           string  `json:"name"`
-	ArinOrgID      *string `json:"arin_org_id"`
-	AddressLine1   string  `json:"address_line1"`
-	AddressLine2   *string `json:"address_line2"`
-	City           string  `json:"city"`
-	StateProvince  *string `json:"state_province"`
-	PostalCode     *string `json:"postal_code"`
-	Country        string  `json:"country"`
-	Phone          *string `json:"phone"`
-	Email          *string `json:"email"`
-	AdminPocName   string  `json:"admin_poc_name"`
-	AdminPocEmail  string  `json:"admin_poc_email"`
-	AdminPocPhone  *string `json:"admin_poc_phone"`
-	TechPocName    string  `json:"tech_poc_name"`
-	TechPocEmail   string  `json:"tech_poc_email"`
-	TechPocPhone   *string `json:"tech_poc_phone"`
-	AbusePocName   string  `json:"abuse_poc_name"`
-	AbusePocEmail  string  `json:"abuse_poc_email"`
-	AbusePocPhone  *string `json:"abuse_poc_phone"`
-	NocPocName     *string `json:"noc_poc_name"`
-	NocPocEmail    *string `json:"noc_poc_email"`
-	NocPocPhone    *string `json:"noc_poc_phone"`
-	Description    *string `json:"description"`
+	Name          string  `json:"name"`
+	ArinOrgID     *string `json:"arin_org_id"`
+	AddressLine1  string  `json:"address_line1"`
+	AddressLine2  *string `json:"address_line2"`
+	City          string  `json:"city"`
+	StateProvince *string `json:"state_province"`
+	PostalCode    *string `json:"postal_code"`
+	Country       string  `json:"country"`
+	Phone         *string `json:"phone"`
+	Email         *string `json:"email"`
+	AdminPocName  string  `json:"admin_poc_name"`
+	AdminPocEmail string  `json:"admin_poc_email"`
+	AdminPocPhone *string `json:"admin_poc_phone"`
+	TechPocName   string  `json:"tech_poc_name"`
+	TechPocEmail  string  `json:"tech_poc_email"`
+	TechPocPhone  *string `json:"tech_poc_phone"`
+	AbusePocName  string  `json:"abuse_poc_name"`
+	AbusePocEmail string  `json:"abuse_poc_email"`
+	AbusePocPhone *string `json:"abuse_poc_phone"`
+	NocPocName    *string `json:"noc_poc_name"`
+	NocPocEmail   *string `json:"noc_poc_email"`
+	NocPocPhone   *string `json:"noc_poc_phone"`
+	Description   *string `json:"description"`
 }
 
 func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
@@ -71,7 +72,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 		Description: req.Description,
 	})
 	if err != nil {
-		mapErr(w, err, "organization not found")
+		mapErr(w, err, msgNotFound)
 		return
 	}
 	audit.Record(r.Context(), h.Audit, nil, audit.Event{Action: "organization.create", TargetType: "organization", TargetID: out.ID.String()})
@@ -91,32 +92,32 @@ type updateReq struct {
 	AbusePocName  *string
 	AbusePocEmail *string
 	// Nullable columns w/ explicit-set tracking.
-	ArinOrgID         *string
-	arinSet           bool
-	AddressLine2      *string
-	addr2Set          bool
-	StateProvince     *string
-	stateSet          bool
-	PostalCode        *string
-	postalSet         bool
-	Phone             *string
-	phoneSet          bool
-	Email             *string
-	emailSet          bool
-	AdminPocPhone     *string
-	apocPhoneSet      bool
-	TechPocPhone      *string
-	tpocPhoneSet      bool
-	AbusePocPhone     *string
-	abpocPhoneSet     bool
-	NocPocName        *string
-	npocNameSet       bool
-	NocPocEmail       *string
-	npocEmailSet      bool
-	NocPocPhone       *string
-	npocPhoneSet      bool
-	Description       *string
-	descriptionSet    bool
+	ArinOrgID      *string
+	arinSet        bool
+	AddressLine2   *string
+	addr2Set       bool
+	StateProvince  *string
+	stateSet       bool
+	PostalCode     *string
+	postalSet      bool
+	Phone          *string
+	phoneSet       bool
+	Email          *string
+	emailSet       bool
+	AdminPocPhone  *string
+	apocPhoneSet   bool
+	TechPocPhone   *string
+	tpocPhoneSet   bool
+	AbusePocPhone  *string
+	abpocPhoneSet  bool
+	NocPocName     *string
+	npocNameSet    bool
+	NocPocEmail    *string
+	npocEmailSet   bool
+	NocPocPhone    *string
+	npocPhoneSet   bool
+	Description    *string
+	descriptionSet bool
 }
 
 func (u *updateReq) UnmarshalJSON(data []byte) error {
@@ -126,7 +127,7 @@ func (u *updateReq) UnmarshalJSON(data []byte) error {
 	}
 	for k, dst := range map[string]any{
 		"name": &u.Name, "address_line1": &u.AddressLine1, "city": &u.City,
-		"country": &u.Country,
+		"country":        &u.Country,
 		"admin_poc_name": &u.AdminPocName, "admin_poc_email": &u.AdminPocEmail,
 		"tech_poc_name": &u.TechPocName, "tech_poc_email": &u.TechPocEmail,
 		"abuse_poc_name": &u.AbusePocName, "abuse_poc_email": &u.AbusePocEmail,
@@ -169,36 +170,40 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusBadRequest, "id is not a uuid")
 		return
 	}
+	if p, _ := auth.From(r.Context()); !inScope(p, id, capUpdate) {
+		httpx.Error(w, http.StatusNotFound, msgNotFound)
+		return
+	}
 	var req updateReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		httpx.Error(w, http.StatusBadRequest, "bad request body")
 		return
 	}
 	out, err := h.Q.UpdateOrganization(r.Context(), dbq.UpdateOrganizationParams{
-		ID:             id,
-		Name:           req.Name,
-		ArinSet:        req.arinSet, ArinOrgID: req.ArinOrgID,
-		AddressLine1:   req.AddressLine1,
-		Addr2Set:       req.addr2Set, AddressLine2: req.AddressLine2,
-		City:           req.City,
-		StateSet:       req.stateSet, StateProvince: req.StateProvince,
-		PostalSet:      req.postalSet, PostalCode: req.PostalCode,
-		Country:        req.Country,
-		PhoneSet:       req.phoneSet, Phone: req.Phone,
-		EmailSet:       req.emailSet, Email: req.Email,
-		AdminPocName:   req.AdminPocName, AdminPocEmail: req.AdminPocEmail,
-		APocPhoneSet:   req.apocPhoneSet, AdminPocPhone: req.AdminPocPhone,
-		TechPocName:    req.TechPocName, TechPocEmail: req.TechPocEmail,
-		TPocPhoneSet:   req.tpocPhoneSet, TechPocPhone: req.TechPocPhone,
-		AbusePocName:   req.AbusePocName, AbusePocEmail: req.AbusePocEmail,
-		AbPocPhoneSet:  req.abpocPhoneSet, AbusePocPhone: req.AbusePocPhone,
-		NPocNameSet:    req.npocNameSet, NocPocName: req.NocPocName,
-		NPocEmailSet:   req.npocEmailSet, NocPocEmail: req.NocPocEmail,
-		NPocPhoneSet:   req.npocPhoneSet, NocPocPhone: req.NocPocPhone,
+		ID:      id,
+		Name:    req.Name,
+		ArinSet: req.arinSet, ArinOrgID: req.ArinOrgID,
+		AddressLine1: req.AddressLine1,
+		Addr2Set:     req.addr2Set, AddressLine2: req.AddressLine2,
+		City:     req.City,
+		StateSet: req.stateSet, StateProvince: req.StateProvince,
+		PostalSet: req.postalSet, PostalCode: req.PostalCode,
+		Country:  req.Country,
+		PhoneSet: req.phoneSet, Phone: req.Phone,
+		EmailSet: req.emailSet, Email: req.Email,
+		AdminPocName: req.AdminPocName, AdminPocEmail: req.AdminPocEmail,
+		APocPhoneSet: req.apocPhoneSet, AdminPocPhone: req.AdminPocPhone,
+		TechPocName: req.TechPocName, TechPocEmail: req.TechPocEmail,
+		TPocPhoneSet: req.tpocPhoneSet, TechPocPhone: req.TechPocPhone,
+		AbusePocName: req.AbusePocName, AbusePocEmail: req.AbusePocEmail,
+		AbPocPhoneSet: req.abpocPhoneSet, AbusePocPhone: req.AbusePocPhone,
+		NPocNameSet: req.npocNameSet, NocPocName: req.NocPocName,
+		NPocEmailSet: req.npocEmailSet, NocPocEmail: req.NocPocEmail,
+		NPocPhoneSet: req.npocPhoneSet, NocPocPhone: req.NocPocPhone,
 		DescriptionSet: req.descriptionSet, Description: req.Description,
 	})
 	if err != nil {
-		mapErr(w, err, "organization not found")
+		mapErr(w, err, msgNotFound)
 		return
 	}
 	audit.Record(r.Context(), h.Audit, nil, audit.Event{Action: "organization.update", TargetType: "organization", TargetID: id.String()})
@@ -212,12 +217,12 @@ func (h *Handler) delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := h.Q.GetOrganization(r.Context(), id); err != nil {
-		mapErr(w, err, "organization not found")
+		mapErr(w, err, msgNotFound)
 		return
 	}
 	n, err := h.Q.CountAsnsForOrganization(r.Context(), id)
 	if err != nil {
-		mapErr(w, err, "organization not found")
+		mapErr(w, err, msgNotFound)
 		return
 	}
 	if n > 0 {
@@ -225,7 +230,7 @@ func (h *Handler) delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.Q.DeleteOrganization(r.Context(), id); err != nil {
-		mapErr(w, err, "organization not found")
+		mapErr(w, err, msgNotFound)
 		return
 	}
 	audit.Record(r.Context(), h.Audit, nil, audit.Event{Action: "organization.delete", TargetType: "organization", TargetID: id.String()})

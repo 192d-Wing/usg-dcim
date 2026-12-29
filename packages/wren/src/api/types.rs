@@ -42,6 +42,12 @@ fn null_as_default<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(
     Option::deserialize(d).map(Option::unwrap_or_default)
 }
 
+/// For a list that older APIs leave out: null is empty, as in other lists,
+/// and only a missing field stays `None`.
+fn null_as_empty<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<String>>, D::Error> {
+    null_as_default(d).map(Some)
+}
+
 /// `GET /auth/me`.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Me {
@@ -49,6 +55,10 @@ pub struct Me {
     // null for a user without any role.
     #[serde(default, deserialize_with = "null_as_default")]
     pub capabilities: Vec<String>,
+    /// The patterns held without a scope limit. `None` if the API is too old
+    /// to say.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub unlimited_capabilities: Option<Vec<String>>,
     /// "local", "oidc", "console" or "api_token".
     #[serde(default)]
     pub auth_mode: String,

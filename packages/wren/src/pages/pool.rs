@@ -3,7 +3,7 @@
 use super::paging::{range_note, use_paged};
 use super::parts::{none, range, show, use_form};
 use super::pool_form::{PoolFields, PoolText};
-use super::pools::PoolState;
+use super::pools::{LimitNote, PoolState};
 use crate::api::types::{Pool, PoolPatch, PoolSupernet};
 use crate::api::{use_action, use_resource};
 use crate::components::{
@@ -22,7 +22,16 @@ pub struct PoolPageProps {
 
 #[component]
 pub fn PoolPage(p: &PoolPageProps) -> Html {
-    let can_write = use_session().can("lir:pools:create");
+    let me = use_session().identity;
+    // Source blocks are part of what an update changes.
+    let can_update = me.can_unlimited("lir:pools:update");
+    let can_delete = me.can_unlimited("lir:pools:delete");
+    let limited = [
+        ("lir:pools:update", "change"),
+        ("lir:pools:delete", "delete"),
+    ]
+    .into_iter()
+    .find_map(|(capability, change)| me.is_limited(capability).then_some(change));
     let pool = use_resource(p.id.clone(), |api, id| async move { api.pool(&id).await });
     let deleting = use_state(|| false);
     // Raised to load the source blocks again.
@@ -63,11 +72,14 @@ pub fn PoolPage(p: &PoolPageProps) -> Html {
                             <PoolState enabled={shown.enabled} />
                         </p>
                     </div>
+                    if let Some(change) = limited {
+                        <LimitNote {change} />
+                    }
                     <div class="space-y-10">
-                        <Sources pool={shown.clone()} {can_write} stale={*stale_sources} />
+                        <Sources pool={shown.clone()} {can_update} stale={*stale_sources} />
                         <section aria-labelledby="settings">
                             <h2 id="settings" class="mb-3 text-base font-semibold">{ "Settings" }</h2>
-                            if can_write {
+                            if can_update {
                                 <Settings
                                     key={shown.id.clone()} pool={shown.clone()} {onsaved} onoutdated={pool.reload.clone()}
                                 />
@@ -75,7 +87,7 @@ pub fn PoolPage(p: &PoolPageProps) -> Html {
                                 <Facts pool={shown.clone()} />
                             }
                         </section>
-                        if can_write {
+                        if can_delete {
                             <section aria-labelledby="delete" class="border-t border-line pt-5">
                                 <h2 id="delete" class="text-base font-semibold">{ "Delete this pool" }</h2>
                                 <p class="mt-1 mb-3 max-w-prose text-muted">
@@ -201,7 +213,7 @@ fn Settings(p: &SettingsProps) -> Html {
 #[derive(Properties, PartialEq)]
 struct SourcesProps {
     pool: Pool,
-    can_write: bool,
+    can_update: bool,
     /// A new number loads the list again.
     stale: u32,
 }
@@ -223,7 +235,7 @@ fn Sources(p: &SourcesProps) -> Html {
             html! { <Prefix value={s.prefix.clone()} /> },
             html! { if let Some(name) = &s.name { { name } } else { { none("No name") } } },
         ];
-        if p.can_write {
+        if p.can_update {
             let (detaching, target) = (detaching.setter(), s.clone());
             cells.push(html! {
                 <Button
@@ -251,7 +263,7 @@ fn Sources(p: &SourcesProps) -> Html {
                 };
             }
             let mut columns = vec![Column::new("Address block"), Column::new("Name")];
-            if p.can_write {
+            if p.can_update {
                 columns.push(Column::quiet("Actions"));
             }
             html! {
@@ -283,7 +295,7 @@ fn Sources(p: &SourcesProps) -> Html {
             { paged.pager("Last") }
             { list }
             { paged.end_pager() }
-            if p.can_write {
+            if p.can_update {
                 <Attach pool={p.pool.clone()} onchanged={sources.reload.clone()} />
             }
             if let Some(source) = &*detaching {

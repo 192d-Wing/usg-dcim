@@ -35,6 +35,25 @@ pub struct Identity {
     pub id: Option<String>,
     pub email: Option<yew::AttrValue>,
     pub capabilities: Vec<String>,
+    /// Those held without a scope limit. `None` if the API does not say.
+    pub unlimited: Option<Vec<String>>,
+}
+
+impl Identity {
+    /// Whether to show what needs `capability` without a scope limit. An API
+    /// that does not report limits leaves the decision to its own checks.
+    pub fn can_unlimited(&self, capability: &str) -> bool {
+        has_cap(&self.capabilities, capability)
+            && self
+                .unlimited
+                .as_ref()
+                .is_none_or(|held| has_cap(held, capability))
+    }
+
+    /// Whether `capability` is held, but only within a scope limit.
+    pub fn is_limited(&self, capability: &str) -> bool {
+        has_cap(&self.capabilities, capability) && !self.can_unlimited(capability)
+    }
 }
 
 impl From<Me> for Identity {
@@ -44,6 +63,7 @@ impl From<Me> for Identity {
             id,
             email: email.filter(|e| !e.is_empty()).map(Into::into),
             capabilities: me.capabilities,
+            unlimited: me.unlimited_capabilities,
         }
     }
 }
@@ -279,6 +299,7 @@ mod tests {
                 email: email.into(),
             }),
             capabilities: vec![],
+            unlimited_capabilities: None,
             auth_mode: mode.into(),
         }
     }
@@ -301,5 +322,32 @@ mod tests {
     #[test]
     fn empty_email_is_none() {
         assert_eq!(Identity::from(me("local", "")).email, None);
+    }
+
+    #[test]
+    fn limits_count_only_when_the_api_reports_them() {
+        let holding = |unlimited: Option<&[&str]>| {
+            let mut me = me("local", "");
+            me.capabilities = vec!["lir:*:*".into(), "lir:pools:update".into()];
+            me.unlimited_capabilities =
+                unlimited.map(|held| held.iter().map(|&c| c.to_owned()).collect());
+            Identity::from(me)
+        };
+        // (unlimited, create, update), each as (can_unlimited, is_limited).
+        let (free, limited) = ((true, false), (false, true));
+        for (unlimited, create, update) in [
+            (None, free, free),
+            (Some(&[][..]), limited, limited),
+            (Some(&["lir:pools:update"][..]), limited, free),
+            (Some(&["lir:*:*"][..]), free, free),
+            (Some(&["*"][..]), free, free),
+        ] {
+            let who = holding(unlimited);
+            let ask = |c| (who.can_unlimited(c), who.is_limited(c));
+            assert_eq!(ask("lir:pools:create"), create, "{unlimited:?}");
+            assert_eq!(ask("lir:pools:update"), update, "{unlimited:?}");
+            // Not held at all: neither.
+            assert_eq!(ask("ipam:vrfs:read"), (false, false), "{unlimited:?}");
+        }
     }
 }

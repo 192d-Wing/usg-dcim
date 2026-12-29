@@ -66,7 +66,7 @@ or code from the table, or the item's ID.
 | `region` | region code | the region and its sites |
 | `site` | site code | the site |
 | `site_group` | site group name | the group's sites |
-| `organization` | organization name | the organization's sites, and its LIR and NIC records |
+| `organization` | organization name | the organization, its sites, and its LIR and NIC records |
 | `fabric` | fabric slug | the fabric's IPAM and DNS data |
 | `enclave`, `classification` | the label itself | only the label checks when sites and fabrics are created or changed; no site or fabric lists |
 
@@ -95,6 +95,8 @@ organization, so a scope can't limit changes to them.
   assignment or mapping has one.
 - Setting a password counts as granting everything the user's assigned roles allow.
 - One unlimited role is enough, even if the same person also has limited ones.
+- The same rule holds for creating or deleting organizations and for changing LIR
+  pools; see [lir.md](../lir.md#organizations).
 - API tokens have their owner's scope. Anyone with `admin:api-tokens:…` can manage
   their own; revoking someone else's needs `admin:api-tokens:delete` without a scope.
 

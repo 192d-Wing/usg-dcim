@@ -13,6 +13,17 @@ import (
 	"github.com/google/uuid"
 )
 
+const asnExists = `-- name: AsnExists :one
+SELECT EXISTS (SELECT 1 FROM bgp_asns WHERE id = $1)
+`
+
+func (q *Queries) AsnExists(ctx context.Context, id uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, asnExists, id)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const countAsnsForOrganization = `-- name: CountAsnsForOrganization :one
 SELECT count(*)::bigint FROM bgp_asns WHERE organization_id = $1::uuid
 `
@@ -758,19 +769,27 @@ SET name            = COALESCE($2::text, name),
     description     = CASE WHEN $6::bool THEN $7::text ELSE description END,
     updated_at      = NOW()
 WHERE id = $1
+  AND ($8::uuid[] IS NULL
+       OR NOT $4::bool
+       OR $5::uuid IS NOT NULL
+       OR organization_id IS NULL
+       OR organization_id = ANY($8::uuid[]))
 RETURNING id, asn, name, kind, description, created_at, updated_at, organization_id
 `
 
 type UpdateAsnParams struct {
-	ID             uuid.UUID  `json:"id"`
-	Name           *string    `json:"name"`
-	Kind           *string    `json:"kind"`
-	OrgSet         bool       `json:"org_set"`
-	OrganizationID *uuid.UUID `json:"organization_id"`
-	DescriptionSet bool       `json:"description_set"`
-	Description    *string    `json:"description"`
+	ID             uuid.UUID   `json:"id"`
+	Name           *string     `json:"name"`
+	Kind           *string     `json:"kind"`
+	OrgSet         bool        `json:"org_set"`
+	OrganizationID *uuid.UUID  `json:"organization_id"`
+	DescriptionSet bool        `json:"description_set"`
+	Description    *string     `json:"description"`
+	ScopeOrgIds    []uuid.UUID `json:"scope_org_ids"`
 }
 
+// scope_org_ids: the organizations the caller may see, NULL for all. A change
+// that would clear an owner outside that list matches no row.
 func (q *Queries) UpdateAsn(ctx context.Context, arg UpdateAsnParams) (Asn, error) {
 	row := q.db.QueryRow(ctx, updateAsn,
 		arg.ID,
@@ -780,6 +799,7 @@ func (q *Queries) UpdateAsn(ctx context.Context, arg UpdateAsnParams) (Asn, erro
 		arg.OrganizationID,
 		arg.DescriptionSet,
 		arg.Description,
+		arg.ScopeOrgIds,
 	)
 	var i Asn
 	err := row.Scan(

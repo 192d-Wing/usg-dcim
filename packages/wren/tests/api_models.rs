@@ -115,10 +115,16 @@ fn allocations() {
 fn lookups() {
     let orgs: Page<Organization> = read("organizations");
     assert_eq!(orgs.items[0].name, "192d Wing");
-    // A Go nil slice arrives as null.
-    assert!(text("organizations_none").contains(r#""items":null"#));
+    // What a user sees who is limited to no organization.
+    assert!(text("organizations_none").contains(r#""items":[]"#));
     let none: Page<Organization> = read("organizations_none");
     assert_eq!((none.items.len(), none.total), (0, 0));
+    // A Go nil slice arrives as null.
+    let null = r#"{"items":null,"total":0,"limit":500,"offset":0}"#;
+    assert_eq!(
+        serde_json::from_str::<Page<Organization>>(null).unwrap(),
+        none
+    );
 
     let fabrics: Page<Fabric> = read("fabrics");
     let system: Vec<_> = fabrics.items.iter().map(|f| f.is_system).collect();
@@ -142,6 +148,25 @@ fn me() {
     assert_eq!(read::<Me>("me_console").auth_mode, "console");
     assert!(text("me_no_capabilities").contains(r#""capabilities":null"#));
     assert_eq!(read::<Me>("me_no_capabilities").capabilities, [""; 0]);
+}
+
+#[test]
+fn me_unlimited_capabilities() {
+    let unlimited = |name| read::<Me>(name).unlimited_capabilities;
+    assert_eq!(unlimited("me_console"), Some(vec!["*".into()]));
+    assert_eq!(
+        unlimited("me_limited"),
+        Some(vec!["ipam:subnets:read".into()])
+    );
+    assert_eq!(read::<Me>("me_limited").capabilities.len(), 2);
+    assert_eq!(unlimited("me_no_capabilities"), Some(vec![]));
+
+    // An older API does not send the field. That is not the same as none.
+    let parse = |json| serde_json::from_str::<Me>(json).expect(json);
+    let old = parse(r#"{"user":null,"capabilities":["*"],"auth_mode":"local"}"#);
+    assert_eq!(old.unlimited_capabilities, None);
+    let null = parse(r#"{"user":null,"capabilities":["*"],"unlimited_capabilities":null}"#);
+    assert_eq!(null.unlimited_capabilities, Some(vec![]));
 }
 
 #[test]

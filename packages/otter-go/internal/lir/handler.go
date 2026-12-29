@@ -119,19 +119,24 @@ func NewHandler(db httpx.Database) *Handler {
 	return &Handler{Q: q, Audit: q, Pool: db}
 }
 
+// Mount adds the LIR routes. Pools belong to no organization, so changing
+// one needs the capability without a scope limit; reading does not.
+//
+// COMPLIANCE MAPPING:
+// - NIST 800-53: AC-3 (Access Enforcement) — pool changes need an unlimited grant
 func (h *Handler) Mount(r chi.Router) {
 	r.Route("/lir", func(r chi.Router) {
 		r.Route("/pools", func(r chi.Router) {
 			r.With(auth.RequireCapability(capPoolsRead)).Get("/", h.listPools)
-			r.With(auth.RequireCapability(capPoolsCreate)).Post("/", h.createPool)
+			r.With(auth.RequireGlobalCapability(capPoolsCreate)).Post("/", h.createPool)
 			r.Route("/{id}", func(r chi.Router) {
 				r.With(auth.RequireCapability(capPoolsRead)).Get("/", h.getPool)
-				r.With(auth.RequireCapability(capPoolsUpdate)).Patch("/", h.updatePool)
-				r.With(auth.RequireCapability(capPoolsDelete)).Delete("/", h.deletePool)
+				r.With(auth.RequireGlobalCapability(capPoolsUpdate)).Patch("/", h.updatePool)
+				r.With(auth.RequireGlobalCapability(capPoolsDelete)).Delete("/", h.deletePool)
 				r.Route("/supernets", func(r chi.Router) {
 					r.With(auth.RequireCapability(capPoolsRead)).Get("/", h.listPoolSupernets)
-					r.With(auth.RequireCapability(capPoolsUpdate)).Post("/", h.attachPoolSupernet)
-					r.With(auth.RequireCapability(capPoolsUpdate)).Delete("/{supernet_id}", h.detachPoolSupernet)
+					r.With(auth.RequireGlobalCapability(capPoolsUpdate)).Post("/", h.attachPoolSupernet)
+					r.With(auth.RequireGlobalCapability(capPoolsUpdate)).Delete("/{supernet_id}", h.detachPoolSupernet)
 				})
 			})
 		})
