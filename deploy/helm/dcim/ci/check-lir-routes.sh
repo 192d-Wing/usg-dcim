@@ -503,8 +503,7 @@ follow_advice 'own hosts, /api to otter-go, no allowFrom' broad "$tmp/pasted.yam
 
 c4='wren.upstreams.lir leads to otter-go'
 for host in dcim-otter-go dcim-otter-go.default.svc.cluster.local api api.default.svc.cluster.local; do
-  refuse "wren.upstreams.lir names $host" -f "$peers" --namespace default \
-    --set "wren.upstreams.lir=http://$host:8000" # NOSONAR shell:S5332 in-cluster address, never called
+  refuse "wren.upstreams.lir names $host" -f "$peers" --namespace default --set "wren.upstreams.lir=http://$host:8000" # NOSONAR shell:S5332 in-cluster address, never called
   says "$c4"
 done
 
