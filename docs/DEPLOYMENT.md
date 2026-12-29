@@ -374,8 +374,10 @@ current round to finish, as in [The ARIN worker](#the-arin-worker).
    kubectl -n dcim rollout status deploy/dcim-finch
    ```
 
-   From an older version, including v0.3.0, use images from chart 0.6.0 or newer, but
-   from before this change. v0.3.0 itself has no `lir` and `wren` images.
+   From an older version, including v0.3.0, use the images of
+   [v0.6.1](https://github.com/192d-Wing/usg-dcim/releases/tag/v0.6.1), the last release
+   in which `otter-go` serves the LIR API. Its image tag is the full commit,
+   `bc18763b0ee09d3ff21378b88c705a282ae72f23`.
 2. Open `/lir/` and look at **Pools** or **My requests**. Then
    [check the route](#before-find-out-which-service-answers): `lir` must be the service
    that logs the refused call. Do not go on while it is `otter-go`.
