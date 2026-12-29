@@ -10,48 +10,23 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/go-chi/chi/v5/middleware"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
-	"github.com/usg-dcim/packages/otter-go/internal/admin"
-	"github.com/usg-dcim/packages/otter-go/internal/alerts"
-	"github.com/usg-dcim/packages/otter-go/internal/assets"
-	"github.com/usg-dcim/packages/otter-go/internal/audit"
 	"github.com/usg-dcim/packages/otter-go/internal/auth"
 	"github.com/usg-dcim/packages/otter-go/internal/authwire"
-	"github.com/usg-dcim/packages/otter-go/internal/bgp"
-	"github.com/usg-dcim/packages/otter-go/internal/cables"
 	"github.com/usg-dcim/packages/otter-go/internal/clientip"
-	"github.com/usg-dcim/packages/otter-go/internal/collectors"
-	"github.com/usg-dcim/packages/otter-go/internal/dashboards"
-	"github.com/usg-dcim/packages/otter-go/internal/dns"
 	"github.com/usg-dcim/packages/otter-go/internal/httpx"
-	"github.com/usg-dcim/packages/otter-go/internal/ingest"
-	"github.com/usg-dcim/packages/otter-go/internal/ipam"
 	"github.com/usg-dcim/packages/otter-go/internal/lir"
-	"github.com/usg-dcim/packages/otter-go/internal/locations"
-	"github.com/usg-dcim/packages/otter-go/internal/nicreg"
-	"github.com/usg-dcim/packages/otter-go/internal/notifications"
-	"github.com/usg-dcim/packages/otter-go/internal/organization"
-	"github.com/usg-dcim/packages/otter-go/internal/power"
-	"github.com/usg-dcim/packages/otter-go/internal/racks"
-	"github.com/usg-dcim/packages/otter-go/internal/regions"
-	"github.com/usg-dcim/packages/otter-go/internal/search"
-	"github.com/usg-dcim/packages/otter-go/internal/sites"
-	"github.com/usg-dcim/packages/otter-go/internal/stencils"
-	"github.com/usg-dcim/packages/otter-go/internal/telemetry"
 )
 
 const testSecret = "primary-secret-primary-secret-32"
 
-// lirRoutes is every LIR route and the capability it needs. Both
-// services must serve exactly this; when otter-go drops LIR, drop it
-// from the comparison and keep the list.
+// lirRoutes is every LIR route and the capability it needs. lir must
+// serve exactly this, and otter-go none of it.
 // unlimited marks the ones that need it without a scope limit.
 var lirRoutes = []struct {
 	method, path, capability string
@@ -140,52 +115,6 @@ func (emptyLIR) GetLirAllocation(context.Context, uuid.UUID) (dbq.GetLirAllocati
 	return dbq.GetLirAllocationRow{}, pgx.ErrNoRows
 }
 
-// otterGoRouter repeats the router cmd/otter-go builds inline in main.
-// Keep the handler list in step with it.
-func otterGoRouter(authMW func(http.Handler) http.Handler, h *lir.Handler) chi.Router {
-	r := chi.NewRouter()
-	r.Use(middleware.RequestID)
-	r.Use(defaultClientIP)
-	r.Use(middleware.Recoverer)
-	r.Use(middleware.Timeout(30 * time.Second))
-	// limitedAfter in cmd/otter-go, without the larger bulk routes.
-	limit := httpx.LimitBody(func(*http.Request) int64 { return httpx.MiB })
-	signIn := authMW
-	authMW = func(next http.Handler) http.Handler { return signIn(limit(next)) }
-	r.Route("/api/v1", func(r chi.Router) {
-		(&auth.Handler{}).Mount(r, authMW)
-		r.Group(func(r chi.Router) {
-			r.Use(authMW)
-			r.Route("/inventory", func(r chi.Router) {
-				(&sites.Handler{}).Mount(r)
-				(&regions.Handler{}).Mount(r)
-				(&locations.Handler{}).Mount(r)
-				(&racks.Handler{}).Mount(r)
-				(&assets.Handler{}).Mount(r)
-				(&cables.Handler{}).Mount(r)
-			})
-			(&ipam.Handler{}).Mount(r)
-			h.Mount(r)
-			(&power.Handler{}).Mount(r)
-			(&bgp.Handler{}).Mount(r)
-			(&dns.Handler{}).Mount(r)
-			(&audit.Handler{}).Mount(r)
-			(&alerts.Handler{}).Mount(r)
-			(&notifications.Handler{}).Mount(r)
-			(&collectors.Handler{}).Mount(r)
-			(&ingest.Handler{}).Mount(r)
-			(&organization.Handler{}).Mount(r)
-			(&nicreg.Handler{}).Mount(r)
-			(&stencils.Handler{}).Mount(r)
-			(&telemetry.Handler{}).Mount(r)
-			(&admin.Handler{}).Mount(r)
-			(&search.Handler{}).Mount(r)
-			(&dashboards.Handler{}).Mount(r)
-		})
-	})
-	return r
-}
-
 // routes lists "METHOD /path" for every route under prefix, sorted.
 func routes(t *testing.T, r chi.Router, prefix string) []string {
 	t.Helper()
@@ -266,32 +195,78 @@ func defaultClientIP(next http.Handler) http.Handler {
 	return mw(next)
 }
 
-func TestRouteSet_SameAsOtterGo(t *testing.T) {
+func TestRouteSet(t *testing.T) {
 	cleanEnv(t)
 	t.Setenv("DCIM_JWT_SECRET", testSecret)
-	mw := mustAuth(t, &fakeStore{})
-	mine := newRouter(alive, defaultClientIP, mw, &lir.Handler{})
-	want := wantRoutes()
-	if got := routes(t, mine, "/api/"); !slices.Equal(got, want) {
+	r := newRouter(alive, defaultClientIP, mustAuth(t, &fakeStore{}), &lir.Handler{})
+	want := append(wantRoutes(), "GET /healthz", "GET /readyz")
+	slices.Sort(want)
+	if got := routes(t, r, ""); !slices.Equal(got, want) {
 		t.Errorf("lir serves:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
-	}
-	if got := routes(t, otterGoRouter(mw, &lir.Handler{}), "/api/v1/lir"); !slices.Equal(got, want) {
-		t.Errorf("otter-go serves:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
-	}
-	if got := routes(t, mine, ""); len(got) != len(want)+2 {
-		t.Errorf("unexpected routes besides /healthz and /readyz: %v", got)
 	}
 }
 
-// Sends the same requests to both routers and compares the answers.
-func TestResponses_SameAsOtterGo(t *testing.T) {
+// answer is a status and the exact body, without the final newline.
+type answer struct {
+	code int
+	body string
+}
+
+// detail is an error answer.
+func detail(code int, msg string) answer { return answer{code, `{"detail":"` + msg + `"}`} }
+
+func check(t *testing.T, name string, rec *httptest.ResponseRecorder, want answer, contentType string) {
+	t.Helper()
+	got := answer{rec.Code, strings.TrimSuffix(rec.Body.String(), "\n")}
+	if ct := rec.Header().Get("Content-Type"); got != want || ct != contentType {
+		t.Errorf("%s: %d %q %s, want %d %q %s", name, got.code, ct, got.body, want.code, contentType, want.body)
+	}
+}
+
+// Pins what every route answers, on a database without LIR rows. The
+// values are those otter-go gave while it still served these routes.
+func TestResponses(t *testing.T) {
 	cleanEnv(t)
 	t.Setenv("DCIM_JWT_SECRET", testSecret)
 	store := &fakeStore{}
-	mw := mustAuth(t, store)
-	h := &lir.Handler{Q: emptyLIR{}}
-	mine, otter := newRouter(alive, defaultClientIP, mw, h), otterGoRouter(mw, h)
+	r := newRouter(alive, defaultClientIP, mustAuth(t, store), &lir.Handler{Q: emptyLIR{}})
 	token, mappedToken := bearer(t, uuid.New()), bearer(t, uuid.New(), "idp-role")
+
+	const json = "application/json"
+	var (
+		emptyList    = answer{200, `{"items":[],"total":0,"limit":50,"offset":0}`}
+		badBody      = detail(400, "bad request body")
+		noPool       = detail(404, "lir pool not found")
+		noSupernet   = detail(404, "supernet not found")
+		noRequest    = detail(404, "lir request not found")
+		noAllocation = detail(404, "lir allocation not found")
+		noCredential = detail(401, "missing bearer token")
+		badToken     = detail(401, "invalid bearer token")
+		collector    = detail(403, "collector tokens can only send this collector's heartbeat and telemetry")
+		tooLarge     = detail(413, "request body is larger than 1 MiB")
+	)
+	// With the capability: no body, a malformed one, and {"reason":"x"}.
+	answers := map[string][3]answer{
+		"GET /pools":                                 {emptyList, emptyList, emptyList},
+		"POST /pools":                                {badBody, badBody, detail(422, "name and slug are required")},
+		"GET /pools/{id}":                            {noPool, noPool, noPool},
+		"PATCH /pools/{id}":                          {badBody, badBody, noPool},
+		"DELETE /pools/{id}":                         {noPool, noPool, noPool},
+		"GET /pools/{id}/supernets":                  {noPool, noPool, noPool},
+		"POST /pools/{id}/supernets":                 {noPool, noPool, noPool},
+		"DELETE /pools/{id}/supernets/{supernet_id}": {noSupernet, noSupernet, noSupernet},
+		"GET /requests":                              {emptyList, emptyList, emptyList},
+		"POST /requests":                             {badBody, badBody, detail(422, "justification is required")},
+		"GET /requests/{id}":                         {noRequest, noRequest, noRequest},
+		"POST /requests/{id}/cancel":                 {noRequest, noRequest, noRequest},
+		"POST /requests/{id}/approve":                {noRequest, badBody, noRequest},
+		"POST /requests/{id}/reject":                 {badBody, badBody, noRequest},
+		"GET /allocations":                           {emptyList, emptyList, emptyList},
+		"GET /allocations/{id}":                      {noAllocation, noAllocation, noAllocation},
+		"POST /allocations/{id}/arin/retry":          {noAllocation, noAllocation, noAllocation},
+		"POST /allocations/{id}/return-request":      {badBody, badBody, noAllocation},
+		"POST /allocations/{id}/return-confirm":      {noAllocation, badBody, noAllocation},
+	}
 
 	var others []string // every capability, to drop one at a time
 	for _, rt := range lirRoutes {
@@ -300,38 +275,39 @@ func TestResponses_SameAsOtterGo(t *testing.T) {
 		}
 	}
 	for _, rt := range lirRoutes {
-		path := "/api/v1/lir" + rt.path
-		path = strings.NewReplacer("{id}", uuid.NewString(), "{supernet_id}", uuid.NewString()).Replace(path)
+		route := rt.method + " " + rt.path
+		allowed, ok := answers[route]
+		if !ok {
+			t.Errorf("no answers listed for %s", route)
+			continue
+		}
+		path := "/api/v1/lir" + strings.NewReplacer("{id}", uuid.NewString(), "{supernet_id}", uuid.NewString()).Replace(rt.path)
 		without := slices.DeleteFunc(slices.Clone(others), func(c string) bool { return c == rt.capability })
+		missing := answer{403, `{"detail":{"error":{"code":"missing_capability","message":"` + rt.capability + `"}}}`}
 		for _, tc := range []struct {
 			name, authorization, body string
 			caps                      []string
-			want                      int // 0: anything but 401, 403 and 5xx
+			want                      answer
 		}{
-			{"no credential", "", "", nil, 401},
-			{"bad token", "Bearer nope", "", nil, 401},
-			{"collector token", "Bearer enroll_x", "", nil, 403},
-			{"every other capability", token, "", without, 403},
-			{"only this capability", token, "", []string{rt.capability}, 0},
-			{"malformed body", token, "{", []string{rt.capability}, 0},
-			{"valid body", token, `{"reason":"x"}`, []string{rt.capability}, 0},
-			{"oversized body", token, strings.Repeat(" ", httpx.MiB+1), []string{rt.capability}, 413},
-			{"oversized body, no credential", "", strings.Repeat(" ", httpx.MiB+1), nil, 401},
+			{"no credential", "", "", nil, noCredential},
+			{"bad token", "Bearer nope", "", nil, badToken},
+			{"collector token", "Bearer enroll_x", "", nil, collector},
+			{"every other capability", token, "", without, missing},
+			{"only this capability", token, "", []string{rt.capability}, allowed[0]},
+			{"malformed body", token, "{", []string{rt.capability}, allowed[1]},
+			{"valid body", token, `{"reason":"x"}`, []string{rt.capability}, allowed[2]},
+			{"oversized body", token, strings.Repeat(" ", httpx.MiB+1), []string{rt.capability}, tooLarge},
+			{"oversized body, no credential", "", strings.Repeat(" ", httpx.MiB+1), nil, noCredential},
 		} {
 			store.caps = tc.caps
-			a, b := send(mine, rt.method, path, tc.authorization, tc.body), send(otter, rt.method, path, tc.authorization, tc.body)
-			if a.Code != b.Code || a.Body.String() != b.Body.String() || a.Header().Get("Content-Type") != b.Header().Get("Content-Type") {
-				t.Errorf("%s %s, %s: lir %d %q, otter-go %d %q", rt.method, rt.path, tc.name, a.Code, a.Body, b.Code, b.Body)
-			}
-			switch {
-			case tc.want != 0 && a.Code != tc.want:
-				t.Errorf("%s %s, %s: %d, want %d", rt.method, rt.path, tc.name, a.Code, tc.want)
-			case tc.want == 0 && (a.Code == 401 || a.Code == 403 || a.Code >= 500):
-				t.Errorf("%s %s, %s: %d %s", rt.method, rt.path, tc.name, a.Code, a.Body)
-			}
+			check(t, route+", "+tc.name, send(r, rt.method, path, tc.authorization, tc.body), tc.want, json)
 		}
 
 		// Limited to one organization, through a direct or a mapped role.
+		limited := allowed[2]
+		if rt.unlimited {
+			limited = detail(403, rt.capability+" is limited by scope; this change needs it without a limit")
+		}
 		dim, org := "organization", uuid.NewString()
 		for name, s := range map[string]struct {
 			token string
@@ -343,26 +319,26 @@ func TestResponses_SameAsOtterGo(t *testing.T) {
 				mapped: []dbq.GetIdpRoleScopedCapabilitiesRow{{Code: rt.capability, ScopeType: dim, TargetID: org}}}},
 		} {
 			*store = s.store
-			a, b := send(mine, rt.method, path, s.token, `{"reason":"x"}`), send(otter, rt.method, path, s.token, `{"reason":"x"}`)
-			if a.Code != b.Code || a.Body.String() != b.Body.String() {
-				t.Errorf("%s %s, limited %s: lir %d %q, otter-go %d %q", rt.method, rt.path, name, a.Code, a.Body, b.Code, b.Body)
-			}
-			if refused := a.Code == 403; refused != rt.unlimited || a.Code == 401 || a.Code >= 500 {
-				t.Errorf("%s %s, limited %s: %d %s, want 403 = %v", rt.method, rt.path, name, a.Code, a.Body, rt.unlimited)
-			}
+			check(t, route+", limited "+name, send(r, rt.method, path, s.token, `{"reason":"x"}`), limited, json)
 		}
 		*store = fakeStore{}
 	}
 
 	store.caps = []string{"*"}
-	for _, rt := range []struct{ method, path string }{
-		{"GET", "/api/v1/lir"}, {"GET", "/api/v1/lir/nope"}, {"PUT", "/api/v1/lir/pools"},
-		{"GET", "/api/v1/lir/pools/"}, {"GET", "/api/v1/lir/pools/not-a-uuid"}, {"GET", "/api/v1/lir/pools?limit=9999&offset=-1"},
+	noRoute := answer{404, "404 page not found"}
+	for _, tc := range []struct {
+		method, path string
+		want         answer
+		contentType  string
+	}{
+		{"GET", "/api/v1/lir", noRoute, "text/plain; charset=utf-8"},
+		{"GET", "/api/v1/lir/nope", noRoute, "text/plain; charset=utf-8"},
+		{"PUT", "/api/v1/lir/pools", answer{405, ""}, ""},
+		{"GET", "/api/v1/lir/pools/", emptyList, json},
+		{"GET", "/api/v1/lir/pools/not-a-uuid", detail(400, "id is not a uuid"), json},
+		{"GET", "/api/v1/lir/pools?limit=9999&offset=-1", answer{200, `{"items":[],"total":0,"limit":500,"offset":0}`}, json},
 	} {
-		a, b := send(mine, rt.method, rt.path, token, ""), send(otter, rt.method, rt.path, token, "")
-		if a.Code != b.Code || a.Body.String() != b.Body.String() {
-			t.Errorf("%s %s: lir %d %q, otter-go %d %q", rt.method, rt.path, a.Code, a.Body, b.Code, b.Body)
-		}
+		check(t, tc.method+" "+tc.path, send(r, tc.method, tc.path, token, ""), tc.want, tc.contentType)
 	}
 }
 

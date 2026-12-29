@@ -25,7 +25,8 @@ DCIM_JWT_SECRET=local-dev-only \
 go run ./cmd/otter-go        # http://localhost:8000
 ```
 
-Run `make finch` from the repository root for the frontend.
+Run `make finch` from the repository root for the frontend. LIR needs two more
+processes; see [The LIR app](dev/getting-started.md#the-lir-app).
 
 > [!NOTE]
 > To run the API and frontend in containers instead, use the `app` profile. It
@@ -300,12 +301,216 @@ See `deploy/helm/dcim/values.yaml` for the full surface.
 
 | Chart version | Note |
 |---|---|
+| 0.7.0; **newer images also affect older charts** | [Only `lir` serves the LIR API](#upgrading-to-chart-070-only-lir-serves-the-lir-api) |
 | 0.6.1, and later images for 0.6.0 | [Limited users see only their organizations and cannot change pools](#upgrading-to-chart-061-limited-users-see-only-their-organizations) |
 | 0.6.1, and later images for 0.6.0 | [Role assignments need a valid target](#upgrading-role-assignments-need-a-valid-target) |
 | 0.6.0 | [LIR has its own service and web app](#upgrading-to-chart-060-lir-has-its-own-service-and-web-app) |
 | 0.5.0 | [Source addresses and API answers](#upgrading-to-chart-050-source-addresses-and-api-answers) |
 | 0.5.0, and later images for 0.4.0 | [Limited administrators can no longer change admin records](#upgrading-limited-administrators-can-no-longer-change-admin-records) |
 | 0.4.0, and later images for 0.3.0 | [Scoped role mappings now apply](#upgrading-scoped-role-mappings-now-apply) |
+
+### Upgrading to chart 0.7.0: only `lir` serves the LIR API
+
+> [!WARNING]
+> **Upgrade the chart first and the images second.** They have separate versions, and
+> `global.image.tag` chooses the images. New images under chart 0.6.1 or older lose the
+> LIR API wherever its calls go to `otter-go`, also through finch, and no check of the
+> chart warns you. With the tag `latest`, a new pod can already pull the new images: set
+> a fixed tag from before this change first.
+
+`otter-go` no longer serves `/api/v1/lir`; it answers `404 page not found` there. There
+is no schema change, and roles, sign-in and the LIR app stay the same. The chart refuses
+to render if it sees that its values would lose the LIR API, and then nothing changes
+on the cluster.
+
+No site has run this version yet. The upgrade from 0.6.1, the way back and a refusal were
+tried on a single-node k3s test cluster with Traefik and network policies on, but not
+with ingress-nginx, in console mode or from an older chart.
+
+Expect about 2 seconds of failed calls through finch in every Helm upgrade, also in each
+of the two steps below. This is not new: finch has no readiness probe yet.
+
+Find your case:
+
+| Your installation | What happens | What to do |
+|---|---|---|
+| Default `ingress.hosts`, `allowFrom` set | Works | Nothing |
+| Default `ingress.hosts`, network policies on, no `allowFrom` | Refused, as since 0.6.0 | [Set `allowFrom`](#name-the-ingress-controller) |
+| Your own `ingress.hosts`, `/api/v1/lir` leads to `lir` | Works | Nothing |
+| Your own `ingress.hosts`, any LIR route leads to `otter-go`, also through a wider path such as `/api` | Refused: "ingress.hosts sends /api/v1/lir to otter-go" | Change the lines as the message says; see [Your own ingress paths](#your-own-ingress-paths) |
+| Your own `ingress.hosts`, only `/` to `finch` | Works: finch now passes the LIR API to `lir`. No `allowFrom` needed | Nothing |
+| A path to `otter-go` that is not a valid Go regular expression, such as one with `(?!...)` | **Not refused.** After the upgrade, Helm prints a warning that names the path | [Check the route](#check-routes-that-the-chart-does-not-see) |
+| Such a path to `lir` or finch, beside a path like `/api` to `otter-go` | Refused, even if LIR works there, because the chart cannot read the path | Add the line that the message names |
+| `ingress.enabled=false`, or a proxy of your own | **The chart does not see your routes.** One that leads to `otter-go` or the Service `api` gives 404 | [Check the route](#check-routes-that-the-chart-does-not-see) |
+| `lir.enabled=false`, LIR in use | Refused: "lir.enabled is false" | Set `lir.enabled=true`, and make sure the `dcim-lir` image can be pulled |
+| `lir.enabled=false`, LIR not in use | Refused: "lir.enabled is false" | [Set `noLIR`](#installations-without-lir) |
+| `lir` runs in another Helm release | Refused: "lir.enabled is false" | [Set `noLIR` and route to that release](#lir-in-another-helm-release) |
+| `wren.upstreams.lir` names `otter-go` or `api` | Refused: "wren.upstreams.lir leads to otter-go" | Leave it empty |
+| Scripts that call `<release>-otter-go` or `api` directly | 404 for `/api/v1/lir` | [Change the address](#scripts-that-call-otter-go-directly) |
+| DCIM runs inside usg-ops-console | The LIR tool works as before. API clients that use `/t/dcim/api/v1/lir` get 404 | Give these clients another address, such as the DCIM one |
+| Chart older than 0.6.0 | Mostly refused. `lir` and `wren` may start for the first time | Read the [notes for 0.6.0](#upgrading-to-chart-060-lir-has-its-own-service-and-web-app) too, then use the two steps below |
+| Compose or raw manifests | Since the version with chart 0.6.0, finch there sends the LIR API to `lir` | Upgrade all images together. From an older version, LIR can give 404 or 502 until everything is replaced |
+
+Use `-f` with your values file, not `--reuse-values`: that keeps the old chart's default
+paths, which can lead to `otter-go`.
+
+#### Upgrade in two steps
+
+Step 1 moves all LIR calls to `lir` while `otter-go` can still answer them. Step 2 then
+removes LIR from `otter-go`. In a single upgrade, new `otter-go` pods can run beside old
+finch pods or ingress rules, and LIR calls can get 404 until those are replaced. Nothing
+is saved then; the user repeats the action.
+
+If the ARIN worker is on, set `arin.regrws.enabled` to `false` first and wait for the
+current round to finish, as in [The ARIN worker](#the-arin-worker).
+
+1. Upgrade to chart 0.7.0 with **the images you run now**, if they are from chart 0.6.0
+   or newer:
+
+   ```bash
+   helm upgrade dcim deploy/helm/dcim -n dcim -f my-values.yaml \
+     --set global.image.tag=<current tag>
+   kubectl -n dcim rollout status deploy/dcim-lir
+   kubectl -n dcim rollout status deploy/dcim-finch
+   ```
+
+   From an older version, including v0.3.0, use the images of
+   [v0.6.1](https://github.com/192d-Wing/usg-dcim/releases/tag/v0.6.1), the last release
+   in which `otter-go` serves the LIR API. Its image tag is the full commit,
+   `bc18763b0ee09d3ff21378b88c705a282ae72f23`.
+2. Open `/lir/` and look at **Pools** or **My requests**. Then
+   [check the route](#before-find-out-which-service-answers): `lir` must be the service
+   that logs the refused call. Do not go on while it is `otter-go`.
+3. Upgrade again with the new tag, and make the
+   [check for afterwards](#after-check-that-lir-answers):
+
+   ```bash
+   helm upgrade dcim deploy/helm/dcim -n dcim -f my-values.yaml \
+     --set global.image.tag=<new tag>
+   kubectl -n dcim rollout status deploy/dcim-otter-go
+   ```
+
+   Put the new tag into your values file too.
+4. If you turned the ARIN worker off, set `arin.regrws.enabled` to `true` again.
+
+#### Check routes that the chart does not see
+
+Do this for every address that users or scripts use for LIR, and for paths that the chart
+warns about. If such a path covers only some LIR calls, test one of those.
+
+##### Before: find out which service answers
+
+This needs images from chart 0.5.0 or newer, and a token whose user may create LIR pools
+without a scope. The call tries to create a pool with a name that is one character too
+long. The answer is 422, and nothing is saved:
+
+```bash
+curl -i https://<address>/api/v1/lir/pools \
+  -H "Authorization: Bearer <token>" -H "Content-Type: application/json" \
+  -d "{\"name\":\"$(printf '%0129d' 0)\",\"slug\":\"route-check\",\"ip_family\":4,\"min_prefix_length\":25,\"max_prefix_length\":30}"
+for name in lir otter-go; do
+  echo "== $name"
+  kubectl -n dcim logs -l app.kubernetes.io/name=$name --since=5m --tail=-1 | grep request_failed
+done
+```
+
+The service that logs `request_failed` with the route `/api/v1/lir/pools` is the one that
+your route leads to. If it is `otter-go`, send `/api/v1/lir` to `<release>-lir`, port 8000,
+or to finch. A route straight to `lir` also needs
+[`allowFrom`](#name-the-ingress-controller) if network policies are on.
+
+##### After: check that `lir` answers
+
+Call the address without signing in:
+
+```bash
+curl -i https://<address>/api/v1/lir/pools
+```
+
+| Answer | Meaning |
+|---|---|
+| 401 | Right |
+| 404 with the text `404 page not found` | The route still leads to `otter-go` |
+| 502, 503 or 504 | `lir` is not ready, or a network policy blocks the way to it |
+
+This says nothing while old images run: the old `otter-go` also answers 401.
+
+#### Installations without LIR
+
+The chart cannot tell whether `lir.enabled=false` means that LIR is not used, or that
+`otter-go` served it. Look first whether there is LIR data:
+
+```sql
+SELECT (SELECT count(*) FROM lir_pools) AS pools,
+       (SELECT count(*) FROM lir_requests) AS requests,
+       (SELECT count(*) FROM lir_allocations) AS allocations;
+```
+
+Any number above 0 means that LIR was used here. Ask its users before you go on. If
+nobody needs it, set:
+
+```yaml
+noLIR: true
+lir:
+  enabled: false
+wren:
+  enabled: false
+```
+
+The chart then leaves out the ingress paths to `lir` and `wren`, so you can keep the
+default `ingress.hosts`. It refuses `noLIR` while `lir`, `wren` or `lir.worker` is
+enabled. Data in the database stays.
+
+#### LIR in another Helm release
+
+The chart does not see other releases. If `lir` runs in one of its own:
+
+1. In the release with `otter-go`, set `noLIR` as above, with `wren` off too. `wren`
+   must then also run in the other release. The notes that Helm prints say that this
+   installation has no LIR; they mean this release.
+2. Send `/api/v1/lir` and `/lir` to the Services of the other release, with the
+   ingress of that release or one of your own. The chart leads only to Services of its own
+   release, and finch here no longer passes these paths on. If `otter-go` is off in the
+   other release, its `ingress.hosts` must not name `otter-go`, as the default does.
+3. In the other release, set `allowFrom` for `lir` and `wren` if network policies are on.
+4. [Check the route](#check-routes-that-the-chart-does-not-see) before and after.
+
+#### Scripts that call `otter-go` directly
+
+Scripts and proxies inside the cluster that call `/api/v1/lir` on `<release>-otter-go` or
+on the Service `api` must call `<release>-lir`, port 8000, instead. The credentials stay
+the same. If network policies are on, add their pods to `lir.allowFrom`. Everything
+else, including `/api/v1/organizations`, stays on `otter-go`.
+
+#### Going back to chart 0.6.1 or older
+
+**Go back with the images first and the chart second.** In the wrong order, the old chart
+runs with the new images, and LIR gives 404 wherever its calls go to `otter-go`. This
+lasts until the old images are back.
+
+1. If the ARIN worker is on, turn it off as in [Rolling back](#rolling-back).
+2. Go back to the old images and keep chart 0.7.0. After an upgrade in two steps, this is
+   the revision of step 1:
+
+   ```bash
+   helm history -n dcim dcim
+   helm rollback -n dcim dcim <revision of step 1>
+   kubectl -n dcim rollout status deploy/dcim-otter-go
+   ```
+
+   After an upgrade in one step, run `helm upgrade` with chart 0.7.0 and the old tag
+   instead. The old images must be from chart 0.6.0 or newer.
+3. Go back to the last revision before chart 0.7.0:
+   `helm rollback -n dcim dcim <revision>`.
+
+If you go straight to the old revision, LIR calls can get 404 until all pods are
+replaced. On the test cluster, with LIR reached through finch, this took about 20 seconds
+each time. With the images first there were no 404s, only about 2 seconds of other errors
+in each step. A rollback brings back old images only if each release had its own tag. If
+both used `latest`, you get the old chart with the new images, as in the wrong order: set
+the old tag with `helm upgrade`.
+
+There is no schema change to undo, and data entered with the new version stays.
 
 ### Upgrading to chart 0.6.1: limited users see only their organizations
 
@@ -617,11 +822,11 @@ service. There is no schema change. Find your case:
 |---|---|---|
 | Default `ingress.hosts`, `networkPolicy.enabled` is true | The chart refuses to render until it knows your ingress controller. Nothing changes on the cluster | [Set `allowFrom`](#name-the-ingress-controller) |
 | `wren.enabled=false` | **Users have no LIR screens.** The API still works | Set `wren.enabled=true`, and make sure the `dcim-wren` image can be pulled |
-| Default `ingress.hosts`, `lir` or `wren` disabled | The chart refuses to render | Enable it, or [change the paths](#your-own-ingress-paths) |
-| Your own `ingress.hosts` | Works without a change: finch passes `/lir` on to `wren`, and `otter-go` still serves the LIR API | [Change the paths](#your-own-ingress-paths) before the release that removes LIR from `otter-go` |
+| Default `ingress.hosts`, `lir` or `wren` disabled | The chart refuses to render | Enable it. To leave one out, see [Your own ingress paths](#your-own-ingress-paths) |
+| Your own `ingress.hosts` | Works without a change in 0.6.0 and 0.6.1: finch passes `/lir` on to `wren` | [Change the paths](#your-own-ingress-paths). Chart 0.7.0 refuses paths that send the LIR API to `otter-go` |
 | `ingress.enabled=false` | The chart does not know your routes. `/lir` works if your route leads to finch | Send `/api/v1/lir` to `<release>-lir` and `/lir` to `<release>-wren`, port 8000, and [set `allowFrom`](#name-the-ingress-controller). Never send `/t/lir` there |
 | DCIM runs inside usg-ops-console | **finch there has no LIR screens.** Its "Open LIR" button opens the console tool `lir`, and does nothing until the console has one | Before you upgrade, read [LIR in the console](#lir-in-the-console) |
-| Chart older than 0.4.0 | `lir` and `wren` start for the first time. LIR gives 502 or 503 until they are ready | Upgrade to 0.4.0 or 0.5.0 first |
+| Chart older than 0.4.0 | `lir` and `wren` start for the first time. LIR gives 502 or 503 until they are ready | Upgrade to 0.4.0 or 0.5.0 first. If you go to 0.7.0, use [its two steps](#upgrade-in-two-steps) instead |
 
 Also read the [notes for 0.5.0](#upgrading-to-chart-050-source-addresses-and-api-answers)
 if you skip that version: they cover sites behind two proxies and changed answers of
@@ -633,8 +838,9 @@ upgrade may need a reload.
 
 #### Name the ingress controller
 
-With network policies on, only the peers you name can reach `lir` and `wren`. Set
-the namespace your ingress controller runs in:
+With network policies on, `lir` and `wren` accept direct connections only from this
+release's own pods that need them and from the peers you name. Set the namespace your
+ingress controller runs in:
 
 ```yaml
 lir:
@@ -651,23 +857,33 @@ wren:
   it. A second block replaces the first, with all its settings.
 - If you do not know the namespace, use `- namespaceSelector: {}`. It admits every
   pod in the cluster, as the policy of `otter-go` does.
+- `allowFrom` limits direct connections only. finch accepts every pod in the cluster and
+  passes LIR calls on, since chart 0.7.0 also those of the API. `lir` checks the
+  credentials and rights of every call.
 - The chart checks only that a peer is named, not that it is the right one. With a
   wrong namespace, LIR does not answer.
 
 #### Your own ingress paths
 
 Helm replaces lists, so if you set `ingress.hosts`, you do not get new default paths.
-A later release removes LIR from `otter-go`; `/api/v1/lir` then gives 404 there.
-Before that upgrade, change these two lines and set `allowFrom` as above:
+Only `lir` serves the LIR API since chart 0.7.0. If a host sends `/api` to `otter-go`, it
+also needs these two lines, in place of older ones for the same paths, and `allowFrom` as
+above:
 
 ```yaml
         - { path: /api/v1/lir, pathType: Prefix, backend: lir }
         - { path: /lir,        pathType: Prefix, backend: wren }
 ```
 
-If you use the default paths and want to disable `lir` or `wren`, copy the whole
-`ingress.hosts` list from the chart's `values.yaml` first. Then send `/api/v1/lir` to
-`otter-go` if `lir` is off, and remove `/lir` if `wren` is off.
+If a longer regular expression leads to `otter-go`, such as `/api(/|$)(.*)`, the first line
+is not enough. Use the one that the chart prints when it refuses. It assumes that the
+longest path wins, as in ingress-nginx; another controller may need another line.
+
+A host that sends everything to finch needs neither line: finch passes both paths on.
+
+To disable only `wren`, copy the whole `ingress.hosts` list from the chart's
+`values.yaml` and remove `/lir`. Without `lir` there is no LIR API; to run without LIR,
+set [`noLIR`](#installations-without-lir).
 
 #### LIR in the console
 
@@ -798,19 +1014,22 @@ LIR app does not check for a change of user.
 
 `lir` serves the LIR API, and `wren` the LIR web app at `/lir/`. The default ingress
 sends `/api/v1/lir` to `lir` and `/lir` to `wren`. Where `/lir` leads to finch
-instead, finch passes it on to `wren`. `otter-go` still serves the LIR API as well,
-for installations whose own paths lead there; a later release removes it. See
+instead, finch passes it on to `wren`, and the LIR API to `lir`. No other service has
+the LIR API; [chart 0.7.0](#upgrading-to-chart-070-only-lir-serves-the-lir-api) removed it
+from `otter-go`. See
 [ARCHITECTURE.md](ARCHITECTURE.md#lir-service-and-web-app).
 
 Both are on by default, so the images `dcim-lir` and `dcim-wren` must be in your
-registry under the tag you deploy. **Without `wren` there are no LIR screens.** To
-leave one out, see [Your own ingress paths](#your-own-ingress-paths).
+registry under the tag you deploy. **Without `lir` there is no LIR API, and without `wren` there
+are no LIR screens.** To leave out both, set [`noLIR`](#installations-without-lir); to
+leave out only `wren`, see [Your own ingress paths](#your-own-ingress-paths).
 
 | Value | Default | Meaning |
 |---|---|---|
+| `noLIR` | `false` | This installation does not use LIR. Needs `lir`, `wren` and `lir.worker` off; see [Installations without LIR](#installations-without-lir) |
 | `lir.postgresql.dsn`, `lir.postgresql.existingSecret` | empty | Database login for `lir`. Empty uses `global.postgresql.dsn` |
 | `lir.postgresql.maxConns` | 5 | Connections per pod for requests; the readiness check uses one more |
-| `lir.allowFrom`, `wren.allowFrom` | `[]` | NetworkPolicy peers that may connect. `lir` always accepts `wren`, and `wren` this release's finch. **Required** for an ingress path to `lir` or `wren` while network policies are on; see [Name the ingress controller](#name-the-ingress-controller) |
+| `lir.allowFrom`, `wren.allowFrom` | `[]` | NetworkPolicy peers that may connect directly. `lir` always accepts this release's `wren` and finch, and `wren` its finch. finch accepts every pod in the cluster, so this does not limit who can reach them through finch. **Required** for an ingress path to `lir` or `wren` while network policies are on; see [Name the ingress controller](#name-the-ingress-controller) |
 | `lir.worker.*` | off | See [The ARIN worker](#the-arin-worker) |
 | `global.config.trustedProxies` | `[]` | Which proxies may name the source address, for `otter-go` and `lir` together. See [above](#sites-behind-two-proxies-check-the-source-address) |
 | `global.config.console.*` | mode `standalone` | Sign-in through usg-ops-console, for `otter-go` and `lir` together |

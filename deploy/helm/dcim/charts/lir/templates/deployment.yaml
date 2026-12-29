@@ -2,7 +2,7 @@
 {{- /* Without a session key the lir binary exits at start. It never gets
 otter-go's insecureAuthStub, which grants every right to every request. */ -}}
 {{- if and (not .Values.global.config.jwtSecret) (ne ((.Values.global.config.console | default dict).mode | default "standalone") "console") }}
-{{- fail "lir needs global.config.jwtSecret. Set it, or set lir.enabled=false and send /api/v1/lir to `backend: otter-go` in ingress.hosts (otter-go.insecureAuthStub does not apply to lir)" }}
+{{- fail "lir needs global.config.jwtSecret. Set it (otter-go.insecureAuthStub does not apply to lir). If this installation does not use LIR, set noLIR=true, lir.enabled=false and wren.enabled=false instead" }}
 {{- end }}
 apiVersion: apps/v1
 kind: Deployment

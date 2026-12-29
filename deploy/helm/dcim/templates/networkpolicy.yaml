@@ -109,6 +109,13 @@ spec:
             matchLabels:
               app.kubernetes.io/name: wren
               app.kubernetes.io/instance: {{ .Release.Name }}
+        {{- if (.Values.finch).enabled }}
+        # finch passes /api/v1/lir on (see finch-locations.yaml).
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: finch
+              app.kubernetes.io/instance: {{ .Release.Name }}
+        {{- end }}
         {{- with .Values.lir.allowFrom }}
         {{- toYaml . | nindent 8 }}
         {{- end }}

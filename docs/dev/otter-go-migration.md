@@ -111,7 +111,7 @@ authoritative record.
 | Search (`/api/v1/search`) | #187 | 4 result buckets + IP-parse bulk enrichment |
 | Dashboards (`/api/v1/dashboards/*`) | #188 → #194 | 9 endpoints, 3 service helpers (capacity/powerchain/forecast) |
 | Inventory (`/api/v1/inventory/*`) | #195, #197, #198, #199 | sites/regions/buildings/rooms/rows/racks/assets/cables; PATCH+DELETE for locations; per-region ABAC |
-| LIR (`/api/v1/lir`) | #175 | Go-canonical from day one; since chart 0.6.0 the default ingress sends it to `lir` |
+| LIR (`/api/v1/lir`) | #175 | Go-canonical from day one; only the `lir` service serves it since chart 0.7.0 |
 | IPAM `/move` | #175 | nginx regex ingress |
 
 ### Cutover queue — small route-level gaps (1–3 PRs each)

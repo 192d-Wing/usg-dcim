@@ -26,10 +26,8 @@ read.
 | IPAM move endpoint (bridge) | [`packages/otter-go/internal/ipam/move.go`](../packages/otter-go/internal/ipam/move.go) |
 | Web app (tenant + NIC) | [`packages/wren/`](../packages/wren/) |
 
-By default the `lir` service serves `/api/v1/lir`, and wren the screens at
-`/lir/`. `otter-go` runs the same handlers on the same database, for
-installations whose own ingress paths still lead there. A later release
-removes LIR from `otter-go`. See
+The `lir` service serves `/api/v1/lir`, and wren the screens at `/lir/`.
+`otter-go` has had no LIR API since chart 0.7.0. See
 [LIR service and web app](DEPLOYMENT.md#lir-service-and-web-app).
 
 ## Concepts
@@ -330,8 +328,8 @@ deploys it as its own Deployment, **off by default**
 ## Local dev
 
 Set up the database, first administrator and API as described in
-[DEPLOYMENT.md](DEPLOYMENT.md#local-development), and start the
-[LIR app](dev/getting-started.md#the-lir-app).
+[DEPLOYMENT.md](DEPLOYMENT.md#local-development), and start the LIR service and
+the [LIR app](dev/getting-started.md#the-lir-app).
 
 There is no sample LIR data. To try the flow, create these in DCIM:
 

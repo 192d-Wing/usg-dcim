@@ -34,7 +34,6 @@ import (
 	"github.com/usg-dcim/packages/otter-go/internal/httpx"
 	"github.com/usg-dcim/packages/otter-go/internal/ingest"
 	"github.com/usg-dcim/packages/otter-go/internal/ipam"
-	"github.com/usg-dcim/packages/otter-go/internal/lir"
 	"github.com/usg-dcim/packages/otter-go/internal/locations"
 	"github.com/usg-dcim/packages/otter-go/internal/nicreg"
 	"github.com/usg-dcim/packages/otter-go/internal/notifications"
@@ -82,7 +81,6 @@ func main() {
 	ah := &assets.Handler{Q: q, Audit: q, Pool: db}
 	ch := &cables.Handler{Q: q, Audit: q}
 	ih := &ipam.Handler{Q: q, Audit: q}
-	lih := lir.NewHandler(db)
 	ph := &power.Handler{Q: q, Audit: q}
 	// Pool is wired so rotateTcpAoKeyChain wraps its insert loop in a
 	// single pgx.Tx (PR #206): partial failure rolls back atomically
@@ -234,7 +232,6 @@ func main() {
 				ch.Mount(r)
 			})
 			ih.Mount(r)
-			lih.Mount(r)
 			ph.Mount(r)
 			bh.Mount(r)
 			dh.Mount(r)

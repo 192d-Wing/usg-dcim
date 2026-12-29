@@ -13,9 +13,7 @@
 | [AUDIT_LOGGING.md](AUDIT_LOGGING.md) | What is audited, record format, known gaps |
 | [POAM.md](POAM.md) | Open gaps and proposed fixes |
 
-They describe the state after the second of three LIR releases, with the
-organization limits of chart 0.6.1: by default, users reach LIR through `lir` and `wren`. `otter-go` still serves the LIR API with the
-same code, for installations whose own ingress paths lead there. The third
-release removes it.
+They describe the state of chart 0.7.0 with images built from the same source: only `lir`
+serves the LIR API, and `wren` the LIR screens. `otter-go` no longer has LIR routes.
 
 Not written yet: telemetry and audit data retention.

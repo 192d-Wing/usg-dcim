@@ -1,5 +1,5 @@
 // Command lir serves /api/v1/lir, the Local Internet Registry API, on
-// the database otter-go uses.
+// the database otter-go uses. No other command serves it.
 //
 // It only verifies credentials: sign-in, refresh and logout stay in
 // otter-go. It never runs migrations (cmd/otter-go-migrate) or talks to

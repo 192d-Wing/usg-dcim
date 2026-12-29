@@ -94,7 +94,7 @@ func TestBodyLimit(t *testing.T) {
 		{"POST", "/api/v1/dns/zones/" + id, small},
 		{"POST", "/api/v1/ipam/dhcp/scopes/" + id + "/push", small},
 		{"PATCH", "/api/v1/ipam/dhcp/servers/" + id, small},
-		{"POST", "/api/v1/lir/requests", small},
+		{"POST", "/api/v1/organizations", small},
 		{"POST", "/api/v1/auth/tokens", small},
 	} {
 		tooLarge := `{"detail":"request body is larger than 1 MiB"}`

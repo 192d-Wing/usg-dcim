@@ -13,7 +13,7 @@ service:
   port: 8000   # wren calls this port
 
 # Who may connect when networkPolicy.enabled is true, besides this release's
-# wren, as a list of NetworkPolicy peers. The kubelet's probes and
+# wren and finch, as a list of NetworkPolicy peers. The kubelet's probes and
 # `kubectl port-forward` always work. The ingress controller needs an entry
 # here, or the umbrella chart refuses an ingress path to lir:
 #   - namespaceSelector:

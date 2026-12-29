@@ -15,7 +15,7 @@ Package names link to their paths. See
 
 | Component | Package | Role | Language |
 |---|---|---|---|
-| **otter-go** | [packages/otter-go](../packages/otter-go) | Central API, including sign-in. Still serves the LIR API too, for installations whose own paths lead there | Go |
+| **otter-go** | [packages/otter-go](../packages/otter-go) | Central API, including sign-in | Go |
 | **otter-go-scheduler** | (same image) | Periodic jobs and alert notifications | Go |
 | **otter-go-migrate** | (same image) | Database migrations; the only component that runs them | Go |
 | **lir** | [packages/otter-go/cmd/lir](../packages/otter-go/cmd/lir) | LIR API | Go |
@@ -130,24 +130,23 @@ flowchart LR
 
 ### LIR service and web app
 
-LIR is moving out of `otter-go` and finch in three releases. The first two are done:
+LIR moved out of `otter-go` and finch in three steps. All are done:
 
 | Step | State | Who serves users |
 |---|---|---|
 | 1. Add `lir`, `lir-worker` and `wren` | Done | `otter-go` and finch, as before |
 | 2. Send `/api/v1/lir` to `lir` and `/lir` to `wren`; remove the finch screens | Done, chart 0.6.0 | `wren`, with `lir` or, where a site's own paths lead there, `otter-go` |
-| 3. Remove LIR from `otter-go` | Planned | `lir` and `wren` |
+| 3. Remove LIR from `otter-go` | Done, chart 0.7.0 | `lir` and `wren` |
 
 - **Same code and database.** `lir` is built from the `otter-go` module and runs
-  the same LIR handlers and sign-in checks on the same PostgreSQL database, so
-  both can run side by side. It never runs migrations.
+  with the same sign-in checks on the same PostgreSQL database. It never runs
+  migrations.
 - **Sign-in stays in `otter-go`.** `lir` only checks credentials that `otter-go`
   or usg-ops-console issued.
 - **Moving a block** out of the landing fabric (`/ipam/supernets/{id}/move`)
   stays in `otter-go`, because it is an IPAM operation.
 - **finch passes `/lir` on.** Where the ingress sends `/lir` to finch, its nginx hands
-  the request to `wren`. In the Helm chart it leaves the LIR API with `otter-go`; in
-  compose and the raw manifests it sends that to `lir`.
+  the request to `wren`. In the same way it sends the LIR API to `lir`.
 - **Sign-in from the LIR app** goes through finch's sign-in page and back. finch
   returns only to paths under `/lir`.
 - **wren has two modes.** Standalone at `/lir/`, on the DCIM origin; and embedded
