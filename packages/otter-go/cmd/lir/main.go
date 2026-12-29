@@ -147,7 +147,7 @@ func buildAuth(log *slog.Logger, q authwire.Store) (func(http.Handler) http.Hand
 // same timeout, same health endpoints and same body limit.
 //
 // COMPLIANCE MAPPING:
-// - NIST 800-53: AC-3 (Access Enforcement) — every /api/v1 route is behind authMW; lir.Handler checks the capability on every route, and organization scope on requests and allocations; pools are registry-wide
+// - NIST 800-53: AC-3 (Access Enforcement) — every /api/v1 route is behind authMW; lir.Handler checks the capability on every route, organization scope on requests and allocations, and an unlimited grant for pool changes
 // - NIST 800-53: CM-7 (Least Functionality) — serves the LIR API and health checks only
 func newRouter(ping func(context.Context) error, clientIP, authMW func(http.Handler) http.Handler, h *lir.Handler) chi.Router {
 	r := chi.NewRouter()

@@ -1,6 +1,6 @@
 # Audit logging
 
-Scope: the `audit_log` table, and the events of LIR and of sign-in. Other parts of
+Scope: the `audit_log` table, and the events of LIR, organizations and sign-in. Other parts of
 DCIM write to the same table; their events are not listed here yet. See the
 [scope note](README.md).
 
@@ -28,7 +28,7 @@ DCIM write to the same table; their events are not listed here yet. See the
 | `site_id` | The site, if the event has one. LIR events have none |
 | `request_id` | Not filled for LIR events |
 | `success` | False for refused sign-ins |
-| `diff_json` | Changed fields, on updates |
+| `diff_json` | Changed fields, on some updates; for LIR, those of pools |
 | `metadata_json` | Extra details. For requests signed in through usg-ops-console also `console_sid` and `console_jti`, which match the console gateway's own records |
 
 A row does not say which service wrote it, or for which console tool the user was
@@ -78,6 +78,14 @@ router and checks that each leaves a row with an actor.
 
 A refused pool delete changes nothing and leaves no row (`TestPoolDelete_Live`).
 
+## Organization events
+
+`otter-go` writes `organization.create`, `organization.update` and
+`organization.delete`, with the organization as target. Rows for updates do not name
+the changed fields ([LIR-11](POAM.md#open-entries)). Unit tests check that each change
+writes one row (`TestUpdate_OwnOrganization`, `TestCreateDelete_NeedUnlimited`), but not
+its content.
+
 ## Sign-in events
 
 | Action | When | Written by |
@@ -98,6 +106,7 @@ A refused pool delete changes nothing and leaves no row (`TestPoolDelete_Live`).
 
 - Requests refused for a missing capability or scope, and refused session tokens
   ([LIR-10](POAM.md#open-entries)).
+- Reading organizations and their contacts ([LIR-24](POAM.md#open-entries)).
 - Networks the ARIN worker registers or removes, which appear in its log only, and
   changes made directly in the database, such as the `arin.regrws.*` settings
   ([LIR-10](POAM.md#open-entries)).

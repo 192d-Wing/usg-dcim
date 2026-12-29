@@ -79,7 +79,8 @@ func (f *fakeQ) CreateAsn(_ context.Context, a dbq.CreateAsnParams) (dbq.Asn, er
 func (f *fakeQ) UpdateAsn(_ context.Context, a dbq.UpdateAsnParams) (dbq.Asn, error) {
 	return dbq.Asn{ID: a.ID}, nil
 }
-func (f *fakeQ) DeleteAsn(_ context.Context, _ uuid.UUID) error { return nil }
+func (f *fakeQ) AsnExists(context.Context, uuid.UUID) (bool, error) { return true, nil }
+func (f *fakeQ) DeleteAsn(_ context.Context, _ uuid.UUID) error     { return nil }
 func (f *fakeQ) CreatePrefixList(_ context.Context, a dbq.CreatePrefixListParams) (dbq.PrefixList, error) {
 	return dbq.PrefixList{ID: uuid.New(), Name: a.Name, Family: a.Family}, nil
 }

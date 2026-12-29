@@ -1,7 +1,8 @@
 // The registry's side: pools and their source blocks, decisions, returns and
 // moves, through the LIR app.
+import { randomUUID } from 'node:crypto';
 import { test, expect, type BrowserContext, type Page } from '@playwright/test';
-import { LirWorld, OPERATOR_CAPS, button, contextFor, heading, rowOf, said, type LirUser } from './lir-helpers';
+import { LirWorld, OPERATOR_CAPS, POOL_ADMIN_CAPS, button, contextFor, heading, rowOf, said, type LirUser } from './lir-helpers';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -132,4 +133,44 @@ test('an unused pool is deleted and its block is free again', async () => {
   expect((await world.call(operator.token, 'GET', `/lir/pools/${pool.id}`)).status()).toBe(404);
   // A block that is still attached would be refused with 409.
   expect((await world.call(operator.token, 'POST', `/lir/pools/${first.id}/supernets`, { supernet_id: pool.block.id })).status()).toBe(204);
+});
+
+test('a pool administrator limited to one organization sees pools but cannot change them', async ({ browser, baseURL }) => {
+  const limited = await world.user('pool-admin', POOL_ADMIN_CAPS, org.id);
+  const pool = await world.pool('Fixed', fabric);
+  const spare = await world.block(fabric);
+
+  const own = await contextFor(browser, baseURL!, limited);
+  const view = await own.context.newPage();
+  await view.goto('/lir/pools');
+  await expect(view.getByRole('link', { name: pool.name })).toBeVisible();
+  await expect(button(view, 'New pool')).toHaveCount(0);
+  await view.goto(`/lir/pools/${pool.id}`);
+  await expect(rowOf(view, pool.block.prefix)).toBeVisible();
+  for (const name of [/^Detach/, 'Add source block', 'Save changes', 'Delete pool']) {
+    await expect(view.getByRole('button', { name })).toHaveCount(0);
+  }
+  expect(own.problems).toEqual([]);
+  await own.context.close();
+
+  const before = await world.admin.get(`/lir/pools/${pool.id}`);
+  const slug = `e2e-refused-${world.run}`;
+  // The same refusal whether or not the pool exists.
+  for (const id of [pool.id, randomUUID()]) {
+    const changes: Array<[method: string, path: string, body?: unknown]> = [
+      ['POST', '/lir/pools', { name: slug, slug, ip_family: 4, min_prefix_length: 25, max_prefix_length: 30 }],
+      ['PATCH', `/lir/pools/${id}`, { description: 'x' }],
+      ['DELETE', `/lir/pools/${id}`],
+      ['POST', `/lir/pools/${id}/supernets`, { supernet_id: spare.id }],
+      ['DELETE', `/lir/pools/${id}/supernets/${pool.block.id}`],
+    ];
+    for (const [method, path, body] of changes) {
+      expect((await world.call(limited.token, method, path, body)).status(), `${method} ${path}`).toBe(403);
+    }
+  }
+  expect(await world.admin.get(`/lir/pools/${pool.id}`)).toEqual(before);
+  const sources = await world.admin.list(`/lir/pools/${pool.id}/supernets`);
+  expect(sources.map((s) => s.id)).toEqual([pool.block.id]);
+  const pools = await (await world.call(limited.token, 'GET', '/lir/pools?limit=200')).json();
+  expect(pools.items.map((p: { slug: string }) => p.slug)).not.toContain(slug);
 });

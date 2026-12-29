@@ -1,7 +1,8 @@
 // A tenant whose role is limited to one organization: submits, sees and
 // cancels requests, gives a block back, and sees nothing of anyone else's.
+import { randomUUID } from 'node:crypto';
 import { test, expect } from '@playwright/test';
-import { LirWorld, TENANT_CAPS, button, contextFor, heading, rowOf, said, type LirUser } from './lir-helpers';
+import { ASN_EDITOR_CAPS, LirWorld, ORG_ADMIN_CAPS, TENANT_CAPS, button, contextFor, heading, rowOf, said, type LirUser } from './lir-helpers';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -86,6 +87,88 @@ test('another organization is out of reach by API', async () => {
   const after = await world.admin.get(`/lir/requests/${foreignRequest}`);
   expect(after.status).toBe('pending_approval');
 });
+
+test('the organization picker offers only their own', async ({ browser, baseURL }) => {
+  const { context } = await contextFor(browser, baseURL!, tenant);
+  const page = await context.newPage();
+  await page.goto('/lir/request');
+  // The first option is the prompt, without a value.
+  await expect(page.getByLabel('Organization').locator('option:not([value=""])')).toHaveText([ours.name]);
+  await context.close();
+});
+
+test('the organization list, its total and single reads show only their own', async () => {
+  const list = async (query: string) => {
+    const r = await world.call(tenant.token, 'GET', `/organizations${query}`);
+    expect(r.status(), query).toBe(200);
+    return r.json();
+  };
+  for (const query of ['', '?page_size=500', '?limit=1&offset=0']) {
+    const seen = await list(query);
+    expect(seen.items.map((o: { id: string }) => o.id), query).toEqual([ours.id]);
+    expect(seen.total, query).toBe(1);
+  }
+  // Past the end: an empty page that still counts only their own.
+  expect(await list('?limit=1&offset=1')).toMatchObject({ items: [], total: 1 });
+
+  expect((await world.call(tenant.token, 'GET', `/organizations/${ours.id}`)).status()).toBe(200);
+  const hidden = await world.call(tenant.token, 'GET', `/organizations/${theirs.id}`);
+  const missing = await world.call(tenant.token, 'GET', `/organizations/${randomUUID()}`);
+  expect(hidden.status()).toBe(404);
+  expect(missing.status()).toBe(404);
+  expect(await hidden.text()).toBe(await missing.text());
+});
+
+test('a limited organization administrator changes only their own', async () => {
+  const limited = await world.user('org-admin', ORG_ADMIN_CAPS, ours.id);
+  const change = { description: `Changed ${world.run}` };
+  expect((await world.call(limited.token, 'PATCH', `/organizations/${ours.id}`, change)).status()).toBe(200);
+  expect(await world.admin.get(`/organizations/${ours.id}`)).toMatchObject(change);
+
+  const before = await world.admin.get(`/organizations/${theirs.id}`);
+  const refused = await world.call(limited.token, 'PATCH', `/organizations/${theirs.id}`, change);
+  expect(refused.status()).toBe(404);
+  expect(await refused.text()).not.toContain(theirs.name);
+  expect(await world.admin.get(`/organizations/${theirs.id}`)).toEqual(before);
+
+  // Creating and deleting need the right without a limit, even for their own.
+  expect((await world.call(limited.token, 'POST', '/organizations', { name: `E2E Refused ${world.run}` })).status()).toBe(403);
+  for (const id of [ours.id, theirs.id]) {
+    expect((await world.call(limited.token, 'DELETE', `/organizations/${id}`)).status()).toBe(403);
+    await world.admin.get(`/organizations/${id}`);
+  }
+});
+
+for (const failing of [false, true]) {
+  test(`saving an ASN keeps an owner that ${failing ? 'could not be loaded' : 'the editor cannot see'}`, async ({ browser, baseURL }) => {
+    const editor = await world.user(failing ? 'asn-failing' : 'asn-editor', ASN_EDITOR_CAPS, ours.id);
+    const asn = await world.asn(theirs.id);
+    const { context } = await contextFor(browser, baseURL!, editor);
+    try {
+      const page = await context.newPage();
+      if (failing) {
+        await page.route(/\/api\/v1\/organizations\?/, (r) => r.fulfill({ status: 503, json: { detail: 'unavailable' } }));
+      }
+      await page.goto('/ipam');
+      await page.getByRole('tab', { name: 'BGP peers' }).click();
+      const answered = page.waitForResponse(/\/api\/v1\/organizations\?/);
+      await page.getByRole('tab', { name: 'ASNs' }).click();
+      await answered;
+      await button(page, `Edit ${asn.name}`).click();
+      const dialog = page.getByRole('dialog', { name: 'Edit ASN' });
+      await expect(dialog.getByTestId('asn-organization')).toContainText(`${theirs.id.slice(0, 8)}…`);
+      const saving = page.waitForResponse((r) => r.request().method() === 'PATCH' && r.url().endsWith(`/bgp/asns/${asn.id}`));
+      await button(dialog, 'Save').click();
+      const saved = await saving;
+      expect(saved.status()).toBe(200);
+      expect(saved.request().postDataJSON()).toMatchObject({ organization_id: theirs.id });
+      expect(await saved.json()).toMatchObject({ organization_id: theirs.id });
+    } finally {
+      await context.close();
+      await world.admin.delete(`/bgp/asns/${asn.id}`);
+    }
+  });
+}
 
 test('asks to return a block', async ({ browser, baseURL }) => {
   const request = await world.request(ours.id, pool.id, 'Return me');

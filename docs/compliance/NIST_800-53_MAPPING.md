@@ -1,7 +1,7 @@
 # NIST 800-53 control mapping
 
-Scope: the LIR service, its ARIN worker and web app, and the shared mechanisms they
-use. **It does not cover the rest of DCIM**; see the [scope note](README.md).
+Scope: the LIR service, its ARIN worker and web app, the organization records they use,
+and the shared mechanisms they rely on. **It does not cover the rest of DCIM**; see the [scope note](README.md).
 
 | Status | Meaning |
 |---|---|
@@ -20,10 +20,10 @@ Paths are relative to `packages/otter-go`, unless they start with `packages/`,
 | Control | Status | Code | Tests | Gaps |
 |---|---|---|---|---|
 | AC-2 Account management | Partial | `internal/auth/middleware.go`, `internal/auth/console.go` | `TestDisabledUser_LosesEverySignIn`, `TestDispatch_InactiveAuditedAndNotCached`, `TestRestrictedRole_Live` | LIR-05 |
-| AC-3 Access enforcement | Partial. All 19 LIR routes check a capability; requests and allocations also check the organization | `internal/lir`, `internal/auth/scope.go`, `cmd/lir/main.go` | `TestResponses_SameAsOtterGo`, `TestSubmit_OrgScopeRejectsOutOfScope`, `TestApprove_OutOfScopeIs404`, `TestListAllocations_OrgScopeFiltersDown`, `TestVerifying_ScopeQueryErrorFailsClosed` | LIR-14 |
+| AC-3 Access enforcement | Partial. All 19 LIR routes check a capability; requests and allocations also check the organization, and pool changes need the capability without a scope. Users see and update only the organizations in their scope; creating or deleting one needs the capability without a scope. Clearing an ASN owner that the user cannot see is refused; other ASN changes are not limited by organization | `internal/lir`, `internal/organization`, `internal/bgp/mutations.go`, `internal/auth/scope.go`, `cmd/lir/main.go` | `TestResponses_SameAsOtterGo`, `TestSubmit_OrgScopeRejectsOutOfScope`, `TestApprove_OutOfScopeIs404`, `TestListAllocations_OrgScopeFiltersDown`, `TestVerifying_ScopeQueryErrorFailsClosed`, `TestIdpMappingQueryErrorFailsClosed`, `TestPoolChanges_LimitedVersusUnlimited`, `TestPoolScope_Live`, `TestScopedOrganizationFilter`, `TestOrganizationScope_Live`, `TestAsnOwner_Live` | LIR-22, LIR-23, LIR-26 |
 | AC-3 for the LIR console tool | Implemented. `otter-go` accepts it on five calls only, and not at all by default | `internal/auth/console_lir.go` | `TestLIRTool_ReachesOnlyFiveRoutes`, `TestLIRAudience_RefusedElsewhere`, `TestLIRAudience_UnsetRefusesEverywhere`, `TestBinaries_Live` | |
 | AC-4 Information flow | Partial. `wren` passes on listed API calls only and refuses non-canonical paths; `finch` passes on `/lir` only; network policies are rendered, without an automated test on a cluster | `packages/wren/nginx/wren.conf.template`, `deploy/helm/dcim/templates/networkpolicy.yaml`, `deploy/helm/dcim/templates/finch-locations.yaml` | `packages/wren/tools/check-served.sh`, run in CI on the image; `deploy/docker/check-finch-locations.sh`, run in CI | LIR-03, LIR-15 |
-| AC-6 Least privilege | Partial. Optional database roles | `db/roles/lir-role.sql` | `TestRestrictedRole_Live`, `TestRestrictedRole_RefusesTheRest_Live`, `TestRoleScriptRerun_Live` | LIR-01, LIR-02 |
+| AC-6 Least privilege | Partial. Shared pools can be changed only with an unlimited grant; the restricted database roles are optional | `internal/lir/handler.go`, `db/roles/lir-role.sql` | `TestPoolChanges_LimitIsPerCapability`, `TestRestrictedRole_Live`, `TestRestrictedRole_RefusesTheRest_Live`, `TestRoleScriptRerun_Live` | LIR-01, LIR-02, LIR-23 |
 | AC-7 Unsuccessful logons | Partial. Applies to sign-in in `otter-go`, counted per process; `lir` has no sign-in | `internal/auth/login_limit.go`, `internal/clientip/clientip.go` | `TestLogin_LimitsGuessesAndAudits`, `TestLoginLimiter_AccountCeilingAndWindow`, `TestLogin_SourceAddressBehindProxy`, `TestFrom` | LIR-08 |
 | AC-12 Session termination | Implemented for sign-out: both services refuse a revoked session | `internal/auth/handler_local.go`, `internal/auth/middleware.go` | `TestLogout_204AndRevokes`, `TestVerifying_RejectsRevokedJTI`, `TestRestrictedRole_Live` | |
 
@@ -70,7 +70,13 @@ See [AUDIT_LOGGING.md](AUDIT_LOGGING.md).
 | SC-18 Mobile code | Implemented for `wren`: a content security policy without `unsafe-inline` or `unsafe-eval` | `packages/wren/nginx/headers-standalone.conf`, `packages/wren/nginx/headers-embedded.conf` | `packages/wren/tools/check-served.sh`, `packages/wren/tests/browser/run.sh`, both in CI | LIR-15 |
 | SC-23 Session authenticity | Partial. Audience, issuer, lifetime, reuse and CSRF header are checked. After sign-in, only paths of the LIR app are accepted as the page to return to | `internal/auth/console.go`, `packages/finch/src/lib/return-to.ts` | `TestConsoleVerify_Rejections`, `TestConsoleVerify_Replay`, `TestLIRAudience_KeepsOtherChecks`, `packages/finch/src/lib/return-to.test.ts` | LIR-05 |
 | SC-28 Data at rest | Partial. The chart keeps the database logins of `lir` and the worker in Secrets. Storage and etcd encryption are inherited | `deploy/helm/dcim/charts/lir/templates/secret.yaml` | Rendered in CI | LIR-13 |
-| SI-10, SI-11 Input, errors | Partial. Ids, address family and prefix lengths are validated; values the database cannot store give 422, conflicts a fixed text. The cause is logged with the request, without the refused values | `internal/lir`, `internal/httpx/httpx.go` | `TestSubmit_RejectsV4PrefixOver32`, `TestCreatePool_RejectsBadFamily`, `TestGetPool_BadUUID`, `TestMapped`, `TestMapped_PgxValuesNotLogged`, `TestNameRequests`, `TestUnstorableValues_Live`, `TestConflicts_Live` | LIR-19, LIR-21 |
+| SI-10, SI-11 Input, errors | Partial. Ids, address family and prefix lengths are validated; values the database cannot store give 422, conflicts a fixed text. The cause is logged with the request, without the refused values. A hidden organization gets the same answer as a missing one. Limits of a role assignment must have a valid target | `internal/lir`, `internal/organization`, `internal/admin/assignments.go`, `internal/httpx/httpx.go` | `TestSubmit_RejectsV4PrefixOver32`, `TestCreatePool_RejectsBadFamily`, `TestGetPool_BadUUID`, `TestMapped`, `TestMapped_PgxValuesNotLogged`, `TestNameRequests`, `TestUnstorableValues_Live`, `TestConflicts_Live`, `TestGet_OutOfScopeIs404`, `TestUpdate_OutOfScopeIs404`, `TestCreateAssignment_ScopeTargets` | LIR-19, LIR-21, LIR-25 |
+
+## Privacy
+
+| Control | Status | Code | Tests | Gaps |
+|---|---|---|---|---|
+| PT-2, PT-3 Personal data: authority, purpose | Planned. Access to organization contacts is limited by scope; authority and purpose are not documented | `internal/organization/handler.go` | `TestOrganizationScope_Live` (access only) | LIR-24 |
 
 ## Evidence still needed from outside this repository
 
@@ -82,3 +88,4 @@ See [AUDIT_LOGGING.md](AUDIT_LOGGING.md).
 - A repeatable test of install, upgrade, rollback and network policies on a cluster
   with a real ingress controller. So far they were tried once by hand, without one.
 - Embedded mode with the real console, including a change of user.
+- A privacy assessment of the organization contacts, or the decision that none is needed.

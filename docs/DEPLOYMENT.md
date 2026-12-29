@@ -300,11 +300,312 @@ See `deploy/helm/dcim/values.yaml` for the full surface.
 
 | Chart version | Note |
 |---|---|
+| 0.6.1, and later images for 0.6.0 | [Limited users see only their organizations and cannot change pools](#upgrading-to-chart-061-limited-users-see-only-their-organizations) |
+| 0.6.1, and later images for 0.6.0 | [Role assignments need a valid target](#upgrading-role-assignments-need-a-valid-target) |
 | 0.6.0 | [LIR has its own service and web app](#upgrading-to-chart-060-lir-has-its-own-service-and-web-app) |
 | 0.5.0 | [Source addresses and API answers](#upgrading-to-chart-050-source-addresses-and-api-answers) |
-| Later images for 0.6.0 | [Role assignments need a valid target](#upgrading-role-assignments-need-a-valid-target) |
 | 0.5.0, and later images for 0.4.0 | [Limited administrators can no longer change admin records](#upgrading-limited-administrators-can-no-longer-change-admin-records) |
 | 0.4.0, and later images for 0.3.0 | [Scoped role mappings now apply](#upgrading-scoped-role-mappings-now-apply) |
+
+### Upgrading to chart 0.6.1: limited users see only their organizations
+
+**Security fix; some users lose access.** Until this release, every signed-in user
+could read all organizations with their contacts, and limited administrators could
+change LIR pools, which all organizations share. There is no schema change.
+
+"Limited" means that the role was given with a scope: an organization, site, region,
+site group, fabric, enclave or classification. A directly assigned role whose scope has
+no target is **not** limited. From this release:
+
+- **LIR pools:** creating, changing or deleting a pool, and attaching or detaching its
+  supernets, needs the capability without a scope. Limited administrators can still
+  view pools, but their changes get 403.
+- **Seeing organizations:** users see an organization only if one of their roles has a
+  capability from the list below and covers that organization. Others are missing from
+  lists and totals, and opening one by its ID gives 404.
+- **Changing organizations:** limited administrators can change only their own.
+  Creating or deleting one needs the capability without a scope.
+
+Any one of these capabilities is enough. Without a scope it shows all organizations;
+limited to organizations, it shows those:
+
+- `inventory:organizations:read`, `inventory:organizations:update`
+- `lir:requests:create`, `lir:requests:read`, `lir:allocations:read`
+- `nicreg:requests:create`, `nicreg:requests:read`
+- `routing:asns:read`
+- `admin:users:update`
+
+Users who have none of them, or who are limited only by something other than an
+organization, see no organizations. An API token follows the same rules, with its own
+capabilities and the scopes of its owner's directly assigned roles.
+
+#### Before: find who is affected
+
+Run this query on the DCIM database. It only reads:
+
+<!-- limited-access-query:start -->
+```sql
+WITH needed(code, is_pool, is_view, is_org_change) AS (VALUES
+    ('lir:pools:create', true, false, false),
+    ('lir:pools:update', true, false, false),
+    ('lir:pools:delete', true, false, false),
+    ('inventory:organizations:create', false, false, true),
+    ('inventory:organizations:update', false, true, true),
+    ('inventory:organizations:delete', false, false, true),
+    ('inventory:organizations:read', false, true, false),
+    ('lir:requests:create', false, true, false),
+    ('lir:requests:read', false, true, false),
+    ('lir:allocations:read', false, true, false),
+    ('nicreg:requests:create', false, true, false),
+    ('nicreg:requests:read', false, true, false),
+    ('routing:asns:read', false, true, false),
+    ('admin:users:update', false, true, false)
+),
+scopes AS (
+    SELECT s.assignment_id,
+           bool_or(s.scope_type::text = 'global') AS is_global,
+           bool_or(s.scope_type::text <> 'global' AND COALESCE(s.target_id, '') = '') AS no_target,
+           array_agg(o.name::text) FILTER (WHERE o.id IS NOT NULL) AS own
+    FROM role_scopes s
+    LEFT JOIN organizations o ON s.scope_type::text = 'organization' AND o.id =
+        CASE WHEN s.target_id ~* '^([0-9a-f]{32}|(urn:uuid:)?[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|\{[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\})$'
+             THEN replace(lower(s.target_id), 'urn:uuid:', '')::uuid END
+    GROUP BY s.assignment_id
+),
+grants(who, role_id, unlimited, no_target, own) AS (
+    SELECT 'user ' || u.email, ur.role_id, COALESCE(s.is_global, true), COALESCE(s.no_target, false), s.own
+    FROM user_roles ur
+    JOIN users u ON u.id = ur.user_id AND u.is_active
+    LEFT JOIN scopes s ON s.assignment_id = ur.id
+    UNION ALL
+    SELECT 'identity provider role ' || m.idp_role, m.dcim_role_id,
+           COALESCE(m.scope_dimension::text = 'global', COALESCE(m.scope_target, '') = ''), false,
+           ARRAY(SELECT min(o.name)::text FROM organizations o
+                 WHERE m.scope_dimension::text = 'organization'
+                   AND (o.name = m.scope_target OR o.id::text = lower(m.scope_target))
+                 HAVING count(*) = 1)
+    FROM oidc_role_mappings m
+),
+role_codes AS (
+    SELECT DISTINCT r.id AS role_id, n.*
+    FROM roles r
+    CROSS JOIN LATERAL jsonb_array_elements_text(r.permission_codes::jsonb) c(pattern)
+    CROSS JOIN LATERAL string_to_array(c.pattern, ':') p(part)
+    JOIN needed n ON c.pattern = '*'
+        OR (cardinality(p.part) = 3 AND p.part[1] IN ('*', split_part(n.code, ':', 1))
+            AND p.part[2] IN ('*', split_part(n.code, ':', 2)) AND p.part[3] IN ('*', split_part(n.code, ':', 3)))
+    WHERE r.id IN (SELECT role_id FROM grants)
+),
+held AS (
+    SELECT g.who, c.code, c.is_pool, c.is_view, c.is_org_change,
+           bool_or(g.unlimited OR g.no_target) AS unlimited,
+           NOT bool_or(g.unlimited) AND bool_or(g.no_target) AS by_mistake
+    FROM grants g JOIN role_codes c USING (role_id)
+    GROUP BY g.who, c.code, c.is_pool, c.is_view, c.is_org_change
+),
+summary AS (
+    SELECT who,
+           string_agg(code, ', ' ORDER BY code) FILTER (WHERE is_pool AND NOT unlimited) AS pools_lost,
+           string_agg(code, ', ' ORDER BY code) FILTER (WHERE is_org_change AND NOT unlimited) AS org_changes_limited,
+           bool_or(is_view AND unlimited) AS sees_all,
+           bool_or(by_mistake) AS by_mistake
+    FROM held GROUP BY who
+),
+visible AS (
+    SELECT g.who, 'only: ' || string_agg(DISTINCT o.name, ', ') AS names
+    FROM grants g CROSS JOIN LATERAL unnest(g.own) o(name)
+    WHERE g.role_id IN (SELECT role_id FROM role_codes WHERE is_view)
+    GROUP BY g.who
+),
+result AS (
+    SELECT w.who, s.pools_lost AS pool_changes_lost, s.org_changes_limited AS organization_changes_limited,
+           CASE WHEN s.sees_all THEN 'all' ELSE COALESCE(v.names, 'NONE') END
+             || CASE WHEN s.by_mistake THEN '; UNLIMITED by a scope without a target' ELSE '' END AS organizations_seen
+    FROM (SELECT DISTINCT who FROM grants) w
+    LEFT JOIN summary s USING (who)
+    LEFT JOIN visible v USING (who)
+)
+SELECT * FROM result
+WHERE pool_changes_lost IS NOT NULL OR organization_changes_limited IS NOT NULL OR organizations_seen <> 'all'
+ORDER BY who;
+```
+<!-- limited-access-query:end -->
+
+Each row is an active user with directly assigned roles, or an identity provider role
+that is mapped to DCIM roles. It means that they lose access, or that a role of theirs
+is unlimited, probably by mistake.
+
+| Column | Meaning |
+|---|---|
+| `pool_changes_lost` | Pool changes that stop working. Empty: none |
+| `organization_changes_limited` | `update` works only for their own organizations; `create` and `delete` stop working. Empty: no change |
+| `organizations_seen` | `all`, `only:` with names, or `NONE`. With `; UNLIMITED by a scope without a target` at the end, see below |
+
+- `NONE` is right for users who do not work with organizations. If someone should see
+  one, [check how their role is limited](#assignments-to-correct).
+- `UNLIMITED by a scope without a target`: a directly assigned role has a scope without
+  a target, so at least one of its capabilities counts as unlimited. This need not be
+  one that shows organizations: `NONE; UNLIMITED ...` can be someone who can change all
+  pools. [Correct the assignment](#assignments-to-correct).
+- Whoever has any one of the nine capabilities without a scope still sees every
+  organization with its contacts. If they lose nothing, they are not in the result.
+  Check who has `routing:asns:read`, and limit those roles if that is not wanted.
+- DCIM does not store who holds an identity provider role. Someone with both kinds of
+  role gets the access of both rows together.
+- Users without any role are not listed. They see no organizations.
+- Someone whose roles are limited to different organizations can see fewer than the
+  query lists. Sign in as such a user after the upgrade to check.
+- API tokens are not listed. Check the ones that read organizations or change pools.
+
+Before you upgrade:
+
+1. Make sure that at least one active administrator can change pools without a scope,
+   for example with `*`. The query does not list administrators who lose nothing; the
+   one for [admin records](#upgrading-limited-administrators-can-no-longer-change-admin-records)
+   shows who holds `*`, and whether it is limited.
+2. For everyone who must keep changing pools, have an unlimited administrator assign a
+   role with the `lir:pools` capabilities and no scope.
+3. Correct assignments as described next, then run the query again.
+
+#### Assignments to correct
+
+This lists directly assigned roles whose scope does not work as intended, also those of
+inactive users. It only reads:
+
+```sql
+SELECT u.email, r.name AS dcim_role, s.scope_type, s.target_id AS current_target, o.id AS organization_id,
+       CASE WHEN COALESCE(s.target_id, '') = '' THEN 'no target: the role is unlimited'
+            ELSE 'not the ID of an organization: matches nothing' END AS problem
+FROM role_scopes s
+JOIN user_roles ur ON ur.id = s.assignment_id
+JOIN users u ON u.id = ur.user_id
+JOIN roles r ON r.id = ur.role_id
+LEFT JOIN organizations o ON s.scope_type::text = 'organization' AND o.name = s.target_id
+WHERE (s.scope_type::text <> 'global' AND COALESCE(s.target_id, '') = '')
+   OR (s.scope_type::text = 'organization' AND NOT EXISTS (
+       SELECT 1 FROM organizations x WHERE x.id =
+           CASE WHEN s.target_id ~* '^([0-9a-f]{32}|(urn:uuid:)?[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|\{[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\})$'
+                THEN replace(lower(s.target_id), 'urn:uuid:', '')::uuid END))
+ORDER BY u.email, r.name;
+```
+
+The column `problem` shows one of two things:
+
+- **Not the ID of an organization.** The scope matches nothing, so it shows no
+  organizations and allows no LIR requests. Often it holds the name instead of the ID;
+  `organization_id` is then the right one. If that column is empty, no organization has
+  exactly that name: find the right one first.
+- **No target.** The role is unlimited, whatever the type of the scope. Decide what it
+  should be limited to.
+
+You can correct assignments before the upgrade:
+
+1. Note the role and all its scopes. A user can hold a role only once, so the old
+   assignment has to go first.
+2. On the Admin page, under **Users**, choose **Roles** for the user and remove the
+   assignment. The user is without that role until the next step is done.
+3. Assign the role again with all its scopes, each with a target. For an organization,
+   the target must be the ID, not the name.
+4. Check that the new assignment shows its scopes. Without one it is unlimited.
+
+IDs in braces, with `urn:uuid:` in front or without hyphens work and need no correction.
+The query for [role assignments](#upgrading-role-assignments-need-a-valid-target) also
+finds limits to a region, site, site group or fabric that match nothing.
+
+The ID also covers the sites linked to that organization, for whatever else the role
+allows. Identity provider role mappings accept a name or an ID, so they need no change.
+
+#### Upgrade and check
+
+1. Save the current owners of ASNs. The audit log does not record old values:
+
+   ```sql
+   SELECT id, asn, name, organization_id FROM bgp_asns WHERE organization_id IS NOT NULL ORDER BY asn;
+   ```
+
+2. If the ARIN worker is on, set `arin.regrws.enabled` to `false` and wait for the current
+   round to finish, as in [The ARIN worker](#the-arin-worker). Only the Helm chart
+   installs this worker.
+3. Upgrade all DCIM images together:
+
+   - **Helm:** also set `global.image.tag` to the new images; the chart version does not
+     choose them. Then wait until all API pods are new:
+
+     ```bash
+     kubectl -n dcim rollout status deploy/dcim-otter-go
+     ```
+
+   - **Compose:** run this from the new source. The second command is needed because
+     finch's nginx keeps the address of the old `api` container:
+
+     ```bash
+     podman compose -f deploy/docker/docker-compose.yml --profile app up -d --build
+     podman compose -f deploy/docker/docker-compose.yml --profile app exec finch nginx -s reload
+     ```
+
+   - **Raw manifests:** build and load the images as in
+     [deploy/k8s/README.md](../deploy/k8s/README.md#2-build-the-images), then restart:
+
+     ```bash
+     kubectl -n dcim rollout restart deploy/api deploy/lir deploy/wren deploy/finch
+     kubectl -n dcim rollout status deploy/api
+     ```
+
+4. When the API is new everywhere, ask users to reload open DCIM pages. The ASN form of
+   an older page tries to clear an owner that the user cannot see. The new API refuses
+   that with 409 and saves nothing. An old API pod that is still running does not refuse
+   it.
+5. Run the query of step 1 again and compare. If an owner is missing by mistake, an
+   unlimited administrator can set it again in the ASN form.
+6. If you turned the ARIN worker off in step 2, set `arin.regrws.enabled` to `true` again.
+
+A limited user cannot clear an owner they cannot see on purpose either. An unlimited
+administrator can. The same holds for a user or token that can edit ASNs but has none of
+the nine capabilities: to clear an owner, it also needs one of them, such as
+`routing:asns:read`, without a scope or for that organization. Only clearing is refused:
+replacing such an owner, or deleting the ASN, still works.
+
+Then check:
+
+1. Sign in as an unlimited administrator. All organizations are listed, and `/lir/`
+   offers **New pool** under **Pools**.
+2. Sign in as a user limited to one organization who may request space. **Request
+   space** in `/lir/` offers only that organization.
+3. If limited administrators could change pools or organizations before, review
+   `audit_log` for their `lir.pool.*` and `organization.*` actions.
+
+#### Changed answers for API clients
+
+"Hidden" is an organization that the caller may not see. Paths are under `/api/v1`.
+
+| Call | Before | Now |
+|---|---|---|
+| `GET /organizations` | All organizations; `items` is `null` if there are none | Only those the caller may see, and `total` counts only them. If there are none: 200, `items` is `[]` and `total` is 0 |
+| `GET /organizations/{id}`, hidden | 200 | 404, as for one that does not exist |
+| `PATCH /organizations/{id}`, outside the caller's scope | 200 | 404, as for one that does not exist |
+| `POST /organizations`, `DELETE /organizations/{id}`, limited caller | Allowed | 403, also for their own organization |
+| Changing LIR pools, limited caller | Allowed | 403 |
+| `PATCH /bgp/asns/{id}` that clears a hidden owner | 200 | 409; nothing is saved |
+| `GET /auth/me` | | New field `unlimited_capabilities`: the entries of `capabilities` held without a scope |
+
+**An empty list does not mean that no organizations exist.** A token without any of the
+nine capabilities gets 200 and an empty list, not 403. A job that copies the list must
+not delete its copies because of that. In the same way, 404 does not prove that an
+organization was deleted.
+
+#### Going back to chart 0.6.0
+
+If the ARIN worker is on, first turn it off as in [Rolling back](#rolling-back). Then run
+`helm history -n dcim dcim` and `helm rollback -n dcim dcim <revision>`. This brings back
+the old images only if each release has its own image tag, not `latest`. With Compose or
+the raw manifests, build the old version again and repeat step 3 of the upgrade.
+
+There is no schema change to undo, and corrected assignments keep working. The wider
+access returns.
+
+A rollback does not bring back ASN owners that were cleared through an old page. The
+older API does not refuse such a change, so ask users to reload open pages again, and
+compare the owners as in the upgrade.
 
 ### Upgrading to chart 0.6.0: LIR has its own service and web app
 
@@ -389,7 +690,7 @@ To set it up:
 1. If you set `global.config.console.lirToolId` and go back to 0.4.0, clear it and
    upgrade first. The LIR app of 0.4.0 does not check for a change of user.
 2. If the ARIN worker is on, turn it off as in [Rolling back](#rolling-back).
-3. Run `helm history dcim`, then `helm rollback dcim <revision>`. Always name the
+3. Run `helm history -n dcim dcim`, then `helm rollback -n dcim dcim <revision>`. Always name the
    revision.
 
 This also restores the old values and paths, and finch has its LIR screens again.
@@ -604,7 +905,7 @@ change its database login, restart it with
 #### Rolling back
 
 If the ARIN worker is on, turn off `arin.regrws.enabled` first, as above. Then run
-`helm history dcim` and name the revision: `helm rollback dcim <revision>`.
+`helm history -n dcim dcim` and name the revision: `helm rollback -n dcim dcim <revision>`.
 Without a number, Helm goes back only one step, which can turn the worker on
 again. Never go back to an older `otter-go-worker`.
 
@@ -1027,22 +1328,24 @@ Common gotchas:
 
 ## Per-org tenancy: identifying sites without an `organization_id`
 
-After migration `00051_sites_organization_fk` runs (PR 66), `sites.organization_id` is the new FK pointer onto `organizations.id`. The migration backfills it only where the legacy `sites.organization` string already exactly matches an `organizations.name`. Rows with no match keep `organization_id IS NULL`.
+A role limited to an organization covers the sites whose `organization_id` is that
+organization. Sites without one are outside every organization scope.
 
-To find them and decide what to do:
+Older versions stored the organization of a site as text. Migration `00051` turned that
+text into `organization_id` where it matched the name of an organization exactly.
+Migration `00060` then dropped the column `sites.organization`, with any text that had
+not matched. If you upgrade from a version before `00060`, save `id`, `code` and
+`organization` of all sites first.
+
+This lists the sites without an organization. It only reads:
 
 ```sql
-SELECT s.id, s.code, s.name, s.organization AS legacy_string
-FROM   sites s
-WHERE  s.organization IS NOT NULL
-  AND  s.organization_id IS NULL
-ORDER  BY s.organization;
+SELECT id, code, name FROM sites WHERE organization_id IS NULL ORDER BY code;
 ```
 
-For each unique `legacy_string`, decide:
+For each one, decide:
 
-1. **Create the missing org row.** Insert into `organizations` with proper address + POC fields (these are NOT NULL — they can't be auto-defaulted). Then run the migration's backfill again or just `UPDATE sites SET organization_id = ... WHERE id = ...`.
-2. **Map to an existing org under a different name.** Update the site directly: `UPDATE sites SET organization_id = '<uuid>' WHERE id = ...`. The legacy string is left untouched (informational).
-3. **Leave the site un-orged.** The string column is retained either way; a NULL FK just means "not yet mapped." ABAC organization-scope still works against the string column today.
-
-The legacy `sites.organization` string column will be retired in a follow-up PR once API consumers have migrated to the FK.
+1. **It belongs to an organization.** Create the organization first if it is missing.
+   Then set `organization_id` with `PATCH /api/v1/inventory/sites/{id}`.
+2. **It belongs to none.** Leave it. Users limited to an organization do not see it
+   through that scope.

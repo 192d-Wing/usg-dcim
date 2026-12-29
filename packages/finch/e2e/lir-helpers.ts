@@ -13,6 +13,9 @@ export const OPERATOR_CAPS = [
   'lir:*:*', 'ipam:subnets:read', 'ipam:fabrics:read', 'ipam:vrfs:read',
   'ipam:supernets:read', 'ipam:supernets:update',
 ];
+export const POOL_ADMIN_CAPS = ['lir:pools:read', 'lir:pools:create', 'lir:pools:update', 'lir:pools:delete'];
+export const ORG_ADMIN_CAPS = ['inventory:organizations:*'];
+export const ASN_EDITOR_CAPS = ['ipam:subnets:read', 'ipam:subnets:create', 'routing:asns:read', 'routing:asns:update'];
 
 export type LirUser = { email: string; password: string; token: string };
 
@@ -89,6 +92,14 @@ export class LirWorld {
   async request(organizationId: string, poolId: string, justification: string, prefixLength = 28): Promise<{ id: string }> {
     return this.admin.post('/lir/requests', {
       organization_id: organizationId, pool_id: poolId, ip_family: 4, prefix_length: prefixLength, justification,
+    });
+  }
+
+  /** A private-use ASN owned by `organizationId`. Delete it with `admin`. */
+  async asn(organizationId: string): Promise<{ id: string; name: string }> {
+    return this.admin.post('/bgp/asns', {
+      asn: randomInt(4_200_000_000, 4_294_967_295), name: `E2E ASN ${randomUUID().slice(0, 8)}`,
+      kind: 'private', organization_id: organizationId, description: null,
     });
   }
 

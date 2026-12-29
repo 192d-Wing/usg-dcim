@@ -24,7 +24,9 @@ import (
 	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
 	"github.com/usg-dcim/packages/otter-go/internal/admin"
 	"github.com/usg-dcim/packages/otter-go/internal/auth"
+	"github.com/usg-dcim/packages/otter-go/internal/bgp"
 	"github.com/usg-dcim/packages/otter-go/internal/lir"
+	"github.com/usg-dcim/packages/otter-go/internal/organization"
 	"github.com/usg-dcim/packages/otter-go/internal/sites"
 )
 
@@ -134,6 +136,8 @@ func newScopeEnv(t *testing.T) *scopeEnv {
 	(&sites.Handler{Q: e.q}).Mount(r)
 	(&lir.Handler{Q: e.q}).Mount(r)
 	admin.NewHandler(pool).Mount(r)
+	(&organization.Handler{Q: e.q}).Mount(r)
+	(&bgp.Handler{Q: e.q}).Mount(r)
 	e.router = r
 	return e
 }

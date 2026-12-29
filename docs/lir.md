@@ -126,13 +126,19 @@ domain in [`capabilities.go`](../packages/otter-go/internal/admin/capabilities.g
 | Method + path | Cap |
 |---|---|
 | `GET /lir/pools` | `lir:pools:read` |
-| `POST /lir/pools` | `lir:pools:create` |
+| `POST /lir/pools` | `lir:pools:create`, unlimited |
 | `GET /lir/pools/{id}` | `lir:pools:read` |
-| `PATCH /lir/pools/{id}` | `lir:pools:update` |
-| `DELETE /lir/pools/{id}` | `lir:pools:delete` |
+| `PATCH /lir/pools/{id}` | `lir:pools:update`, unlimited |
+| `DELETE /lir/pools/{id}` | `lir:pools:delete`, unlimited |
 | `GET /lir/pools/{id}/supernets` | `lir:pools:read` |
-| `POST /lir/pools/{id}/supernets` | `lir:pools:update` |
-| `DELETE /lir/pools/{id}/supernets/{sid}` | `lir:pools:update` |
+| `POST /lir/pools/{id}/supernets` | `lir:pools:update`, unlimited |
+| `DELETE /lir/pools/{id}/supernets/{sid}` | `lir:pools:update`, unlimited |
+
+All organizations share the pools, so changing one needs the capability
+**without a scope**. With any scope, such as an organization or a site, the
+answer is 403, whether the pool exists or not. Each capability counts on its own: someone can be allowed to
+update pools but not to delete them. Limited administrators can still view
+pools; the LIR app hides the changes they cannot make and says why.
 
 A pool can be deleted only while no request or allocation refers to it, whatever
 their status. Otherwise the answer is 409 and nothing changes; disable the pool
@@ -163,21 +169,54 @@ Lists take `limit` and `offset` and return `total`. Requests and allocations are
 sorted newest first. For the error answers, see
 [changed answers](DEPLOYMENT.md#api-clients-changed-answers).
 
+### Organizations
+
+`otter-go` serves `/organizations`; `lir` does not. The request form takes its
+list of organizations from there.
+
+| Method + path | Cap |
+|---|---|
+| `GET /organizations`, `GET /organizations/{id}` | none; shows only what the caller may see |
+| `PATCH /organizations/{id}` | `inventory:organizations:update`, for the organizations it covers |
+| `POST /organizations` | `inventory:organizations:create`, unlimited |
+| `DELETE /organizations/{id}` | `inventory:organizations:delete`, unlimited |
+
+A caller sees an organization, with its contacts, if one of these capabilities
+covers it: `inventory:organizations:read`, `inventory:organizations:update`,
+`lir:requests:create`, `lir:requests:read`, `lir:allocations:read`,
+`nicreg:requests:create`, `nicreg:requests:read`, `routing:asns:read` or
+`admin:users:update`.
+
+  * Held without a scope, any of them shows all organizations.
+  * Limited to organizations, it shows those. Several roles add up.
+  * Limited only by something else, such as a site or fabric, it shows none.
+
+Other organizations are missing from the list and its `total`; a caller who may
+see none gets 200 and an empty list. Reading or changing one by its ID gives the
+same 404 as an ID that does not exist. Creating or deleting one with a limited
+capability gives 403.
+
+The form for a request can offer more organizations than a request is accepted
+for, because the list counts all nine capabilities and `POST /lir/requests` only
+`lir:requests:create`. A request for one outside its scope gives 403.
+
 ### IPAM bridge
 
 | Method + path | Cap |
 |---|---|
 | `POST /ipam/supernets/{id}/move` | `ipam:supernets:update` |
 
-Role bundles:
+DCIM comes without role bundles. `bootstrap-admin` creates one role,
+`EnterpriseAdmin`, with `*`; see
+[First administrator](DEPLOYMENT.md#first-administrator). Create the others on the
+Admin page. LIR capabilities have three parts, and a `*` inside a code stands
+for one part, so `lir:*` grants nothing. Suggestions:
 
-  * **EnterpriseAdmin** — `*` covers everything.
-  * **RegionalAdmin** — `lir:*`.
-  * **Viewer / Auditor** — `lir:*:read`.
-  * **LirNicOperator** — `lir:*` plus read on inventory:organizations,
-    inventory:sites, ipam:fabrics, ipam:supernets, ipam:subnets,
-    alerts. Workflow-scoped, narrow elsewhere. The NIC team's
-    intended bundle.
+| Role for | Capabilities | Scope |
+|---|---|---|
+| The NIC team | `lir:*:*`, and read access to what the work needs, such as `inventory:organizations:read`, `inventory:sites:read`, `ipam:fabrics:read` and `ipam:supernets:read` | None, to manage pools |
+| Viewers, auditors | `lir:*:read` | As needed. Without one, they see the requests, allocations and contacts of all organizations |
+| Tenants | See [How do I let a tenant request space?](#how-do-i-let-a-tenant-request-space) | Their organization |
 
 ## ARIN Reg-RWS feed-up
 
@@ -315,7 +354,10 @@ to use it.
   1. Assign the tenant's user a role with `lir:requests:create` and
      `lir:requests:read`, limited to the right organization. Assign it
      to the user directly, or through an identity provider role mapping
-     with that organization as its scope.
+     with that organization as its scope. In a direct assignment, the
+     target must be the organization's ID, not its name. The request form
+     then offers that organization, and others only if one of the user's
+     roles lets them see more.
   2. Confirm there's at least one **enabled** pool matching the
      tenant's required family with at least one source supernet
      attached. Approvals won't have anything to carve from

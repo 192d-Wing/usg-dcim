@@ -5,6 +5,8 @@ VALUES (gen_random_uuid(), sqlc.arg(asn), sqlc.arg(name), sqlc.arg(kind)::bgp_as
 RETURNING *;
 
 -- name: UpdateAsn :one
+-- scope_org_ids: the organizations the caller may see, NULL for all. A change
+-- that would clear an owner outside that list matches no row.
 UPDATE bgp_asns
 SET name            = COALESCE(sqlc.narg(name)::text, name),
     kind            = COALESCE(sqlc.narg(kind)::bgp_asn_kind, kind),
@@ -12,7 +14,15 @@ SET name            = COALESCE(sqlc.narg(name)::text, name),
     description     = CASE WHEN sqlc.arg(description_set)::bool THEN sqlc.narg(description)::text ELSE description END,
     updated_at      = NOW()
 WHERE id = $1
+  AND (sqlc.narg(scope_org_ids)::uuid[] IS NULL
+       OR NOT sqlc.arg(org_set)::bool
+       OR sqlc.narg(organization_id)::uuid IS NOT NULL
+       OR organization_id IS NULL
+       OR organization_id = ANY(sqlc.narg(scope_org_ids)::uuid[]))
 RETURNING *;
+
+-- name: AsnExists :one
+SELECT EXISTS (SELECT 1 FROM bgp_asns WHERE id = $1);
 
 -- name: DeleteAsn :exec
 DELETE FROM bgp_asns WHERE id = $1;

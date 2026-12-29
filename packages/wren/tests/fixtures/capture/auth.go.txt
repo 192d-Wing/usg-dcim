@@ -62,6 +62,15 @@ func TestWrenCapture(t *testing.T) {
 		return r
 	}
 	save(t, "me_console", 200, send(console(Principal{Subject: sub, Method: MethodConsole, Capabilities: []string{"*"}}), "GET", "/auth/me", ""))
+	// Scoped as the middleware scopes direct role assignments.
+	org := uuid.MustParse("0b9d6c1e-0000-4000-8000-000000000002")
+	save(t, "me_limited", 200, send(console(Principal{
+		Subject: sub, Method: MethodConsole, Capabilities: []string{"ipam:subnets:read", "lir:pools:update"},
+		Scopes: map[string]Scope{
+			"ipam:subnets:read": GlobalScope(),
+			"lir:pools:update":  {OrganizationIDs: map[uuid.UUID]struct{}{org: {}}},
+		},
+	}), "GET", "/auth/me", ""))
 	save(t, "me_no_capabilities", 200, send(console(Principal{Subject: sub, Method: MethodConsole}), "GET", "/auth/me", ""))
 
 	// Console write without the CSRF header.

@@ -34,13 +34,14 @@ function load(options) {
   const w = seed(options);
   const poc = { address_line1: '1 Test St', city: 'Testville', country: 'US', admin_poc_name: 'A', admin_poc_email: 'a@example.test', tech_poc_name: 'T', tech_poc_email: 't@example.test', abuse_poc_name: 'B', abuse_poc_email: 'b@example.test' };
   const users = w.users.map((u, n) => {
+    const [scope, target] = u.org ? ['organization', u.org] : ['site', u.site];
     const role = crypto.randomUUID();
     const assignment = crypto.randomUUID();
     return [
       `INSERT INTO users (id, email, is_active, sso_subject, password_hash) VALUES ('${u.id}', '${u.name}@example.test', TRUE, 'sub-${u.name}', crypt('${password}', gen_salt('bf', 4)));`,
       `INSERT INTO roles (id, name, permission_codes, is_system) VALUES ('${role}', 'flow-${n}', '${JSON.stringify(u.caps)}'::json, FALSE);`,
       `INSERT INTO user_roles (id, user_id, role_id) VALUES ('${assignment}', '${u.id}', '${role}');`,
-      u.org ? `INSERT INTO role_scopes (id, assignment_id, scope_type, target_id) VALUES (gen_random_uuid(), '${assignment}', 'organization', '${u.org}');` : '',
+      target ? `INSERT INTO role_scopes (id, assignment_id, scope_type, target_id) VALUES (gen_random_uuid(), '${assignment}', '${scope}', '${target}');` : '',
     ].join('\n');
   });
   sql(`\\set ON_ERROR_STOP on

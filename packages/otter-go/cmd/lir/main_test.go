@@ -52,33 +52,40 @@ const testSecret = "primary-secret-primary-secret-32"
 // lirRoutes is every LIR route and the capability it needs. Both
 // services must serve exactly this; when otter-go drops LIR, drop it
 // from the comparison and keep the list.
-var lirRoutes = []struct{ method, path, capability string }{
-	{"GET", "/pools", "lir:pools:read"},
-	{"POST", "/pools", "lir:pools:create"},
-	{"GET", "/pools/{id}", "lir:pools:read"},
-	{"PATCH", "/pools/{id}", "lir:pools:update"},
-	{"DELETE", "/pools/{id}", "lir:pools:delete"},
-	{"GET", "/pools/{id}/supernets", "lir:pools:read"},
-	{"POST", "/pools/{id}/supernets", "lir:pools:update"},
-	{"DELETE", "/pools/{id}/supernets/{supernet_id}", "lir:pools:update"},
-	{"GET", "/requests", "lir:requests:read"},
-	{"POST", "/requests", "lir:requests:create"},
-	{"GET", "/requests/{id}", "lir:requests:read"},
-	{"POST", "/requests/{id}/cancel", "lir:requests:cancel"},
-	{"POST", "/requests/{id}/approve", "lir:requests:approve"},
-	{"POST", "/requests/{id}/reject", "lir:requests:reject"},
-	{"GET", "/allocations", "lir:allocations:read"},
-	{"GET", "/allocations/{id}", "lir:allocations:read"},
-	{"POST", "/allocations/{id}/arin/retry", "lir:allocations:arin-retry"},
-	{"POST", "/allocations/{id}/return-request", "lir:allocations:return-request"},
-	{"POST", "/allocations/{id}/return-confirm", "lir:allocations:return-confirm"},
+// unlimited marks the ones that need it without a scope limit.
+var lirRoutes = []struct {
+	method, path, capability string
+	unlimited                bool
+}{
+	{"GET", "/pools", "lir:pools:read", false},
+	{"POST", "/pools", "lir:pools:create", true},
+	{"GET", "/pools/{id}", "lir:pools:read", false},
+	{"PATCH", "/pools/{id}", "lir:pools:update", true},
+	{"DELETE", "/pools/{id}", "lir:pools:delete", true},
+	{"GET", "/pools/{id}/supernets", "lir:pools:read", false},
+	{"POST", "/pools/{id}/supernets", "lir:pools:update", true},
+	{"DELETE", "/pools/{id}/supernets/{supernet_id}", "lir:pools:update", true},
+	{"GET", "/requests", "lir:requests:read", false},
+	{"POST", "/requests", "lir:requests:create", false},
+	{"GET", "/requests/{id}", "lir:requests:read", false},
+	{"POST", "/requests/{id}/cancel", "lir:requests:cancel", false},
+	{"POST", "/requests/{id}/approve", "lir:requests:approve", false},
+	{"POST", "/requests/{id}/reject", "lir:requests:reject", false},
+	{"GET", "/allocations", "lir:allocations:read", false},
+	{"GET", "/allocations/{id}", "lir:allocations:read", false},
+	{"POST", "/allocations/{id}/arin/retry", "lir:allocations:arin-retry", false},
+	{"POST", "/allocations/{id}/return-request", "lir:allocations:return-request", false},
+	{"POST", "/allocations/{id}/return-confirm", "lir:allocations:return-confirm", false},
 }
 
-// fakeStore signs in one active account holding caps. Methods that are
+// fakeStore signs in one active account holding caps, limited by scopes
+// when set. mapped is what identity provider roles add. Methods that are
 // not implemented panic through the nil embedded interface.
 type fakeStore struct {
 	authwire.Store
-	caps []string
+	caps   []string
+	scopes []dbq.GetUserScopedCapabilitiesRow
+	mapped []dbq.GetIdpRoleScopedCapabilitiesRow
 }
 
 func (f *fakeStore) GetUser(_ context.Context, id uuid.UUID) (dbq.User, error) {
@@ -89,7 +96,10 @@ func (f *fakeStore) GetUserCapabilities(context.Context, uuid.UUID) ([]string, e
 	return f.caps, nil
 }
 func (f *fakeStore) GetUserScopedCapabilities(context.Context, uuid.UUID) ([]dbq.GetUserScopedCapabilitiesRow, error) {
-	return nil, nil
+	return f.scopes, nil
+}
+func (f *fakeStore) GetIdpRoleScopedCapabilities(context.Context, []string) ([]dbq.GetIdpRoleScopedCapabilitiesRow, error) {
+	return f.mapped, nil
 }
 func (f *fakeStore) GetCollectorByEnrollmentToken(context.Context, string) (dbq.GetCollectorByEnrollmentTokenRow, error) {
 	return dbq.GetCollectorByEnrollmentTokenRow{ID: uuid.New(), Activated: true}, nil
@@ -226,9 +236,9 @@ func mustAuth(t *testing.T, q authwire.Store) func(http.Handler) http.Handler {
 	return mw
 }
 
-func bearer(t *testing.T, subject uuid.UUID) string {
+func bearer(t *testing.T, subject uuid.UUID, idpRoles ...string) string {
 	t.Helper()
-	tok, _, err := auth.Mint(auth.MintConfig{Secret: []byte(testSecret), TTLSecond: 600}, subject, nil, false)
+	tok, _, err := auth.Mint(auth.MintConfig{Secret: []byte(testSecret), TTLSecond: 600}, subject, idpRoles, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -281,7 +291,7 @@ func TestResponses_SameAsOtterGo(t *testing.T) {
 	mw := mustAuth(t, store)
 	h := &lir.Handler{Q: emptyLIR{}}
 	mine, otter := newRouter(alive, defaultClientIP, mw, h), otterGoRouter(mw, h)
-	token := bearer(t, uuid.New())
+	token, mappedToken := bearer(t, uuid.New()), bearer(t, uuid.New(), "idp-role")
 
 	var others []string // every capability, to drop one at a time
 	for _, rt := range lirRoutes {
@@ -320,6 +330,28 @@ func TestResponses_SameAsOtterGo(t *testing.T) {
 				t.Errorf("%s %s, %s: %d %s", rt.method, rt.path, tc.name, a.Code, a.Body)
 			}
 		}
+
+		// Limited to one organization, through a direct or a mapped role.
+		dim, org := "organization", uuid.NewString()
+		for name, s := range map[string]struct {
+			token string
+			store fakeStore
+		}{
+			"direct role": {token, fakeStore{caps: []string{rt.capability},
+				scopes: []dbq.GetUserScopedCapabilitiesRow{{Code: rt.capability, ScopeType: &dim, TargetID: &org}}}},
+			"mapped role": {mappedToken, fakeStore{
+				mapped: []dbq.GetIdpRoleScopedCapabilitiesRow{{Code: rt.capability, ScopeType: dim, TargetID: org}}}},
+		} {
+			*store = s.store
+			a, b := send(mine, rt.method, path, s.token, `{"reason":"x"}`), send(otter, rt.method, path, s.token, `{"reason":"x"}`)
+			if a.Code != b.Code || a.Body.String() != b.Body.String() {
+				t.Errorf("%s %s, limited %s: lir %d %q, otter-go %d %q", rt.method, rt.path, name, a.Code, a.Body, b.Code, b.Body)
+			}
+			if refused := a.Code == 403; refused != rt.unlimited || a.Code == 401 || a.Code >= 500 {
+				t.Errorf("%s %s, limited %s: %d %s, want 403 = %v", rt.method, rt.path, name, a.Code, a.Body, rt.unlimited)
+			}
+		}
+		*store = fakeStore{}
 	}
 
 	store.caps = []string{"*"}
