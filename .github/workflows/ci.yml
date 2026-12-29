@@ -556,12 +556,14 @@ jobs:
       # dependabot-triggered runs or to fork PRs. REPO1/REPO1_USER must
       # also exist under Settings > Secrets > Dependabot or every
       # dependabot PR fails here.
+      #
+      # A script and not the podman-login action, because the action tries
+      # once and connections to registry1 sometimes time out.
       - name: Log in to registry1.dso.mil (Iron Bank)
-        uses: redhat-actions/podman-login@50c2d9a331bb67c8fdab99b86455fad05e2e3252 # v2.0
-        with:
-          registry: registry1.dso.mil
-          username: ${{ secrets.REPO1_USER }}
-          password: ${{ secrets.REPO1 }}
+        env:
+          REGISTRY_USER: ${{ secrets.REPO1_USER }}
+          REGISTRY_PASSWORD: ${{ secrets.REPO1 }}
+        run: .github/scripts/registry-login.sh registry1.dso.mil
 
       # arm64 shards need binfmt handlers for the final-stage RUNs.
       # qemu-user-binfmt (qemu-user-static before Ubuntu 26.04) registers
