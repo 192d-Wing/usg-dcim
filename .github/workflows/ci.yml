@@ -76,8 +76,8 @@ jobs:
           # Matches the golang:1.26-alpine builder in every Containerfile —
           # test on what we ship on. go.work's go directive is the floor,
           # not this value; setup-go v6 defaults GOTOOLCHAIN=local, so this
-          # only has to satisfy it, and 1.27.3 >= go.work's 1.26.9.
-          go-version: '1.27.3'
+          # only has to satisfy it, and 1.27.5 >= go.work's 1.26.9.
+          go-version: '1.27.5'
           # Cache derived from the per-package go.sum so each matrix shard
           # gets its own warm cache without cross-contamination.
           cache-dependency-path: packages/${{ matrix.pkg }}/go.sum
@@ -209,7 +209,7 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version: '1.27.3'
+          go-version: '1.27.5'
           cache-dependency-path: packages/otter-go/go.sum
 
       # sqlc runs via the go.mod `tool` directive — version and hashes
@@ -277,7 +277,7 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version: '1.27.3'
+          go-version: '1.27.5'
           cache-dependency-path: packages/wolf/coredns-nsec3sign/go.sum
 
       - name: go build
@@ -335,7 +335,7 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version: '1.27.3'
+          go-version: '1.27.5'
           cache-dependency-path: packages/otter-go/go.sum
 
       - name: Build otter-go and lir
@@ -588,7 +588,7 @@ jobs:
       # images would stop sharing the alpine/nginx/UBI base layers.
       - name: Build ${{ matrix.image }} (native, build-only shards)
         if: ${{ !matrix.platforms }}
-        uses: redhat-actions/buildah-build@719e3c40d8af9790c23eca13f7daa339f2867034 # v3.1.0
+        uses: redhat-actions/buildah-build@fe349219661724c38ee6c7c550cf888f5516b32e # v3.2.0
         with:
           image: ${{ matrix.image }}
           tags: ${{ env.IMAGE_TAGS }}
@@ -657,7 +657,7 @@ jobs:
 
       - name: Push ${{ matrix.image }} to ghcr.io
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.publish != 'no'
-        uses: redhat-actions/push-to-registry@94ade333c38ecc0e60e94785125d9a52ca423b37 # v3.0.0
+        uses: redhat-actions/push-to-registry@8574edeb4472e7345a0730cd12948183718000d3 # v3.0.1
         with:
           # The assembled manifest list (multi-arch shards are the only
           # publishable ones) under the same tags the assembly step
