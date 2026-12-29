@@ -169,7 +169,7 @@ func TestAdminGrants_OnlyWhatTheCallerHoldsWithoutLimit(t *testing.T) {
 					roleByID:  map[uuid.UUID]dbq.Role{role: {ID: role, PermissionCodes: json.RawMessage(codes.json)}},
 					oidcByID: map[uuid.UUID]dbq.OidcRoleMapping{mapping: {
 						ID: mapping, DcimRoleID: role, ScopeDimension: &region, ScopeTarget: &target}},
-					scopeMatches: map[string]int64{"region=EAST": 1},
+					scopeMatches: map[string]int64{"region=EAST": 1, "site=" + user.String(): 1},
 				}
 				if err := json.Unmarshal([]byte(codes.json), &f.userCaps); err != nil {
 					t.Fatal(err)

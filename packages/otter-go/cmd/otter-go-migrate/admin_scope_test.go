@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"testing"
@@ -88,4 +89,79 @@ func TestAdminScope_Live(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Saving and removing an assignment change the role and its limits
+// together: when one step fails, everything stays as it was.
+func TestAssignmentAllOrNothing_Live(t *testing.T) {
+	e := newScopeEnv(t)
+	e.exec(`INSERT INTO roles (id, name, permission_codes, is_system) VALUES (gen_random_uuid(), 'FullAdmin', '["*"]', true)`)
+	adminUser, _ := e.newUser()
+	e.assign(adminUser, "FullAdmin", "")
+	cred := e.session(adminUser)
+	user, _ := e.newUser()
+	rows := func(want string) {
+		t.Helper()
+		var got string
+		if err := e.pool.QueryRow(context.Background(), `
+			SELECT count(DISTINCT ur.id) || ' roles, ' || count(s.id) || ' limits'
+			FROM user_roles ur LEFT JOIN role_scopes s ON s.assignment_id = ur.id WHERE ur.user_id = $1`, user).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Errorf("user has %s, want %s", got, want)
+		}
+	}
+	var reader uuid.UUID
+	if err := e.pool.QueryRow(context.Background(), `SELECT id FROM roles WHERE name = 'Reader'`).Scan(&reader); err != nil {
+		t.Fatal(err)
+	}
+	body := fmt.Sprintf(`{"user_id":%q,"role_id":%q,"scopes":[{"scope_type":"site","target_id":%q},{"scope_type":"fabric","target_id":%q}]}`,
+		user, reader, siteEast, fabricA)
+
+	// The first limit is stored, the second one is refused.
+	e.exec(`ALTER TABLE role_scopes ADD CONSTRAINT test_refuse CHECK (scope_type::text <> 'fabric')`)
+	if rec := e.call(cred, "POST", "/admin/assignments", body); rec.Code < 400 {
+		t.Errorf("create with a refused limit = %d, want an error", rec.Code)
+	}
+	rows("0 roles, 0 limits")
+	e.exec(`ALTER TABLE role_scopes DROP CONSTRAINT test_refuse`)
+
+	// Targets that don't exist are refused as well.
+	for _, scope := range []string{
+		`{"scope_type":"site"}`, `{"scope_type":"site","target_id":""}`, `{"scope_type":"enclave","target_id":" "}`,
+		`{"scope_type":"site","target_id":"E1"}`, `{"scope_type":"organization","target_id":"Acme"}`,
+		`{"scope_type":"region","target_id":"` + unused + `"}`, `{"scope_type":"site","target_id":"` + unused + `"}`,
+		`{"scope_type":"site_group","target_id":"` + unused + `"}`, `{"scope_type":"organization","target_id":"` + unused + `"}`,
+		`{"scope_type":"fabric","target_id":"` + unused + `"}`, `{"scope_type":"site","target_id":"` + fabricA + `"}`,
+	} {
+		bad := fmt.Sprintf(`{"user_id":%q,"role_id":%q,"scopes":[{"scope_type":"site","target_id":%q},%s]}`, user, reader, siteEast, scope)
+		if rec := e.call(cred, "POST", "/admin/assignments", bad); rec.Code != http.StatusBadRequest {
+			t.Errorf("create with %s = %d, want 400", scope, rec.Code)
+		}
+	}
+	rows("0 roles, 0 limits")
+
+	rec := e.call(cred, "POST", "/admin/assignments", body)
+	var created struct {
+		ID uuid.UUID `json:"id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); rec.Code != http.StatusCreated || err != nil {
+		t.Fatalf("create = %d %s", rec.Code, rec.Body)
+	}
+	rows("1 roles, 2 limits")
+
+	// The limits can be deleted, the role can not.
+	e.exec(`CREATE TABLE test_ref (id uuid REFERENCES user_roles (id))`)
+	e.exec(`INSERT INTO test_ref VALUES ($1)`, created.ID)
+	if rec := e.call(cred, "DELETE", "/admin/assignments/"+created.ID.String(), ""); rec.Code < 400 {
+		t.Errorf("delete of a role still in use = %d, want an error", rec.Code)
+	}
+	rows("1 roles, 2 limits")
+
+	e.exec(`DROP TABLE test_ref`)
+	if rec := e.call(cred, "DELETE", "/admin/assignments/"+created.ID.String(), ""); rec.Code != http.StatusNoContent {
+		t.Errorf("delete = %d %s", rec.Code, rec.Body)
+	}
+	rows("0 roles, 0 limits")
 }

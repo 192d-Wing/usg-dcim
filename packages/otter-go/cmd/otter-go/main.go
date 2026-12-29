@@ -119,7 +119,8 @@ func main() {
 			}
 		}
 	}
-	adh := &admin.Handler{Q: q, Audit: q, DefaultDnsRecursiveUpstreams: dnsDefault}
+	adh := admin.NewHandler(db)
+	adh.DefaultDnsRecursiveUpstreams = dnsDefault
 	srh := &search.Handler{Q: q}
 	dah := &dashboards.Handler{
 		Q: q,

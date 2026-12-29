@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -91,14 +92,16 @@ func TestListUserAssignments_EmptyArrayForUserWithoutRoles(t *testing.T) {
 func TestCreateAssignment_HappyPath(t *testing.T) {
 	userID := uuid.New()
 	roleID := uuid.New()
+	site := uuid.New().String()
 	f := &fakeQ{
+		scopeMatches:  map[string]int64{"site=" + site: 1},
 		roleByID:      map[uuid.UUID]dbq.Role{roleID: {ID: roleID, Name: "viewer", PermissionCodes: json.RawMessage(`["inventory:sites:read"]`)}},
 		roleNamesByID: map[uuid.UUID]string{roleID: "viewer"},
 	}
 	body, _ := json.Marshal(map[string]any{
 		"user_id": userID, "role_id": roleID,
 		"scopes": []map[string]any{
-			{"scope_type": "site", "target_id": uuid.New().String()},
+			{"scope_type": "site", "target_id": strings.ToUpper(site)},
 			{"scope_type": "global"},
 		},
 	})
@@ -108,6 +111,9 @@ func TestCreateAssignment_HappyPath(t *testing.T) {
 	}
 	if len(f.gotScopeCreates) != 2 {
 		t.Errorf("got %d scope creates, want 2", len(f.gotScopeCreates))
+	}
+	if got := f.gotScopeCreates[0].TargetID; got == nil || *got != site {
+		t.Errorf("stored target = %v, want %s", got, site)
 	}
 	if f.gotAssignmentCreate != [2]uuid.UUID{userID, roleID} {
 		t.Errorf("forwarded ids wrong: %v", f.gotAssignmentCreate)
@@ -142,6 +148,74 @@ func TestCreateAssignment_UnknownScopeTypeIs400(t *testing.T) {
 	rec := doReq(t, mount(&fakeQ{}), "POST", "/admin/assignments", body)
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("status = %d, want 400 (unknown scope_type)", rec.Code)
+	}
+}
+
+// Every scope is checked before anything is written.
+func TestCreateAssignment_ScopeTargets(t *testing.T) {
+	known := uuid.NewString()
+	long := strings.Repeat("é", 255) // 255 characters, 510 bytes
+	type row = map[string]any
+	cases := []struct {
+		name  string
+		scope row
+		want  int
+	}{
+		{"global", row{"scope_type": "global"}, 201},
+		{"global, too long", row{"scope_type": "global", "target_id": long + "x"}, 400},
+		{"enclave", row{"scope_type": "enclave", "target_id": "blue"}, 201},
+		{"enclave, longest", row{"scope_type": "enclave", "target_id": long}, 201},
+		{"enclave, too long", row{"scope_type": "enclave", "target_id": long + "x"}, 400},
+		{"classification", row{"scope_type": "classification", "target_id": "CUI"}, 201},
+	}
+	for scopeType := range validScopeTypes {
+		if scopeType == "global" {
+			continue
+		}
+		cases = append(cases, []struct {
+			name  string
+			scope row
+			want  int
+		}{
+			{scopeType + ", no target", row{"scope_type": scopeType}, 400},
+			{scopeType + ", empty", row{"scope_type": scopeType, "target_id": ""}, 400},
+			{scopeType + ", blank", row{"scope_type": scopeType, "target_id": " \t"}, 400},
+		}...)
+		if scopeType == "enclave" || scopeType == "classification" {
+			continue
+		}
+		cases = append(cases, []struct {
+			name  string
+			scope row
+			want  int
+		}{
+			{scopeType + ", known", row{"scope_type": scopeType, "target_id": known}, 201},
+			{scopeType + ", unknown", row{"scope_type": scopeType, "target_id": uuid.NewString()}, 400},
+			{scopeType + ", name", row{"scope_type": scopeType, "target_id": "East"}, 400},
+		}...)
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			roleID := uuid.New()
+			f := &fakeQ{
+				roleByID:     map[uuid.UUID]dbq.Role{roleID: {ID: roleID, PermissionCodes: json.RawMessage(`["inventory:sites:read"]`)}},
+				scopeMatches: map[string]int64{},
+			}
+			for scopeType := range uuidScopeTypes {
+				f.scopeMatches[scopeType+"="+known] = 1
+				f.scopeMatches[scopeType+"=East"] = 1 // names are for mappings only
+			}
+			body, _ := json.Marshal(map[string]any{"user_id": uuid.New(), "role_id": roleID,
+				"scopes": []row{{"scope_type": "site", "target_id": known}, tc.scope}})
+			rec := doReq(t, mount(f), "POST", "/admin/assignments", body)
+			if rec.Code != tc.want {
+				t.Fatalf("status = %d %s, want %d", rec.Code, rec.Body, tc.want)
+			}
+			wrote := f.gotAssignmentCreate != [2]uuid.UUID{} || len(f.gotScopeCreates) > 0
+			if wrote != (tc.want == 201) {
+				t.Errorf("wrote = %v with status %d", wrote, rec.Code)
+			}
+		})
 	}
 }
 

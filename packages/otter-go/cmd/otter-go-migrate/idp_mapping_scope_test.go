@@ -133,7 +133,7 @@ func newScopeEnv(t *testing.T) *scopeEnv {
 	})
 	(&sites.Handler{Q: e.q}).Mount(r)
 	(&lir.Handler{Q: e.q}).Mount(r)
-	(&admin.Handler{Q: e.q}).Mount(r)
+	admin.NewHandler(pool).Mount(r)
 	e.router = r
 	return e
 }
