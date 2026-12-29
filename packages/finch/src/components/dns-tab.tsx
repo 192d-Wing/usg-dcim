@@ -5090,7 +5090,9 @@ function CatalogZonesPanel({ fabricId, canWrite }: { fabricId: string; canWrite:
 
   const acl = fabric?.catalog_transfer_acl ?? null;
 
-  if (catalogQ.isLoading || fabricQ.isLoading) {
+  // Only until the first answer: after a failure isLoading is true again for
+  // each retry, which would close an open dialog.
+  if ((catalogQ.isLoading && !catalogQ.isFetched) || (fabricQ.isLoading && !fabricQ.isFetched)) {
     return <Spinner />;
   }
 

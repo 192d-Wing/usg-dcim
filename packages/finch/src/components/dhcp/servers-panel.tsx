@@ -96,13 +96,14 @@ export function ServersPanel({ caps, fabrics, onOpen }: {
     }
   }
 
-  if (servers.isError) return <LoadError what="DHCP servers" error={servers.error} onRetry={() => servers.refetch()} />;
+  if (servers.isLoadingError) return <LoadError what="DHCP servers" error={servers.error} onRetry={() => servers.refetch()} />;
   const items = servers.data ?? [];
   const hasActions = caps.serverUpdate || caps.serverDelete;
   const doomed = deleting ? drift.get(deleting.id)?.scopes_total ?? 0 : 0;
 
   return (
     <SpaceBetween size="m">
+      {servers.isError && <LoadError what="DHCP servers" error={servers.error} onRetry={() => servers.refetch()} />}
       {summary.isError && <LoadError what="the drift summary" error={summary.error} onRetry={() => summary.refetch()} />}
       {summary.data && summary.data.fleet.scopes_total > 0 && <FleetSummary summary={summary.data} />}
       <Table<DhcpServer>

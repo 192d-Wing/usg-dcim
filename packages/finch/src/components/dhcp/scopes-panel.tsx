@@ -55,7 +55,7 @@ export function ScopesPanel({ server, caps, onBack }: {
   if (scopeId) {
     return <ScopeDetail scopeId={scopeId} server={server} caps={caps} onBack={() => setScopeId(null)} />;
   }
-  if (scopes.isError) return <LoadError what="scopes" error={scopes.error} onRetry={() => scopes.refetch()} />;
+  if (scopes.isLoadingError) return <LoadError what="scopes" error={scopes.error} onRetry={() => scopes.refetch()} />;
 
   const all = scopes.data ?? [];
   const live = all.filter((s) => s.deleted_at === null);
@@ -87,6 +87,7 @@ export function ScopesPanel({ server, caps, onBack }: {
 
   return (
     <SpaceBetween size="m">
+      {scopes.isError && <LoadError what="scopes" error={scopes.error} onRetry={() => scopes.refetch()} />}
       {!server.enabled && <Alert type="warning">This server is disabled. DCIM will not push to it.</Alert>}
       <Table<DhcpScope>
         variant="container"

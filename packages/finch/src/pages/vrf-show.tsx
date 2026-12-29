@@ -25,6 +25,7 @@ import Spinner from '@cloudscape-design/components/spinner';
 import Table from '@cloudscape-design/components/table';
 
 import { http } from '@/lib/http';
+import { LoadError } from '@/components/dhcp/shared';
 import { hasCapability } from '@/lib/access-control-provider';
 
 type Vrf = {
@@ -110,7 +111,7 @@ export function VrfShowPage() {
       </ContentLayout>
     );
   }
-  if (vrfQ.isError || !vrfQ.data) {
+  if (!vrfQ.data) {
     return (
       <ContentLayout header={<Header variant="h1">VRF</Header>}>
         <Box color="text-status-error">Failed to load VRF.</Box>
@@ -143,6 +144,7 @@ export function VrfShowPage() {
       }
     >
       <SpaceBetween size="l">
+        {vrfQ.isError && <LoadError what="the latest VRF data" error={vrfQ.error} onRetry={() => vrfQ.refetch()} />}
         <VrfMetadataPanel vrf={vrf} canWrite={canWrite} />
         <BgpPeerBindingsPanel vrf={vrf} canWrite={canWrite} />
       </SpaceBetween>
