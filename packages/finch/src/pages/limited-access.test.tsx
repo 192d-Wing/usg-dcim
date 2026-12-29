@@ -6,6 +6,7 @@ import type { Organization } from '@/components/organizations-tab';
 
 const seen = vi.hoisted(() => ({
   held: undefined as unknown,
+  template: 'organization',
   items: [] as unknown[],
   clicks: new Map<string, () => unknown>(),
   success: vi.fn(),
@@ -52,11 +53,15 @@ beforeEach(() => {
 });
 
 describe('registration review', () => {
-  const review = (held: HeldCaps, status: 'draft' | 'submitted' | 'approved' = 'submitted') => renderToStaticMarkup(
+  const review = (
+    held: HeldCaps & { id?: string | null },
+    status: 'draft' | 'submitted' | 'approved' = 'submitted',
+    requester: string | undefined = 'u1',
+  ) => renderToStaticMarkup(
     <ReviewModal
-      held={held}
+      me={held}
       registration={{
-        id: 'r1', template_type: 'organization', action_type: 'N', organization_id: 'o1', requester_user_id: 'u1',
+        id: 'r1', template_type: seen.template, action_type: 'N', organization_id: 'o1', requester_user_id: requester as string,
         status, push_to_arin: null, submitted_at: null, decided_at: null, decision_notes: null,
         created_at: '', updated_at: '',
       }}
@@ -79,6 +84,45 @@ describe('registration review', () => {
   test('each decision goes by its own capability', () => {
     expect(buttons({ capabilities: ['nicreg:*:*'], unlimited_capabilities: ['nicreg:requests:reject'] }))
       .toEqual(['Cancel registration', 'Reject']);
+  });
+
+  const OWN = 'You made this request. Another person must approve it.';
+  const offered = (html: string) => ['Reject', 'Approve', OWN].filter((t) => html.includes(`>${t}<`));
+
+  test('their own form: no Approve but the reason, and Reject stays', () => {
+    const html = review({ id: 'u1', ...all('nicreg:*:*') });
+    expect(offered(html)).toEqual(['Reject', OWN]);
+    expect(html).toContain('>Decision or cancellation notes<');
+  });
+  test('the ARIN choice goes with Approve', () => {
+    const arin = (id: string) => {
+      const template = seen.template;
+      seen.template = 'network';
+      const html = review({ id, ...all('nicreg:*:*') });
+      seen.template = template;
+      return html.includes('Flow this registration up to ARIN');
+    };
+    expect(arin('u2')).toBe(true);
+    expect(arin('u1')).toBe(false);
+  });
+  test('their own form, only approve and cancel held: the note is for cancelling', () => {
+    const html = review({ id: 'u1', ...all('nicreg:requests:approve', 'nicreg:requests:cancel') });
+    expect(offered(html)).toEqual([OWN]);
+    expect(html).toContain('>Cancellation note<');
+  });
+  test.each([
+    ['someone else made it', 'u2', 'u1'],
+    ['the user ID is unknown', null, 'u1'],
+    ['the user ID is missing', undefined, 'u1'],
+    ['the user ID is empty', '', ''],
+    ['the requester is missing', 'u1', ''],
+  ])('Approve is there when %s', (_name, id, requester) => {
+    expect(offered(review({ id, ...all('nicreg:*:*') }, 'submitted', requester))).toEqual(['Reject', 'Approve']);
+  });
+  test('no reason where Approve would not be anyway', () => {
+    expect(offered(review({ id: 'u1', ...none('nicreg:*:*') }))).toEqual([]);
+    expect(offered(review({ id: 'u1', ...all('nicreg:*:*') }, 'draft'))).toEqual([]);
+    expect(offered(review({ id: 'u1', ...all('nicreg:*:*') }, 'approved'))).toEqual([]);
   });
 
   // The note goes with a decision and with a cancellation, so whoever can do

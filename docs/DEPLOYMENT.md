@@ -331,6 +331,11 @@ classification.
   to return a block and read their own. One role without a scope is enough. Someone who
   also has a limited role for the same decision was held to that limit until now, and can
   **gain** decisions on all organizations.
+- **Nobody approves what they asked for.** Approving a LIR request or NIC form gives 403 to
+  the person who made it, also to an administrator. For a NIC form, that is the person who
+  created it and the one who submitted it. There is no setting to turn this off, so you need
+  [at least two people who can approve](#before-make-sure-that-two-people-can-approve).
+  Rejecting one's own is still allowed.
 - **Name and ARIN handle of an organization, and the organization of a site,** change only
   with `inventory:organizations:update` or `inventory:sites:update` without a scope.
   Sending the current value is allowed.
@@ -370,6 +375,94 @@ an administrator with [`bootstrap-admin`](#first-administrator). It also works a
 upgrade, when nobody can sign in as an administrator anymore. Use an identity provider
 role that has no mapping yet, or the email address of a new local account: the command
 does not change existing mappings or accounts.
+
+#### Before: make sure that two people can approve
+
+Every installation that uses LIR requests or NIC forms needs at least two people who can
+approve. If a NIC form is created by one of them and submitted by the other, it needs a third.
+
+Run the [query for administrators](#before-make-sure-an-administrator-remains) again: everyone
+it lists can approve. You are ready if it shows two different people who can sign in. Count
+people, not rows: one person can have two accounts, or an account and an identity provider
+role. For an identity provider role, look up its members there.
+
+The query shows only roles with every capability. People with a narrower role count too, if it
+has `lir:requests:approve` for LIR requests, or `nicreg:requests:approve` for NIC forms, and is
+assigned or mapped without a scope. Check these on the Admin page.
+
+If there is only one person, give a second one such a role before you upgrade. Do not give the
+first person another account: the rule is there so that two people look at each request.
+
+Requests and forms that a sole approver made and that are still waiting stay as they are after
+the upgrade. The second person can approve them. If the first person rejects or cancels one
+instead, someone else can make it again. What was approved before stays approved.
+
+#### Before: find people with two accounts
+
+The rule compares accounts, not people. One person can end up with two: a local account and
+one for SSO or the console.
+
+- **SSO** links to an existing account with the same email only if the provider confirms the
+  email and the account has no password and no other identity. With another email, it creates
+  a second account. With the same email but a password on the account, sign-in is refused.
+- **The console** never links by email. It uses the account that SSO already linked to the
+  same identity, and otherwise creates a new one at the first sign-in. Its email ends in
+  `@users.invalid`.
+
+Compare the names on the Admin page. If someone has only a local account so far, link it to their
+SSO sign-in **before** they first use the console:
+
+1. Check that another administrator can sign in.
+2. Check that the account's email is exactly the one the provider confirms, also in upper and
+   lower case. If it is not, leave the password as it is: SSO would create a second account, and
+   the first could no longer be used. This is usual for an account made with `bootstrap-admin`.
+   Use the steps for two accounts below.
+3. Clear the password as described in
+   [Which account an SSO login uses](dev/sso-roles.md#which-account-an-sso-login-uses), and have
+   the person sign in with SSO right away. Until then, the account goes to the first identity for
+   which the provider confirms this email.
+4. Check that `sso_subject` of the account is set and is theirs.
+
+Without direct SSO, DCIM cannot link the accounts. It cannot merge two existing accounts either.
+
+If there are two accounts, keep the one for SSO or the console:
+
+1. Check that the person can sign in with it and has the roles they need.
+2. Check that another administrator can still get in.
+3. Replace the API tokens of the local account that collectors or scripts use. Then sign in with
+   that account and revoke its tokens: the page lists only one's own.
+4. Disable the local account on the Admin page. This also stops its sessions, and any token that
+   is left for as long as the account stays disabled.
+
+Nobody should approve a request that they made with their other account.
+
+**Keep a way back in.** Someone with database access can always add an administrator with
+[`bootstrap-admin`](#first-administrator): through an identity provider role without a mapping, or
+as a local account with a new email address. It does not enable a disabled account. A local
+account helps only where local sign-in works, so not with `DCIM_LOCAL_LOGIN_DISABLED` or
+`OTTER_AUTH_MODE=console`. If you keep a local account for emergencies, do not use it for requests.
+
+#### Before: find NIC forms that nobody can approve
+
+A form that was saved as a draft and submitted later can be approved only if the audit log says
+who submitted it. In older versions, that row could be missing. Approving such a form gives 409.
+Reject it and make it again. This lists the waiting ones. It only reads:
+
+```sql
+SELECT n.id, n.template_type, o.name AS organization, u.email AS created_by, n.created_at, n.submitted_at
+FROM nic_registrations n
+JOIN organizations o ON o.id = n.organization_id
+JOIN users u ON u.id = n.requester_user_id
+WHERE n.status = 'submitted'
+  AND n.submitted_at IS DISTINCT FROM n.created_at
+  AND NOT EXISTS (SELECT 1 FROM audit_log a
+                  WHERE a.target_type = 'nic_registration' AND a.target_id = n.id::text
+                    AND a.action = 'nicreg.submit' AND a.actor_user_id IS NOT NULL)
+ORDER BY n.submitted_at;
+```
+
+Run it again when all old pods are gone. Do not empty `audit_log` while forms are waiting, or
+those that were submitted later can no longer be approved.
 
 #### Before: find who loses access
 
@@ -572,20 +665,23 @@ ORDER BY u.email, t.name;
 #### After: check
 
 1. Sign in as an administrator and open the Admin page.
-2. Sign in as someone who decides on requests, and approve or reject one in `/lir/`.
+2. Sign in as someone who decides on requests, and approve or reject one that
+   someone else made, in `/lir/`.
 3. If limited users could approve before, review `audit_log` for `lir.request.approve`,
    `lir.request.reject`, `lir.allocation.return-confirm`, `lir.allocation.arin.retry`,
    `nicreg.approve` and `nicreg.reject`.
 
 Ask users to reload pages that were open during the upgrade; until then they show the old
-buttons. After that, finch and wren show the decisions only to people who can make them.
+buttons. After that, finch and wren show the decisions only to people with an unlimited role for them,
+and do not offer to approve what the user made.
 In finch, limited users no longer see **New site**, and see the name and ARIN handle of an
-organization read-only. Two cases are left where finch offers an action that the API refuses:
+organization read-only. Three cases are left where finch offers an action that the API refuses:
 
 - **New site**, for someone with an unlimited role and also a directly assigned limited
   role for exactly `inventory:sites:create`: 403.
 - **Edit** of an organization or site that the user can see, but that their role for
   changes does not cover: 404 for an organization, 403 for a site.
+- **Approve**, for a NIC form that the user submitted but someone else created: 403.
 
 In finch, the buttons under **IPAM > Organizations** now follow
 `inventory:organizations:create`, `inventory:organizations:update` and

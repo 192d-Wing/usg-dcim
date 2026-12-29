@@ -335,7 +335,8 @@ func TestRestrictedRole_Live(t *testing.T) {
 		t.Errorf("tenant supernet: %s", got)
 	}
 	call(t, h, "POST", "/requests/"+reqB+"/reject", nic, `{"reason":"no"}`, 200)
-	reqB2 := call(t, h, "POST", "/requests", nic, request(orgB, ""), 201)["id"].(string)
+	asks := bearer(t, db.user([]string{"lir:requests:create"}, uuid.Nil))
+	reqB2 := call(t, h, "POST", "/requests", asks, request(orgB, ""), 201)["id"].(string)
 	allocB := call(t, h, "POST", "/requests/"+reqB2+"/approve", nic, "", 200)["allocation"].(map[string]any)
 	if allocB["prefix"] != "10.20.0.16/28" {
 		t.Errorf("second allocation: %v", allocB["prefix"])
@@ -604,7 +605,8 @@ func TestWorker_Live(t *testing.T) {
 	db.exec(`INSERT INTO supernets (id, fabric_id, vrf_id, prefix) VALUES ($1, $2, $3, '10.20.0.0/24')`, source, fabric, vrf)
 	pool := call(t, h, "POST", "/pools", nic, `{"name":"P","slug":"p","ip_family":4,"min_prefix_length":25,"max_prefix_length":30,"arin_parent_net_handle":"NET-1"}`, 201)["id"].(string)
 	call(t, h, "POST", "/pools/"+pool+"/supernets", nic, `{"supernet_id":"`+source.String()+`"}`, 204)
-	req := call(t, h, "POST", "/requests", nic, `{"organization_id":"`+org.String()+`","pool_id":"`+pool+`","ip_family":4,"prefix_length":28,"justification":"x"}`, 201)["id"].(string)
+	asks := bearer(t, db.user([]string{"lir:requests:create"}, uuid.Nil))
+	req := call(t, h, "POST", "/requests", asks, `{"organization_id":"`+org.String()+`","pool_id":"`+pool+`","ip_family":4,"prefix_length":28,"justification":"x"}`, 201)["id"].(string)
 	alloc := call(t, h, "POST", "/requests/"+req+"/approve", nic, "", 200)["allocation"].(map[string]any)["id"].(string)
 
 	// run drives two workers until the row reaches status, or for a

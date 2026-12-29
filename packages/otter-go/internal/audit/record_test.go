@@ -3,6 +3,7 @@ package audit
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"testing"
@@ -111,5 +112,19 @@ func TestRecord_CarriesConsoleSidAndJti(t *testing.T) {
 	}
 	if _, mutated := in["console_sid"]; mutated {
 		t.Fatal("caller metadata mutated")
+	}
+}
+
+func TestWrite_ReturnsError(t *testing.T) {
+	refused := errors.New("refused")
+	if err := Write(context.Background(), &recRecorder{err: refused}, nopLogger(), Event{Action: "x"}); !errors.Is(err, refused) {
+		t.Errorf("err = %v", err)
+	}
+	if err := Write(context.Background(), nil, nopLogger(), Event{Action: "x"}); err == nil {
+		t.Error("no recorder: want an error")
+	}
+	r := &recRecorder{}
+	if err := Write(context.Background(), r, nopLogger(), Event{Action: "x"}); err != nil || r.gotCalls != 1 {
+		t.Errorf("err = %v, %d calls", err, r.gotCalls)
 	}
 }

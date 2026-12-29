@@ -31,13 +31,13 @@ import (
 // mayDecide is the one place that says who decides on requests, returns and
 // ARIN retries: NIC staff, who hold capCode without a scope limit. A limit to
 // an organization is not enough, or a limited tenant could approve its own
-// request. It does not compare the caller with the requester.
+// request. Who made a request is checked in loadApprovableRequest.
 // Ask it before loading anything, so that a refusal does not tell whether the
 // request or allocation exists. It writes the refusal itself.
 //
 // COMPLIANCE MAPPING:
 // - NIST 800-53: AC-3 (Access Enforcement) — decisions need an unlimited grant
-// - NIST 800-53: AC-5 (Separation of Duties), in part — a grant limited to an organization cannot decide; an unlimited holder can still decide on their own request
+// - NIST 800-53: AC-5 (Separation of Duties), in part — a grant limited to an organization cannot decide; see approveRequest for one's own request
 func mayDecide(w http.ResponseWriter, r *http.Request, capCode string) (auth.Principal, bool) {
 	p, _ := auth.From(r.Context())
 	if !auth.HoldsGlobally(p, capCode) {
@@ -59,6 +59,11 @@ type approveResponse struct {
 	Allocation dbq.LirAllocation `json:"allocation"`
 }
 
+// approveRequest gives the requested space. Nobody approves a request they
+// made, and there is no way around that.
+//
+// COMPLIANCE MAPPING:
+// - NIST 800-53: AC-5 (Separation of Duties), in part — the account that made a request cannot approve it; one person with two accounts is not detected, and confirming a return is not covered
 func (h *Handler) approveRequest(w http.ResponseWriter, r *http.Request) {
 	p, ok := mayDecide(w, r, capRequestsApprove)
 	if !ok {
@@ -72,7 +77,7 @@ func (h *Handler) approveRequest(w http.ResponseWriter, r *http.Request) {
 	if !httpx.DecodeOptionalJSON(w, r, &body) {
 		return
 	}
-	existing, ok := h.loadApprovableRequest(r, w, requestID)
+	existing, ok := h.loadApprovableRequest(r, w, p, requestID)
 	if !ok {
 		return
 	}
@@ -218,15 +223,20 @@ func splitApprovalRow(r dbq.ApproveLirRequestRow) (dbq.LirRequest, dbq.LirAlloca
 	return req, alloc
 }
 
-// loadApprovableRequest fetches the request and verifies it's still
-// pending. Returns (request, true) on success or writes the appropriate
+// loadApprovableRequest fetches the request and verifies that someone else
+// made it and that it's still pending. No query changes the requester, so
+// this holds until the write. Returns (request, true) on success or writes the appropriate
 // error and returns (_, false).
 func (h *Handler) loadApprovableRequest(
-	r *http.Request, w http.ResponseWriter, requestID uuid.UUID,
+	r *http.Request, w http.ResponseWriter, p auth.Principal, requestID uuid.UUID,
 ) (dbq.LirRequest, bool) {
 	existing, err := h.Q.GetLirRequest(r.Context(), requestID)
 	if err != nil {
 		mapErr(w, err, msgRequestNotFound)
+		return dbq.LirRequest{}, false
+	}
+	if p.Is(existing.RequesterUserID) {
+		httpx.Error(w, http.StatusForbidden, auth.MsgOwnRequest)
 		return dbq.LirRequest{}, false
 	}
 	if existing.Status != "pending_approval" {

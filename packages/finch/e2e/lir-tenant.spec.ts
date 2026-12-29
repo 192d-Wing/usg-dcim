@@ -22,7 +22,7 @@ test.beforeAll(async ({ baseURL }) => {
   pool = await world.pool('Shared', await world.fabric('Source'));
   foreignRequest = (await world.request(theirs.id, pool.id, 'Neighbor waiting')).id;
   const approved = await world.request(theirs.id, pool.id, 'Neighbor approved');
-  foreignAllocation = (await world.admin.post(`/lir/requests/${approved.id}/approve`, {})).allocation.id;
+  foreignAllocation = (await world.approve(approved.id)).allocation.id;
 });
 test.afterAll(async () => { await world?.dispose(); });
 
@@ -172,7 +172,7 @@ for (const failing of [false, true]) {
 
 test('asks to return a block', async ({ browser, baseURL }) => {
   const request = await world.request(ours.id, pool.id, 'Return me');
-  const { allocation } = await world.admin.post(`/lir/requests/${request.id}/approve`, {});
+  const { allocation } = await world.approve(request.id);
   const { context } = await contextFor(browser, baseURL!, tenant);
   const page = await context.newPage();
   await page.goto('/lir/allocations');

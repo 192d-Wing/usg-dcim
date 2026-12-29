@@ -267,7 +267,9 @@ pub struct AvailableSupernet {
 pub struct AddressRequest {
     pub id: String,
     pub organization_id: String,
-    pub requester_user_id: String,
+    /// Who made it. Nobody may approve their own.
+    #[serde(default)]
+    pub requester_user_id: Option<String>,
     /// The pool the requester would like, if any.
     pub pool_id: Option<String>,
     pub ip_family: i16,

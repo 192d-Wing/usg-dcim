@@ -51,6 +51,12 @@ fn usable_pool(chosen: &str, pools: &Load<Page<Pool>>, r: &AddressRequest) -> St
         .unwrap_or_default()
 }
 
+/// Whether the signed-in user made the request, so that another person must
+/// approve it. If either is unknown the server decides.
+fn is_own(r: &AddressRequest, user: Option<&str>) -> bool {
+    user.is_some_and(|id| !id.is_empty() && r.requester_user_id.as_deref() == Some(id))
+}
+
 /// The request shown: the chosen one while it is listed, else the first. On the
 /// last of several pages, which "Oldest" opens, it is the oldest instead.
 fn shown<'a>(page: &'a Page<AddressRequest>, chosen: Option<&str>) -> Option<&'a AddressRequest> {
@@ -294,7 +300,7 @@ pub fn Approvals() -> Html {
                         <Detail
                             key={current.id.clone()} heading={detail.clone()} request={current.clone()}
                             organization={names.get(&current.organization_id)} pools={pools.load.clone()} {draft}
-                            {can_approve} {can_reject}
+                            {can_approve} {can_reject} own={is_own(current, session.identity.id.as_deref())}
                             {onchange} onapprove={onapprove.reform({
                                 let request = current.clone();
                                 move |()| request.clone()
@@ -458,6 +464,8 @@ struct DetailProps {
     draft: Draft,
     can_approve: bool,
     can_reject: bool,
+    /// The user made this request.
+    own: bool,
     /// Pool and notes, whichever changed.
     onchange: Callback<(Option<String>, Option<String>)>,
     onapprove: Callback<()>,
@@ -475,6 +483,7 @@ fn Detail(p: &DetailProps) -> Html {
             .map_or_else(|| super::parts::short(id), |pool| pool.name.clone().into()),
         _ => super::parts::short(id),
     });
+    let may_approve = p.can_approve && !p.own;
     let onsubmit = p.onapprove.reform(|e: SubmitEvent| e.prevent_default());
     html! {
         <section aria-labelledby="request" class="border border-line bg-raised p-5">
@@ -498,17 +507,20 @@ fn Detail(p: &DetailProps) -> Html {
             </dl>
             if p.can_approve || p.can_reject {
                 <form novalidate={true} class="mt-5 max-w-xl space-y-4 border-t border-line pt-5" {onsubmit}>
-                    if p.can_approve {
+                    if may_approve {
                         <ApproveFields
                             request={r.clone()} {wanted} pools={p.pools.clone()} draft={p.draft.clone()}
                             onchange={p.onchange.clone()}
                         />
                     }
+                    if p.can_approve && p.own {
+                        <p>{ "You made this request. Another person must approve it." }</p>
+                    }
                     if p.can_reject {
                         <p class="text-muted">{ "Rejecting is final. The organization would have to send a new request." }</p>
                     }
                     <div class="flex flex-wrap gap-2">
-                        if p.can_approve {
+                        if may_approve {
                             <Button submit={true} variant={Variant::Primary} busy={p.draft.busy}>
                                 { if p.draft.busy { "Approving" } else { "Approve" } }
                             </Button>
@@ -666,6 +678,25 @@ fn RejectDialog(p: &RejectDialogProps) -> Html {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn own_requests_are_known_by_the_user_id() {
+        let path = "tests/fixtures/api/requests.json";
+        let page: Page<AddressRequest> =
+            serde_json::from_str(&std::fs::read_to_string(path).expect(path)).expect(path);
+        let mut r = page.items[0].clone();
+        for (requester, user, own) in [
+            (Some("a"), Some("a"), true),
+            (Some("a"), Some("b"), false),
+            (Some("a"), None, false),
+            (None, Some("a"), false),
+            (None, None, false),
+            (Some(""), Some(""), false),
+        ] {
+            r.requester_user_id = requester.map(Into::into);
+            assert_eq!(is_own(&r, user), own, "{requester:?} {user:?}");
+        }
+    }
 
     #[test]
     fn selection_moves_to_a_neighbour() {

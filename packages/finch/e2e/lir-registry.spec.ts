@@ -2,7 +2,7 @@
 // moves, through the LIR app.
 import { randomUUID } from 'node:crypto';
 import { test, expect, type BrowserContext, type Page } from '@playwright/test';
-import { LirWorld, OPERATOR_CAPS, POOL_ADMIN_CAPS, button, contextFor, heading, rowOf, said, type LirUser } from './lir-helpers';
+import { LirWorld, OPERATOR_CAPS, OWN_REQUEST, OWN_REQUEST_NOTE, POOL_ADMIN_CAPS, button, contextFor, heading, rowOf, said, type LirUser } from './lir-helpers';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -83,10 +83,42 @@ test('rejects a request with a reason', async () => {
   expect(await world.admin.get(`/lir/requests/${request.id}`)).toMatchObject({ status: 'rejected', decision_notes: 'Use the existing block' });
 });
 
+test('nobody approves their own request, but they may reject it', async () => {
+  const mine = async (justification: string, prefixLength: number): Promise<string> => {
+    const r = await world.call(operator.token, 'POST', '/lir/requests', {
+      organization_id: org.id, pool_id: first.id, ip_family: 4, prefix_length: prefixLength, justification,
+    });
+    expect(r.status()).toBe(201);
+    return (await r.json()).id;
+  };
+  const id = await mine(`Own ${world.run}`, 30);
+  await page.goto('/lir/approvals');
+  await page.getByRole('button', { name: new RegExp(`/30.*${org.name}`, 's') }).click();
+  await expect(page.getByText(`Own ${world.run}`)).toBeVisible();
+  await expect(page.getByText(OWN_REQUEST_NOTE)).toBeVisible();
+  await expect(button(page, 'Approve')).toHaveCount(0);
+
+  const refused = await world.call(operator.token, 'POST', `/lir/requests/${id}/approve`, {});
+  expect(refused.status()).toBe(403);
+  expect(await refused.json()).toEqual(OWN_REQUEST);
+  expect(await world.admin.get(`/lir/requests/${id}`)).toMatchObject({ status: 'pending_approval' });
+
+  await button(page, 'Reject').click();
+  const dialog = page.getByRole('dialog', { name: /Reject this request/ });
+  await dialog.getByLabel('Reason').fill('Sent by mistake');
+  await button(dialog, 'Reject request').click();
+  await expect(said(page, `Request for /30 from ${org.name} rejected`)).toBeVisible();
+
+  // Another person can approve what this one asks for.
+  const second = await mine(`Own again ${world.run}`, 30);
+  await world.approve(second);
+  expect(await world.admin.get(`/lir/requests/${second}`)).toMatchObject({ status: 'approved' });
+});
+
 test('moves an unassigned block, then confirms a return', async () => {
   const target = await world.fabric('Target');
   const request = await world.request(org.id, first.id, `Move ${world.run}`);
-  const { allocation } = await world.admin.post(`/lir/requests/${request.id}/approve`, {});
+  const { allocation } = await world.approve(request.id);
   expect(allocation.prefix.startsWith(within(first.block.prefix))).toBe(true);
 
   await page.goto('/lir/unassigned');
@@ -181,7 +213,7 @@ test('a user limited to one organization, with every LIR right, decides nothing'
   const limited = await world.user('limited-decider', ['lir:*:*'], org.id);
   const waiting = await world.request(org.id, first.id, `Limited ${world.run}`, 29);
   const approved = await world.request(org.id, first.id, `Held ${world.run}`, 29);
-  const { allocation } = await world.admin.post(`/lir/requests/${approved.id}/approve`, {});
+  const { allocation } = await world.approve(approved.id);
   await world.admin.post(`/lir/allocations/${allocation.id}/return-request`, { reason: 'Done' });
   const before = await world.admin.get(`/lir/allocations/${allocation.id}`);
 

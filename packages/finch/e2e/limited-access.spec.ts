@@ -2,7 +2,7 @@
 // the API needs a right without a limit.
 import { test, expect } from '@playwright/test';
 import { FIXTURES } from './helpers';
-import { LirWorld, button, contextFor, rowOf, type LirUser } from './lir-helpers';
+import { LirWorld, OWN_REQUEST, OWN_REQUEST_NOTE, button, contextFor, rowOf, type LirUser } from './lir-helpers';
 
 const CAPS = [
   'nicreg:*:*', 'inventory:organizations:*', 'ipam:subnets:read',
@@ -21,13 +21,7 @@ test.beforeAll(async ({ baseURL }) => {
   await world.admin.patch(`/organizations/${org.id}`, { arin_org_id: `E2E-${world.run}` });
   limited = await world.user('limited', CAPS, org.id);
   staff = await world.user('staff', CAPS);
-  registration = (await world.admin.post('/nic-registrations', {
-    template_type: 'organization', action_type: 'N', organization_id: org.id, status: 'submitted',
-    payload: {
-      agency: 'ARMY', organization_name: org.name, address_line1: '1 Test St', city: 'Testville',
-      state_code: 'VA',
-    },
-  })).registration.id;
+  registration = await world.registration(org);
 });
 test.afterAll(async () => { await world?.dispose(); });
 
@@ -60,6 +54,54 @@ test('only a user without a limit is offered the decision on a registration', as
   await expect(page.getByText('Registration cancelled')).toBeVisible();
   expect((await world.admin.get(`/nic-registrations/${registration}`)).registration)
     .toMatchObject({ status: 'cancelled', decision_notes: 'No longer needed' });
+  await context.close();
+});
+
+test('nobody approves a registration they made, but they may reject it', async ({ browser, baseURL }) => {
+  const customer = await world.organization('Own form');
+  const other = await world.user('other-staff', CAPS);
+  const id = await world.registration(customer, staff.token);
+  const approval = (who: LirUser, form: string) => world.call(who.token, 'POST', `/nic-registrations/${form}/approve`, { push_to_arin: false });
+
+  for (const [user, own] of [[other, false], [staff, true]] as const) {
+    const { context, problems } = await contextFor(browser, baseURL!, user);
+    const page = await context.newPage();
+    await page.goto('/registrations');
+    await page.getByRole('tab', { name: 'Registrations' }).click();
+    await button(rowOf(page, customer.name), 'Open').click();
+    const dialog = page.getByRole('dialog');
+    await expect(button(dialog, 'Reject')).toBeVisible();
+    await expect(button(dialog, 'Approve')).toHaveCount(own ? 0 : 1);
+    await expect(dialog.getByText(OWN_REQUEST_NOTE)).toHaveCount(own ? 1 : 0);
+    if (own) {
+      const refused = await approval(staff, id);
+      expect(refused.status()).toBe(403);
+      expect(await refused.json()).toEqual(OWN_REQUEST);
+      await button(dialog, 'Reject').click();
+      await expect(page.getByText('Registration rejected')).toBeVisible();
+    }
+    expect(problems).toEqual([]);
+    await context.close();
+  }
+  expect((await world.admin.get(`/nic-registrations/${id}`)).registration).toMatchObject({ status: 'rejected' });
+
+  const second = await world.registration(customer, staff.token);
+  expect((await approval(other, second)).status()).toBe(200);
+});
+
+test("who submits another person's draft cannot approve it, and sees why", async ({ browser, baseURL }) => {
+  const customer = await world.organization('Draft');
+  const id = await world.registration(customer, undefined, 'draft');
+  expect((await world.call(staff.token, 'POST', `/nic-registrations/${id}/submit`)).status()).toBe(200);
+  const { context } = await contextFor(browser, baseURL!, staff);
+  const page = await context.newPage();
+  await page.goto('/registrations');
+  await page.getByRole('tab', { name: 'Registrations' }).click();
+  await button(rowOf(page, customer.name), 'Open').click();
+  // The API does not say who submitted it, so the button is there.
+  await button(page.getByRole('dialog'), 'Approve').click();
+  await expect(page.getByText(OWN_REQUEST.detail)).toBeVisible();
+  expect((await world.admin.get(`/nic-registrations/${id}`)).registration).toMatchObject({ status: 'submitted' });
   await context.close();
 });
 

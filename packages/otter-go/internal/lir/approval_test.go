@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
+	"github.com/usg-dcim/packages/otter-go/internal/auth"
 )
 
 // ---- carver unit tests ----
@@ -527,5 +528,42 @@ func TestGetAllocation_NotFound(t *testing.T) {
 		"GET", "/lir/allocations/"+uuid.New().String(), nil)
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("got %d", rec.Code)
+	}
+}
+
+// Nobody approves a request they made. Rejecting it is allowed, as
+// cancelling is.
+func TestApprove_OwnRequest(t *testing.T) {
+	me := globalPrincipal()
+	me.Subject = uuid.New()
+	nobody := globalPrincipal()
+	nobody.Subject = uuid.Nil
+	const refused = `{"detail":"you made this request; another person must approve it"}`
+	for _, tc := range []struct {
+		name      string
+		caller    auth.Principal
+		requester uuid.UUID
+		status    string
+		action    string
+		want      int
+	}{
+		{"own", me, me.Subject, "pending_approval", "approve", 403},
+		{"own, already decided", me, me.Subject, "approved", "approve", 403},
+		{"another person's", me, uuid.New(), "pending_approval", "approve", 200},
+		{"no requester", me, uuid.Nil, "pending_approval", "approve", 200},
+		{"no requester, no caller ID", nobody, uuid.Nil, "pending_approval", "approve", 200},
+		{"reject own", me, me.Subject, "pending_approval", "reject", 200},
+	} {
+		f, id, _ := setupApproveScenario(t)
+		req := f.requests[id]
+		req.RequesterUserID, req.Status = tc.requester, tc.status
+		f.requests[id] = req
+		rec := do(t, mountWith(f, tc.caller), "POST", "/lir/requests/"+id.String()+"/"+tc.action, map[string]any{"reason": "x"})
+		if rec.Code != tc.want || tc.want == 403 && strings.TrimSpace(rec.Body.String()) != refused {
+			t.Errorf("%s: %d %s, want %d", tc.name, rec.Code, rec.Body, tc.want)
+		}
+		if called := f.approveCalled != nil; called != (tc.want == 200 && tc.action == "approve") {
+			t.Errorf("%s: written = %v", tc.name, called)
+		}
 	}
 }

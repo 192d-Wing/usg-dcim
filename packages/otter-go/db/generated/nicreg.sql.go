@@ -204,6 +204,34 @@ func (q *Queries) GetNicRegistration(ctx context.Context, id uuid.UUID) (NicRegi
 	return i, err
 }
 
+const getNicRegistrationSubmitter = `-- name: GetNicRegistrationSubmitter :one
+SELECT count(actor_user_id) > 0 AS known,
+       COALESCE(bool_or(actor_user_id = $1::uuid), false)::bool AS is_user
+FROM audit_log
+WHERE target_type = 'nic_registration' AND target_id = $2::uuid::text
+  AND action = 'nicreg.submit'
+`
+
+type GetNicRegistrationSubmitterParams struct {
+	UserID uuid.UUID `json:"user_id"`
+	ID     uuid.UUID `json:"id"`
+}
+
+type GetNicRegistrationSubmitterRow struct {
+	Known  bool `json:"known"`
+	IsUser bool `json:"is_user"`
+}
+
+// Whether it is known who submitted the form after its creation, and whether
+// it was this user. Only the audit row that is written together with the
+// submission says so; the form names its creator.
+func (q *Queries) GetNicRegistrationSubmitter(ctx context.Context, arg GetNicRegistrationSubmitterParams) (GetNicRegistrationSubmitterRow, error) {
+	row := q.db.QueryRow(ctx, getNicRegistrationSubmitter, arg.UserID, arg.ID)
+	var i GetNicRegistrationSubmitterRow
+	err := row.Scan(&i.Known, &i.IsUser)
+	return i, err
+}
+
 const listNicRegistrations = `-- name: ListNicRegistrations :many
 SELECT id, template_type, action_type, organization_id, requester_user_id, status, push_to_arin, submitted_at, decided_at, decided_by_user_id, decision_notes, created_at, updated_at FROM nic_registrations
 WHERE ($3::uuid[] IS NULL

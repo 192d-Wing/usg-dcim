@@ -253,6 +253,7 @@ export function memory(options) {
       }
       const r = w.requests.filter(inScope(user)).find((x) => x.id === one);
       if (!r) return no(404, 'request not found');
+      if (verb === 'approve' && r.requester_user_id === user.id) return no(403, 'you made this request; another person must approve it');
       if (r.status !== 'pending_approval') return no(409, `request is not in pending_approval; cannot ${verb}`);
       if (verb === 'cancel') return [200, Object.assign(r, { status: 'cancelled', decision_notes: body?.notes ?? null })];
       const decided = { decided_at: now(), decided_by_user_id: user.id };

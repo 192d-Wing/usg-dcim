@@ -183,6 +183,13 @@ capability **without a scope**. With any scope the answer is 403, whether the re
 or allocation exists or not. Organizations submit, cancel, ask to return a block and
 read their own.
 
+Nobody approves a request they made. The answer is 403 `you made this request; another
+person must approve it`, also for an administrator and if the request is already decided.
+A session, a console sign-in and an API token of one account count as the same person.
+Rejecting or cancelling one's own request, confirming a return and retrying ARIN are not
+affected. The same rule holds for NIC forms, for the person who created the form and the
+one who submitted it.
+
 A caller with a scope can name only a `site_id` that the scope covers. For any other
 site, also one that does not exist, the answer is 403.
 

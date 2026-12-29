@@ -610,6 +610,16 @@ func HoldsGlobally(p Principal, code string) bool {
 	return false
 }
 
+// MsgOwnRequest refuses the approval of a request by the person who made it.
+// The web apps show it as it is.
+const MsgOwnRequest = "you made this request; another person must approve it"
+
+// Is reports whether the caller is this user, however they signed in: an API
+// token counts as its owner. No ID matches nobody.
+func (p Principal) Is(user uuid.UUID) bool {
+	return p.Subject != uuid.Nil && p.Subject == user
+}
+
 // patternMatches reports whether `pattern` grants the cap code whose
 // `:`-split is `target`. Same segmented wildcard rules as
 // HasCapability: equal segment counts, and each `pattern` segment

@@ -106,8 +106,8 @@ func TestDecisionScope_Live(t *testing.T) {
 				user := uuid.New()
 				e.exec(`INSERT INTO users (id, email, is_active) VALUES ($1, $2, TRUE)`, user, user.String()+"@example.test")
 				id := uuid.NewString()
-				e.exec(`INSERT INTO nic_registrations (id, template_type, action_type, organization_id, requester_user_id, status)
-				        VALUES ($1, 'network', 'N', $2, $3, 'submitted')`, id, orgAcme, user)
+				e.exec(`INSERT INTO nic_registrations (id, template_type, action_type, organization_id, requester_user_id, status, submitted_at)
+				        VALUES ($1, 'network', 'N', $2, $3, 'submitted', NOW())`, id, orgAcme, user)
 				return id
 			}
 			e.expect(t, tenant, "POST", "/nic-registrations/"+form()+"/cancel", "", 200)

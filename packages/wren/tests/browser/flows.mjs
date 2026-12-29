@@ -537,7 +537,7 @@ export function flows(modes, services = inMemory) {
   flow('approval refused by the server', async ({ as, other }) => {
     // The only /30 of this pool is taken by two /31.
     for (let i = 0; i < 2; i++) {
-      const r = await other('operator', 'POST', '/api/v1/lir/requests', { organization_id: ORG.range, pool_id: POOL.links, ip_family: 4, prefix_length: 31, justification: 'Link' });
+      const r = await other('tenant', 'POST', '/api/v1/lir/requests', { organization_id: ORG.wing, pool_id: POOL.links, ip_family: 4, prefix_length: 31, justification: 'Link' });
       await other('operator', 'POST', `/api/v1/lir/requests/${r.id}/approve`, {});
     }
     state.log = [];
@@ -580,6 +580,61 @@ export function flows(modes, services = inMemory) {
     await onMain(ui);
     assert.equal(await nav(ui).getByText('waiting').count(), 0);
     await done();
+  });
+
+  flow('nobody approves their own request', async ({ as, send, other, embedded }) => {
+    const OWN = 'You made this request. Another person must approve it.';
+    const made = await other('operator', 'POST', '/api/v1/lir/requests', { organization_id: ORG.wing, pool_id: POOL.enterprise, ip_family: 4, prefix_length: 28, justification: 'Cameras' });
+    const approve = `/api/v1/lir/requests/${made.id}/approve`;
+    const refused = await send('operator', 'POST', approve, {});
+    assert.equal(refused.status, 403);
+    assert.equal((await refused.json()).detail, 'you made this request; another person must approve it');
+    state.log = [];
+
+    const { ui, done } = await as('operator', '/approvals');
+    const approvals = nav(ui).filter({ hasText: 'Approvals' });
+    // Their own is the newest, so it is open. It counts as waiting.
+    await detail(ui, /28 for 192d Airlift Wing/).getByText(OWN).waitFor();
+    await approvals.getByText('5 waiting').waitFor();
+    assert.equal(await button(ui, 'Approve').count(), 0);
+    assert.equal(await ui.locator('main form').getByRole('textbox').count(), 0);
+    assert.equal(await ui.getByLabel('Take the block from').count(), 0);
+    assert.equal(await button(ui, 'Reject').count(), 1);
+    await axe(ui, 'own request');
+    await shot(ui, 'approvals-own');
+
+    // Someone else's.
+    await ui.getByRole('button', { name: /27.*192d Airlift Wing/s }).click();
+    await detail(ui, /27 for 192d Airlift Wing/).waitFor();
+    assert.equal(await button(ui, 'Approve').count(), 1);
+    assert.equal(await ui.getByText(OWN).count(), 0);
+
+    await ui.getByRole('button', { name: /28.*192d Airlift Wing/s }).click();
+    await button(ui, 'Reject').click();
+    const dialog = ui.getByRole('dialog', { name: /Reject this request/ });
+    await dialog.getByLabel('Reason').fill('Sent by mistake');
+    await button(dialog, 'Reject request').click();
+    await said(ui, 'Request for /28 from 192d Airlift Wing rejected');
+    await approvals.getByText('4 waiting').waitFor();
+    assert.equal(writes('/approve').length, 0);
+    await done();
+
+    // Requester or user unknown: the button is there and the server decides.
+    const again = await other('operator', 'POST', '/api/v1/lir/requests', { organization_id: ORG.wing, pool_id: POOL.enterprise, ip_family: 4, prefix_length: 28, justification: 'Cameras' });
+    const { requester_user_id, ...anonymous } = again;
+    const me = await other('operator', 'GET', '/api/v1/auth/me');
+    const unknown = [{ 'GET /api/v1/lir/requests': [200, { items: [anonymous], total: 1, limit: 200, offset: 0 }] }];
+    // The console always names the user.
+    if (!embedded) unknown.push({ 'GET /api/v1/auth/me': [200, { ...me, user: null }] });
+    for (const overrides of unknown) {
+      state.overrides = overrides;
+      const opened = await as('operator', '/approvals', { allow: ['status of 403'] });
+      await detail(opened.ui, /28 for 192d Airlift Wing/).waitFor();
+      assert.equal(await opened.ui.getByText(OWN).count(), 0);
+      await button(opened.ui, 'Approve').click();
+      await problem(opened.ui, /you made this request; another person must approve it/i);
+      await opened.done();
+    }
   });
 
   const only = (what) => `Only administrators without a scope limit can ${what}.`;

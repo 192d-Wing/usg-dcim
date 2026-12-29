@@ -126,8 +126,9 @@ func TestUnstorableValues_Live(t *testing.T) {
 	nic := bearer(t, db.user([]string{"lir:*:*"}, uuid.Nil))
 	org := db.organization("Org")
 	pool := newPool(t, h, nic, "p", db.network("10.20.0.0/24")...)
-	pending := newRequest(t, h, nic, org, pool)
-	allocated := newRequest(t, h, nic, org, pool)
+	asks := bearer(t, db.user([]string{"lir:requests:create"}, uuid.Nil)) // not the one who approves
+	pending := newRequest(t, h, asks, org, pool)
+	allocated := newRequest(t, h, asks, org, pool)
 	alloc := call(t, h, "POST", "/requests/"+allocated+"/approve", nic, "", 200)["allocation"].(map[string]any)["id"].(string)
 
 	body := func(base map[string]any, field, value string) string {
@@ -209,6 +210,7 @@ func TestPoolDelete_Live(t *testing.T) {
 	org := db.organization("Org")
 	nets := db.network("10.20.0.0/24", "10.21.0.0/24", "10.22.0.0/24", "10.23.0.0/24", "10.24.0.0/24", "10.25.0.0/24", "10.26.0.0/24")
 
+	asks := bearer(t, db.user([]string{"lir:requests:create"}, uuid.Nil)) // not the one who approves
 	pending := newPool(t, h, nic, "pending", nets[0])
 	newRequest(t, h, nic, org, pending)
 	cancelled := newPool(t, h, nic, "cancelled", nets[1])
@@ -216,7 +218,7 @@ func TestPoolDelete_Live(t *testing.T) {
 	allocated := newPool(t, h, nic, "allocated", nets[2])
 	// Asked for one pool, approved into another: both stay referenced.
 	elsewhere := newPool(t, h, nic, "elsewhere", nets[3])
-	call(t, h, "POST", "/requests/"+newRequest(t, h, nic, org, elsewhere)+"/approve", nic, `{"approved_pool_id":"`+allocated+`"}`, 200)
+	call(t, h, "POST", "/requests/"+newRequest(t, h, asks, org, elsewhere)+"/approve", nic, `{"approved_pool_id":"`+allocated+`"}`, 200)
 
 	attached := func(pool string) int {
 		return scan[int](db, `SELECT count(*) FROM supernets WHERE lir_pool_id = $1`, pool)
@@ -328,9 +330,10 @@ func TestChunkedApprove_Live(t *testing.T) {
 	srv := httptest.NewServer(h)
 	defer srv.Close()
 	nic := bearer(t, db.user([]string{"lir:*:*"}, uuid.Nil))
+	asks := bearer(t, db.user([]string{"lir:requests:create"}, uuid.Nil)) // not the one who approves
 	nets := db.network("10.20.0.0/24", "10.30.0.0/24")
 	asked, override := newPool(t, h, nic, "asked", nets[0]), newPool(t, h, nic, "override", nets[1])
-	request := newRequest(t, h, nic, db.organization("Org"), asked)
+	request := newRequest(t, h, asks, db.organization("Org"), asked)
 
 	body := struct{ io.Reader }{strings.NewReader(`{"approved_pool_id":"` + override + `","notes":"n"}`)}
 	req, err := http.NewRequest("POST", srv.URL+"/api/v1/lir/requests/"+request+"/approve", body)

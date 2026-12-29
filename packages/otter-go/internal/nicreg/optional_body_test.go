@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -23,6 +24,8 @@ type fakeQ struct {
 	decided bool
 	notes   *string
 	push    *bool
+
+	submitter uuid.UUID // who submitted the draft of someone else
 }
 
 func (f *fakeQ) GetNicRegistration(_ context.Context, id uuid.UUID) (dbq.NicRegistration, error) {
@@ -30,6 +33,13 @@ func (f *fakeQ) GetNicRegistration(_ context.Context, id uuid.UUID) (dbq.NicRegi
 		return dbq.NicRegistration{}, pgx.ErrNoRows
 	}
 	return f.reg, nil
+}
+func (f *fakeQ) SubmitNicRegistration(context.Context, uuid.UUID) (dbq.NicRegistration, error) {
+	return f.reg, nil
+}
+func (f *fakeQ) GetNicRegistrationSubmitter(_ context.Context, a dbq.GetNicRegistrationSubmitterParams) (dbq.GetNicRegistrationSubmitterRow, error) {
+	known := a.ID == f.reg.ID && f.submitter != uuid.Nil
+	return dbq.GetNicRegistrationSubmitterRow{Known: known, IsUser: known && a.UserID == f.submitter}, nil
 }
 func (f *fakeQ) CancelNicRegistration(_ context.Context, a dbq.CancelNicRegistrationParams) (dbq.NicRegistration, error) {
 	f.decided, f.notes = true, a.Notes
@@ -77,7 +87,7 @@ func TestOptionalBodies(t *testing.T) {
 		return resp.StatusCode, strings.TrimSpace(string(got))
 	}
 	newFake := func() *fakeQ {
-		return &fakeQ{reg: dbq.NicRegistration{ID: uuid.New(), OrganizationID: org, TemplateType: "network"}}
+		return &fakeQ{reg: dbq.NicRegistration{ID: uuid.New(), OrganizationID: org, TemplateType: "network", Status: "submitted", SubmittedAt: &time.Time{}}}
 	}
 	for _, action := range []string{"cancel", "approve", "reject"} {
 		for _, tc := range []struct {

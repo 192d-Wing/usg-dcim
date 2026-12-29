@@ -716,6 +716,10 @@ type Querier interface {
 	GetNicRegOrganization(ctx context.Context, registrationID uuid.UUID) (NicRegOrganization, error)
 	GetNicRegUser(ctx context.Context, registrationID uuid.UUID) (NicRegUser, error)
 	GetNicRegistration(ctx context.Context, id uuid.UUID) (NicRegistration, error)
+	// Whether it is known who submitted the form after its creation, and whether
+	// it was this user. Only the audit row that is written together with the
+	// submission says so; the form names its creator.
+	GetNicRegistrationSubmitter(ctx context.Context, arg GetNicRegistrationSubmitterParams) (GetNicRegistrationSubmitterRow, error)
 	// Used by POST /notifications/channels/{id}/test to load the single
 	// channel before running its filter + sender. Returns the same row
 	// shape as ListNotificationChannels (severity enum demoted to text

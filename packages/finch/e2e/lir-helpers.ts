@@ -17,11 +17,17 @@ export const POOL_ADMIN_CAPS = ['lir:pools:read', 'lir:pools:create', 'lir:pools
 export const ORG_ADMIN_CAPS = ['inventory:organizations:*'];
 export const ASN_EDITOR_CAPS = ['ipam:subnets:read', 'ipam:subnets:create', 'routing:asns:read', 'routing:asns:update'];
 
+/** The API's answer to someone who approves their own request. */
+export const OWN_REQUEST = { detail: 'you made this request; another person must approve it' };
+/** What the pages show in place of the button. */
+export const OWN_REQUEST_NOTE = 'You made this request. Another person must approve it.';
+
 export type LirUser = { email: string; password: string; token: string };
 
 /** Everything one spec file needs, under names no other run uses. */
 export class LirWorld {
   readonly run = randomUUID().slice(0, 8);
+  private approver?: LirUser;
   private constructor(
     private readonly rq: APIRequestContext,
     private readonly base: string,
@@ -93,6 +99,30 @@ export class LirWorld {
     return this.admin.post('/lir/requests', {
       organization_id: organizationId, pool_id: poolId, ip_family: 4, prefix_length: prefixLength, justification,
     });
+  }
+
+  /** Approves a request that `admin` made: nobody may approve their own, so a
+   *  second administrator does it. */
+  async approve(requestId: string): Promise<{ allocation: { id: string; prefix: string; tenant_supernet_id: string } }> {
+    this.approver ??= await this.user('approver', OPERATOR_CAPS);
+    const r = await this.call(this.approver.token, 'POST', `/lir/requests/${requestId}/approve`, {});
+    await this.ok(r);
+    return r.json();
+  }
+
+  /** A NIC form for a new organization, made by `token`'s user. */
+  async registration(
+    organization: { id: string; name: string }, token = this.adminToken, status: 'draft' | 'submitted' = 'submitted',
+  ): Promise<string> {
+    const r = await this.call(token, 'POST', '/nic-registrations', {
+      template_type: 'organization', action_type: 'N', organization_id: organization.id, status,
+      payload: {
+        agency: 'ARMY', organization_name: organization.name, address_line1: '1 Test St', city: 'Testville',
+        state_code: 'VA',
+      },
+    });
+    await this.ok(r);
+    return (await r.json()).registration.id;
   }
 
   /** A private-use ASN owned by `organizationId`. Delete it with `admin`. */

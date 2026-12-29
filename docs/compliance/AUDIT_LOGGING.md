@@ -12,6 +12,8 @@ DCIM write to the same table; their events are not listed here yet. See the
 - The row is a separate statement after the change. If it fails, the change stands
   and the service logs `audit_write_failed` with the action and target
   ([LIR-09](POAM.md#open-entries)).
+- `nicreg.submit` is the exception: the submission and its row are one transaction. If the
+  row cannot be written, the form stays a draft (`TestSubmitForm_NeedsAuditRow_Live`).
 - Sign-in events are written by `internal/auth`.
 
 ## Record fields
@@ -85,14 +87,15 @@ A refused pool delete changes nothing and leaves no row (`TestPoolDelete_Live`).
 | Action | When | Extra details |
 |---|---|---|
 | `nicreg.create` | A form is saved as a draft or submitted at once | `template_type`, `organization_id`, `status` |
-| `nicreg.submit` | A draft is submitted | |
+| `nicreg.submit` | A draft is submitted. Approval reads this row to refuse the submitter. Without it, approval of the form gives 409 ([POAM-031](POAM.md#open-entries)) | |
 | `nicreg.cancel` | A form is cancelled | |
 | `nicreg.approve` | A form is approved | `push_to_arin`, empty if not chosen |
 | `nicreg.reject` | A form is rejected | |
 
 Notes on a decision or cancellation are not in the row. `TestDecisionScope_Live` checks
 that each approval and rejection writes one row with the actor, and `push_to_arin` for an
-approval. No test checks the rows of the other three.
+approval. `TestSubmitForm_NeedsAuditRow_Live` checks the row of a submission. No test
+checks the rows of `nicreg.create` and `nicreg.cancel`.
 
 ## Organization events
 
