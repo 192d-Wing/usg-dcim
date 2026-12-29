@@ -301,6 +301,7 @@ See `deploy/helm/dcim/values.yaml` for the full surface.
 | Chart version | Note |
 |---|---|
 | 0.6.1, and later images for 0.6.0 | [Limited users see only their organizations and cannot change pools](#upgrading-to-chart-061-limited-users-see-only-their-organizations) |
+| 0.6.1, and later images for 0.6.0 | [Role assignments need a valid target](#upgrading-role-assignments-need-a-valid-target) |
 | 0.6.0 | [LIR has its own service and web app](#upgrading-to-chart-060-lir-has-its-own-service-and-web-app) |
 | 0.5.0 | [Source addresses and API answers](#upgrading-to-chart-050-source-addresses-and-api-answers) |
 | 0.5.0, and later images for 0.4.0 | [Limited administrators can no longer change admin records](#upgrading-limited-administrators-can-no-longer-change-admin-records) |
@@ -508,6 +509,8 @@ You can correct assignments before the upgrade:
 4. Check that the new assignment shows its scopes. Without one it is unlimited.
 
 IDs in braces, with `urn:uuid:` in front or without hyphens work and need no correction.
+The query for [role assignments](#upgrading-role-assignments-need-a-valid-target) also
+finds limits to a region, site, site group or fabric that match nothing.
 
 The ID also covers the sites linked to that organization, for whatever else the role
 allows. Identity provider role mappings accept a name or an ID, so they need no change.
@@ -1005,6 +1008,49 @@ If any administrator was limited, or held admin capabilities without `*`, review
 `oidc_role_mapping.update`, `role.create`, `role.update` and
 `admin.user.password_set`, and undo any grant that should not exist. There is no
 schema change. Rolling back removes the checks again.
+
+### Upgrading: role assignments need a valid target
+
+When you give a user a role, you can limit it to a region, site, site group,
+organization, fabric, enclave or classification. From this release:
+
+- The role and its limits are saved together or not at all. Removing an assignment
+  works the same way.
+- The API answers 400 to a limit without a target, or with one longer than 255
+  characters. For a region, site, site group, organization or fabric, the target must
+  be the ID of an existing item. Change scripts that send a name or code.
+- The Admin page offers a list of organizations, and asks for the ID of a site group.
+
+Existing assignments are not changed and work as before. This lists the ones with an
+empty target or one that matches nothing. It only reads:
+
+```sql
+SELECT u.email, u.is_active, r.name AS dcim_role, ur.created_at AS assigned_at,
+       s.scope_type, s.target_id,
+       CASE WHEN COALESCE(s.target_id, '') = '' THEN 'UNLIMITED: no target'
+            ELSE 'NO MATCH: not the ID of an existing item' END AS finding
+FROM role_scopes s
+JOIN user_roles ur ON ur.id = s.assignment_id
+JOIN users u ON u.id = ur.user_id
+JOIN roles r ON r.id = ur.role_id
+WHERE s.scope_type::text <> 'global'
+  AND (btrim(COALESCE(s.target_id, '')) = ''
+       OR CASE s.scope_type::text
+            WHEN 'region' THEN NOT EXISTS (SELECT 1 FROM regions x WHERE x.id::text = lower(s.target_id))
+            WHEN 'site' THEN NOT EXISTS (SELECT 1 FROM sites x WHERE x.id::text = lower(s.target_id))
+            WHEN 'site_group' THEN NOT EXISTS (SELECT 1 FROM site_groups x WHERE x.id::text = lower(s.target_id))
+            WHEN 'organization' THEN NOT EXISTS (SELECT 1 FROM organizations x WHERE x.id::text = lower(s.target_id))
+            WHEN 'fabric' THEN NOT EXISTS (SELECT 1 FROM fabrics x WHERE x.id::text = lower(s.target_id))
+            ELSE false END)
+ORDER BY u.email, r.name;
+```
+
+- `UNLIMITED`: the user holds the role everywhere.
+- `NO MATCH`: the limit gives access to nothing.
+
+To correct one, remove the assignment and create it again with the right target. Also
+check that every assignment without any limit is meant to be unlimited. On the Admin
+page these show "no scope (role default)". There is no schema change.
 
 ### Cilium BGP exposure (optional)
 
