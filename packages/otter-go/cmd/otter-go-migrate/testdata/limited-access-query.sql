@@ -17,7 +17,6 @@ WITH needed(code, is_pool, is_view, is_org_change) AS (VALUES
 scopes AS (
     SELECT s.assignment_id,
            bool_or(s.scope_type::text = 'global') AS is_global,
-           bool_or(s.scope_type::text <> 'global' AND COALESCE(s.target_id, '') = '') AS no_target,
            array_agg(o.name::text) FILTER (WHERE o.id IS NOT NULL) AS own
     FROM role_scopes s
     LEFT JOIN organizations o ON s.scope_type::text = 'organization' AND o.id =
@@ -25,14 +24,14 @@ scopes AS (
              THEN replace(lower(s.target_id), 'urn:uuid:', '')::uuid END
     GROUP BY s.assignment_id
 ),
-grants(who, role_id, unlimited, no_target, own) AS (
-    SELECT 'user ' || u.email, ur.role_id, COALESCE(s.is_global, true), COALESCE(s.no_target, false), s.own
+grants(who, role_id, unlimited, own) AS (
+    SELECT 'user ' || u.email, ur.role_id, COALESCE(s.is_global, true), s.own
     FROM user_roles ur
     JOIN users u ON u.id = ur.user_id AND u.is_active
     LEFT JOIN scopes s ON s.assignment_id = ur.id
     UNION ALL
     SELECT 'identity provider role ' || m.idp_role, m.dcim_role_id,
-           COALESCE(m.scope_dimension::text = 'global', COALESCE(m.scope_target, '') = ''), false,
+           COALESCE(m.scope_dimension::text = 'global', COALESCE(m.scope_target, '') = ''),
            ARRAY(SELECT min(o.name)::text FROM organizations o
                  WHERE m.scope_dimension::text = 'organization'
                    AND (o.name = m.scope_target OR o.id::text = lower(m.scope_target))
@@ -51,8 +50,7 @@ role_codes AS (
 ),
 held AS (
     SELECT g.who, c.code, c.is_pool, c.is_view, c.is_org_change,
-           bool_or(g.unlimited OR g.no_target) AS unlimited,
-           NOT bool_or(g.unlimited) AND bool_or(g.no_target) AS by_mistake
+           bool_or(g.unlimited) AS unlimited
     FROM grants g JOIN role_codes c USING (role_id)
     GROUP BY g.who, c.code, c.is_pool, c.is_view, c.is_org_change
 ),
@@ -60,8 +58,7 @@ summary AS (
     SELECT who,
            string_agg(code, ', ' ORDER BY code) FILTER (WHERE is_pool AND NOT unlimited) AS pools_lost,
            string_agg(code, ', ' ORDER BY code) FILTER (WHERE is_org_change AND NOT unlimited) AS org_changes_limited,
-           bool_or(is_view AND unlimited) AS sees_all,
-           bool_or(by_mistake) AS by_mistake
+           bool_or(is_view AND unlimited) AS sees_all
     FROM held GROUP BY who
 ),
 visible AS (
@@ -72,8 +69,7 @@ visible AS (
 ),
 result AS (
     SELECT w.who, s.pools_lost AS pool_changes_lost, s.org_changes_limited AS organization_changes_limited,
-           CASE WHEN s.sees_all THEN 'all' ELSE COALESCE(v.names, 'NONE') END
-             || CASE WHEN s.by_mistake THEN '; UNLIMITED by a scope without a target' ELSE '' END AS organizations_seen
+           CASE WHEN s.sees_all THEN 'all' ELSE COALESCE(v.names, 'NONE') END AS organizations_seen
     FROM (SELECT DISTINCT who FROM grants) w
     LEFT JOIN summary s USING (who)
     LEFT JOIN visible v USING (who)

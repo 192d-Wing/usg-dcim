@@ -222,6 +222,12 @@ func (h *Handler) issueToken(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusBadRequest, "name required")
 		return
 	}
+	// A token has its owner's scopes and no others. Storing a scope_json
+	// would make it look narrower than it is.
+	if m, isObject := req.ScopeJson.(map[string]any); req.ScopeJson != nil && (!isObject || len(m) > 0) {
+		httpx.Error(w, http.StatusBadRequest, "scope_json is not supported: a token has the scopes of its owner's roles")
+		return
+	}
 	// Malformed codes 400 before the escalation check. Without this a
 	// `*` holder — who passes HasCapability for ANY string — could
 	// persist typos onto a token and only notice when the token's
@@ -250,10 +256,6 @@ func (h *Handler) issueToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	permJSON, _ := json.Marshal(req.PermissionCodes)
-	scopeJSON := []byte("{}")
-	if req.ScopeJson != nil {
-		scopeJSON, _ = json.Marshal(req.ScopeJson)
-	}
 	raw, digest, err := generateAPIToken()
 	if err != nil {
 		httpx.Error(w, http.StatusInternalServerError, "token generation failed")
@@ -264,7 +266,7 @@ func (h *Handler) issueToken(w http.ResponseWriter, r *http.Request) {
 		OwnerUserID:     p.Subject,
 		TokenHash:       digest,
 		PermissionCodes: permJSON,
-		ScopeJson:       scopeJSON,
+		ScopeJson:       []byte("{}"),
 		ExpiresAt:       req.ExpiresAt,
 	})
 	if err != nil {

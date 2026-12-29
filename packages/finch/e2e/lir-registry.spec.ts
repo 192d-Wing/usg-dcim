@@ -176,3 +176,52 @@ test('a pool administrator limited to one organization sees pools but cannot cha
   const pools = await (await world.call(limited.token, 'GET', '/lir/pools?limit=200')).json();
   expect(pools.items.map((p: { slug: string }) => p.slug)).not.toContain(slug);
 });
+
+test('a user limited to one organization, with every LIR right, decides nothing', async ({ browser, baseURL }) => {
+  const limited = await world.user('limited-decider', ['lir:*:*'], org.id);
+  const waiting = await world.request(org.id, first.id, `Limited ${world.run}`, 29);
+  const approved = await world.request(org.id, first.id, `Held ${world.run}`, 29);
+  const { allocation } = await world.admin.post(`/lir/requests/${approved.id}/approve`, {});
+  await world.admin.post(`/lir/allocations/${allocation.id}/return-request`, { reason: 'Done' });
+  const before = await world.admin.get(`/lir/allocations/${allocation.id}`);
+
+  const own = await contextFor(browser, baseURL!, limited);
+  const view = await own.context.newPage();
+  await view.goto('/lir/approvals');
+  await expect(heading(view, 'Approvals')).toBeVisible();
+  await view.getByRole('button', { name: new RegExp(`/29.*${org.name}`, 's') }).click();
+  await expect(view.getByText(`Limited ${world.run}`)).toBeVisible();
+  await expect(view.getByText('Only administrators without a scope limit can approve or reject requests.')).toBeVisible();
+  await expect(view.getByRole('button', { name: /^(Approve|Reject)/ })).toHaveCount(0);
+  await expect(view.getByRole('navigation').getByText('waiting')).toHaveCount(0);
+
+  await view.goto('/lir/allocations');
+  await expect(rowOf(view, allocation.prefix)).toBeVisible();
+  await expect(view.getByText('Only administrators without a scope limit can confirm returns or retry ARIN.')).toBeVisible();
+  await expect(view.getByRole('button', { name: /^(Confirm|Retry)/ })).toHaveCount(0);
+  expect(own.problems).toEqual([]);
+  await own.context.close();
+
+  // The same refusal for their own and for unknown IDs.
+  for (const [path, id] of [
+    ['requests/ID/approve', waiting.id], ['requests/ID/reject', waiting.id],
+    ['allocations/ID/return-confirm', allocation.id], ['allocations/ID/arin/retry', allocation.id],
+  ]) {
+    const answers: string[] = [];
+    for (const target of [id, randomUUID()]) {
+      const r = await world.call(limited.token, 'POST', `/lir/${path.replace('ID', target)}`, { reason: 'x' });
+      expect(r.status(), path).toBe(403);
+      answers.push(await r.text());
+    }
+    expect(answers[0], path).toBe(answers[1]);
+  }
+  expect(await world.admin.get(`/lir/requests/${waiting.id}`)).toMatchObject({ status: 'pending_approval' });
+  expect(await world.admin.get(`/lir/allocations/${allocation.id}`)).toEqual(before);
+
+  // The buttons are there for the operator, on the same two rows.
+  await page.goto('/lir/approvals');
+  await page.getByRole('button', { name: new RegExp(`/29.*${org.name}`, 's') }).click();
+  await expect(button(page, 'Approve')).toBeVisible();
+  await page.goto('/lir/allocations');
+  await expect(button(page, `Confirm return ${allocation.prefix}`)).toBeVisible();
+});

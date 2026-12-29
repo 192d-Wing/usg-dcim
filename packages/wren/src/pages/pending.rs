@@ -8,7 +8,8 @@ use yew_router::prelude::use_route;
 /// Shared by the navigation and the screens that change the number.
 #[derive(Clone, PartialEq)]
 pub struct PendingCount {
-    /// `None` while unknown, and for users who do not decide requests.
+    /// `None` while unknown, and for users who do not decide requests: a
+    /// scope limit rules that out, and nothing waits for them.
     pub count: Option<i64>,
     /// `Some` sets the number, `None` asks the server again.
     pub update: Callback<Option<i64>>,
@@ -22,7 +23,8 @@ pub fn use_pending() -> PendingCount {
 #[component]
 pub fn PendingProvider(p: &yew::html::ChildrenProps) -> Html {
     let session = use_session();
-    let shown = Route::Approvals.permitted(|c| session.can(c)) && session.can("lir:requests:read");
+    let shown = Route::Approvals.permitted(|c| session.identity.can_unlimited(c))
+        && session.can("lir:requests:read");
     let count = use_state(|| None::<i64>);
     let update = {
         let count = count.setter();

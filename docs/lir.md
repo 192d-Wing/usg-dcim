@@ -165,8 +165,8 @@ instead. Deleting a pool detaches its source supernets.
 | `GET /lir/requests` (org-scope filtered) | `lir:requests:read` |
 | `GET /lir/requests/{id}` | `lir:requests:read` |
 | `POST /lir/requests/{id}/cancel` | `lir:requests:cancel` |
-| `POST /lir/requests/{id}/approve` | `lir:requests:approve` |
-| `POST /lir/requests/{id}/reject` | `lir:requests:reject` |
+| `POST /lir/requests/{id}/approve` | `lir:requests:approve`, unlimited |
+| `POST /lir/requests/{id}/reject` | `lir:requests:reject`, unlimited |
 
 ### Allocations
 
@@ -175,8 +175,16 @@ instead. Deleting a pool detaches its source supernets.
 | `GET /lir/allocations` (org-scope filtered) | `lir:allocations:read` |
 | `GET /lir/allocations/{id}` | `lir:allocations:read` |
 | `POST /lir/allocations/{id}/return-request` | `lir:allocations:return-request` |
-| `POST /lir/allocations/{id}/return-confirm` | `lir:allocations:return-confirm` |
-| `POST /lir/allocations/{id}/arin/retry` | `lir:allocations:arin-retry` |
+| `POST /lir/allocations/{id}/return-confirm` | `lir:allocations:return-confirm`, unlimited |
+| `POST /lir/allocations/{id}/arin/retry` | `lir:allocations:arin-retry`, unlimited |
+
+Only the registry decides: approve, reject, return-confirm and arin/retry need the
+capability **without a scope**. With any scope the answer is 403, whether the request
+or allocation exists or not. Organizations submit, cancel, ask to return a block and
+read their own.
+
+A caller with a scope can name only a `site_id` that the scope covers. For any other
+site, also one that does not exist, the answer is 403.
 
 Lists take `limit` and `offset` and return `total`. Requests and allocations are
 sorted newest first. For the error answers, see
@@ -190,7 +198,7 @@ list of organizations from there.
 | Method + path | Cap |
 |---|---|
 | `GET /organizations`, `GET /organizations/{id}` | none; shows only what the caller may see |
-| `PATCH /organizations/{id}` | `inventory:organizations:update`, for the organizations it covers |
+| `PATCH /organizations/{id}` | `inventory:organizations:update`, for the organizations it covers; `name` and `arin_org_id` unlimited |
 | `POST /organizations` | `inventory:organizations:create`, unlimited |
 | `DELETE /organizations/{id}` | `inventory:organizations:delete`, unlimited |
 
@@ -207,7 +215,8 @@ covers it: `inventory:organizations:read`, `inventory:organizations:update`,
 Other organizations are missing from the list and its `total`; a caller who may
 see none gets 200 and an empty list. Reading or changing one by its ID gives the
 same 404 as an ID that does not exist. Creating or deleting one with a limited
-capability gives 403.
+capability gives 403, and so does changing its `name` or `arin_org_id`. Sending
+their current values is allowed.
 
 The form for a request can offer more organizations than a request is accepted
 for, because the list counts all nine capabilities and `POST /lir/requests` only

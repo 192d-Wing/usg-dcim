@@ -233,7 +233,7 @@ export function IpamPage() {
           { id: 'dns', label: 'DNS', content: <DnsTab canWrite={!!canWrite} /> },
           { id: 'dhcp', label: 'DHCP', content: <DhcpTab /> },
           { id: 'bgp', label: 'BGP peers', content: <BgpPeersTab canWrite={!!canWrite} /> },
-          { id: 'orgs', label: 'Organizations', content: <OrganizationsTab canWrite={!!canWrite} /> },
+          { id: 'orgs', label: 'Organizations', content: <OrganizationsTab /> },
         ]}
       />
     </ContentLayout>

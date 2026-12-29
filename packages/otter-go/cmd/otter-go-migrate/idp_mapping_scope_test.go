@@ -26,6 +26,7 @@ import (
 	"github.com/usg-dcim/packages/otter-go/internal/auth"
 	"github.com/usg-dcim/packages/otter-go/internal/bgp"
 	"github.com/usg-dcim/packages/otter-go/internal/lir"
+	"github.com/usg-dcim/packages/otter-go/internal/nicreg"
 	"github.com/usg-dcim/packages/otter-go/internal/organization"
 	"github.com/usg-dcim/packages/otter-go/internal/sites"
 )
@@ -133,11 +134,13 @@ func newScopeEnv(t *testing.T) *scopeEnv {
 			next.ServeHTTP(w, r)
 		})
 	})
-	(&sites.Handler{Q: e.q}).Mount(r)
-	(&lir.Handler{Q: e.q}).Mount(r)
+	(&sites.Handler{Q: e.q, Audit: e.q}).Mount(r)
+	(&lir.Handler{Q: e.q, Audit: e.q}).Mount(r)
 	admin.NewHandler(pool).Mount(r)
-	(&organization.Handler{Q: e.q}).Mount(r)
+	(&organization.Handler{Q: e.q, Audit: e.q}).Mount(r)
 	(&bgp.Handler{Q: e.q}).Mount(r)
+	nicreg.NewHandler(e.q, pool, e.q).Mount(r)
+	(&auth.Handler{Q: e.q, Mint: e.mint}).Mount(r)
 	e.router = r
 	return e
 }

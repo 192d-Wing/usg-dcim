@@ -10,6 +10,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -142,6 +143,34 @@ func TestIssueToken_MalformedCode400(t *testing.T) {
 		}
 		if q.got != nil {
 			t.Errorf("code %q: CreateApiToken called despite malformed code", bad)
+		}
+	}
+}
+
+// A scope_json would be stored but never applied, so the token would look
+// narrower than it is.
+func TestIssueToken_ScopeJsonRefused(t *testing.T) {
+	for body, want := range map[string]int{
+		``:                                 http.StatusOK,
+		`,"scope_json":null`:               http.StatusOK,
+		`,"scope_json":{}`:                 http.StatusOK,
+		`,"scope_json":{"site":["x"]}`:     http.StatusBadRequest,
+		`,"scope_json":{"site":null}`:      http.StatusBadRequest,
+		`,"scope_json":[{"site_ids":"x"}]`: http.StatusBadRequest,
+		`,"scope_json":"site"`:             http.StatusBadRequest,
+		`,"scope_json":false`:              http.StatusBadRequest,
+	} {
+		q := &captureCreateFakeQ{}
+		r := chi.NewRouter()
+		(&Handler{Q: q}).Mount(r)
+		rec := httptest.NewRecorder()
+		withPrincipal(r, Principal{Subject: uuid.New(), Capabilities: []string{"*"}}).ServeHTTP(rec,
+			httptest.NewRequest("POST", "/auth/tokens", strings.NewReader(`{"name":"n","permission_codes":["dns:zones:read"]`+body+`}`)))
+		if rec.Code != want || (q.got != nil) != (want == http.StatusOK) {
+			t.Errorf("%s: %d %s, stored %v; want %d", body, rec.Code, rec.Body, q.got != nil, want)
+		}
+		if q.got != nil && string(q.got.ScopeJson) != "{}" {
+			t.Errorf("%s: stored %s, want {}", body, q.got.ScopeJson)
 		}
 	}
 }

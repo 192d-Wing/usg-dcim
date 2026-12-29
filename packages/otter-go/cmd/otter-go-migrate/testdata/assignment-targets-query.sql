@@ -1,5 +1,5 @@
 SELECT u.email, r.name AS dcim_role, s.scope_type, s.target_id AS current_target, o.id AS organization_id,
-       CASE WHEN COALESCE(s.target_id, '') = '' THEN 'no target: the role is unlimited'
+       CASE WHEN COALESCE(s.target_id, '') = '' THEN 'no target: matches nothing'
             ELSE 'not the ID of an organization: matches nothing' END AS problem
 FROM role_scopes s
 JOIN user_roles ur ON ur.id = s.assignment_id

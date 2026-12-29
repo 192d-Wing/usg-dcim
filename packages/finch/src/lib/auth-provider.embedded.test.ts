@@ -14,7 +14,7 @@ beforeAll(async () => {
   const fb = fakeBridge();
   expect(await initEmbedded({
     connect: fb.connect,
-    fetch: meFetch({ user: { id: 'u1', email: 'e@x' }, capabilities: ['inventory:racks:read'], auth_mode: 'console' }),
+    fetch: meFetch({ user: { id: 'u1', email: 'e@x' }, capabilities: ['inventory:racks:read'], unlimited_capabilities: ['inventory:racks:read'], auth_mode: 'console' }),
   })).toBe(true);
 });
 
@@ -23,7 +23,9 @@ const touched = () => storage.getItem.mock.calls.length + storage.setItem.mock.c
 
 describe('auth provider when embedded', () => {
   test('identity/permissions from memory, no localStorage', async () => {
-    expect(await authProvider.getIdentity!()).toMatchObject({ id: 'u1', email: 'e@x' });
+    expect(await authProvider.getIdentity!()).toMatchObject({
+      id: 'u1', email: 'e@x', unlimited_capabilities: ['inventory:racks:read'],
+    });
     expect(await authProvider.getPermissions!()).toEqual(['inventory:racks:read']);
     expect(touched()).toBe(0);
   });
@@ -31,11 +33,11 @@ describe('auth provider when embedded', () => {
   test('check() hits /auth/me without touching storage', async () => {
     const adapter = vi.fn((config: any) => Promise.resolve({
       status: 200, statusText: 'OK', headers: {}, config,
-      data: { user: { id: 'u2', email: 'f@x' }, capabilities: ['c'], auth_mode: 'console' },
+      data: { user: { id: 'u2', email: 'f@x' }, capabilities: ['c'], unlimited_capabilities: [], auth_mode: 'console' },
     }));
     http.defaults.adapter = adapter;
     expect(await authProvider.check()).toEqual({ authenticated: true });
-    expect(await authProvider.getIdentity!()).toMatchObject({ id: 'u2' });
+    expect(await authProvider.getIdentity!()).toMatchObject({ id: 'u2', unlimited_capabilities: [] });
     expect(touched()).toBe(0);
   });
 

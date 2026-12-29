@@ -81,22 +81,6 @@ func TestArinRetry_PendingIs409(t *testing.T) {
 	}
 }
 
-func TestArinRetry_OutOfScopeIs404(t *testing.T) {
-	f := newFake()
-	allocID := uuid.New()
-	f.allocations = map[uuid.UUID]dbq.LirAllocation{
-		allocID: {
-			ID: allocID, OrganizationID: uuid.New(),
-			ArinStatus: "failed", ArinAttempts: 5,
-		},
-	}
-	rec := do(t, mountWith(f, orgScopedPrincipal(uuid.New())),
-		"POST", "/lir/allocations/"+allocID.String()+"/arin/retry", nil)
-	if rec.Code != http.StatusNotFound {
-		t.Errorf("got %d", rec.Code)
-	}
-}
-
 // Pin the post-review fix that ResetArinJobForRetry routes by the
 // allocation's direction (inferred from arin_net_handle). A
 // previously-registered allocation that failed during the remove

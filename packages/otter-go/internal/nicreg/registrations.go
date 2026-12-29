@@ -5,9 +5,9 @@
 //   - list/get: nicreg:requests:read; non-global scope filters to its orgs.
 //   - submit:  nicreg:requests:update (draft -> submitted).
 //   - cancel:  nicreg:requests:cancel (draft|submitted -> cancelled).
-//   - approve: nicreg:requests:approve (submitted -> approved); records the
+//   - approve: nicreg:requests:approve, unlimited (submitted -> approved); records the
 //     push_to_arin upstream-routing decision.
-//   - reject:  nicreg:requests:reject (submitted -> rejected).
+//   - reject:  nicreg:requests:reject, unlimited (submitted -> rejected).
 package nicreg
 
 import (
@@ -193,9 +193,22 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 // principal's org-scope for capCode. On any failure it writes the response and
 // returns ok=false — a bad id is 400, a missing row 404, and an out-of-scope
 // row is masked as 404 so it leaks nothing about orgs the caller can't see.
-// Shared by get/submit/cancel/approve/reject so the load+scope preamble lives
-// in one place.
+// Shared by get/submit/cancel; approve and reject use load, as their routes
+// need an unlimited grant.
 func (h *Handler) loadScoped(w http.ResponseWriter, r *http.Request, capCode string) (auth.Principal, dbq.NicRegistration, bool) {
+	p, reg, ok := h.load(w, r)
+	if !ok {
+		return p, dbq.NicRegistration{}, false
+	}
+	if scope := auth.FindScope(p, capCode); scope != nil && !scope.OrganizationMatches(reg.OrganizationID) {
+		httpx.Error(w, http.StatusNotFound, msgNotFound)
+		return p, dbq.NicRegistration{}, false
+	}
+	return p, reg, true
+}
+
+// load is loadScoped without the scope check.
+func (h *Handler) load(w http.ResponseWriter, r *http.Request) (auth.Principal, dbq.NicRegistration, bool) {
 	p, _ := auth.From(r.Context())
 	id, ok := parseUUIDParam(w, r, "id")
 	if !ok {
@@ -204,10 +217,6 @@ func (h *Handler) loadScoped(w http.ResponseWriter, r *http.Request, capCode str
 	reg, err := h.Q.GetNicRegistration(r.Context(), id)
 	if err != nil {
 		mapErr(w, err, msgNotFound)
-		return p, dbq.NicRegistration{}, false
-	}
-	if scope := auth.FindScope(p, capCode); scope != nil && !scope.OrganizationMatches(reg.OrganizationID) {
-		httpx.Error(w, http.StatusNotFound, msgNotFound)
 		return p, dbq.NicRegistration{}, false
 	}
 	return p, reg, true
@@ -293,7 +302,7 @@ type approveReq struct {
 }
 
 func (h *Handler) approve(w http.ResponseWriter, r *http.Request) {
-	p, reg, ok := h.loadScoped(w, r, capApprove)
+	p, reg, ok := h.load(w, r)
 	if !ok {
 		return
 	}
@@ -324,7 +333,7 @@ func (h *Handler) approve(w http.ResponseWriter, r *http.Request) {
 // ---- reject (submitted -> rejected) ----
 
 func (h *Handler) reject(w http.ResponseWriter, r *http.Request) {
-	p, reg, ok := h.loadScoped(w, r, capReject)
+	p, reg, ok := h.load(w, r)
 	if !ok {
 		return
 	}

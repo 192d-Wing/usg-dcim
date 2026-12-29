@@ -37,3 +37,30 @@ export function hasCap(caps: readonly string[] | undefined, code: string): boole
 export function hasAnyCap(caps: readonly string[] | undefined, codes: readonly string[]): boolean {
   return codes.some((c) => hasCap(caps, c));
 }
+
+/** What /auth/me says about capabilities, as kept in the cached identity. */
+export type HeldCaps = {
+  capabilities: string[];
+  /** The patterns held without a scope limit. Missing if the API is too old to say. */
+  unlimited_capabilities?: string[];
+};
+
+/** The capability fields of an /auth/me answer. */
+export function heldCaps(me: {
+  capabilities?: string[] | null;
+  unlimited_capabilities?: string[] | null;
+}): HeldCaps {
+  const held: HeldCaps = { capabilities: me.capabilities ?? [] };
+  if (me.unlimited_capabilities !== undefined) {
+    held.unlimited_capabilities = me.unlimited_capabilities ?? [];
+  }
+  return held;
+}
+
+/** True if `code` is held without a scope limit. For display only. An API that
+ *  does not report limits leaves the decision to its own checks, so there this
+ *  is the same as `hasCap` (and the same as wren's `can_unlimited`). */
+export function hasUnlimitedCap(held: HeldCaps | null | undefined, code: string): boolean {
+  if (!hasCap(held?.capabilities, code)) return false;
+  return held?.unlimited_capabilities === undefined || hasCap(held.unlimited_capabilities, code);
+}

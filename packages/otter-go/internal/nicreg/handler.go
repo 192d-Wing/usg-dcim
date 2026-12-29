@@ -76,6 +76,12 @@ func NewHandler(q Querier, pool txBeginner, rec audit.Recorder) *Handler {
 	return &Handler{Q: q, Pool: pool, Audit: rec}
 }
 
+// Mount adds the routes. Organizations file, submit and cancel their own
+// forms; only NIC staff, whose grant has no scope limit, decide on them.
+//
+// COMPLIANCE MAPPING:
+// - NIST 800-53: AC-3 (Access Enforcement) — approve and reject need an unlimited grant
+// - NIST 800-53: AC-5 (Separation of Duties), in part — a grant limited to an organization cannot decide; an unlimited holder can still decide on their own form
 func (h *Handler) Mount(r chi.Router) {
 	r.Route("/nic-registrations", func(r chi.Router) {
 		r.With(auth.RequireCapability(capRead)).Get("/schema", h.getSchema)
@@ -85,8 +91,8 @@ func (h *Handler) Mount(r chi.Router) {
 			r.With(auth.RequireCapability(capRead)).Get("/", h.get)
 			r.With(auth.RequireCapability(capUpdate)).Post("/submit", h.submit)
 			r.With(auth.RequireCapability(capCancel)).Post("/cancel", h.cancel)
-			r.With(auth.RequireCapability(capApprove)).Post("/approve", h.approve)
-			r.With(auth.RequireCapability(capReject)).Post("/reject", h.reject)
+			r.With(auth.RequireGlobalCapability(capApprove)).Post("/approve", h.approve)
+			r.With(auth.RequireGlobalCapability(capReject)).Post("/reject", h.reject)
 		})
 	})
 }

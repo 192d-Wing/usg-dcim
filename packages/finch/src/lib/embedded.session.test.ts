@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { fakeBridge, meFetch } from '@/test/fake-bridge';
 import {
-  initEmbedded, isSessionEnded, markSessionEnded, resetEmbeddedForTests, retrySession,
+  getEmbeddedIdentity, initEmbedded, isSessionEnded, markSessionEnded, resetEmbeddedForTests, retrySession,
   SESSION_ENDED_MESSAGE,
 } from './embedded';
 
@@ -34,6 +34,12 @@ describe('session ended (A11Y-002)', () => {
     expect(await p).toBe(true);
     expect(f).toHaveBeenCalledWith('/api/v1/auth/me', expect.objectContaining({ method: 'GET' }));
     expect(isSessionEnded()).toBe(false);
+  });
+
+  test('retry takes over which capabilities have no limit', async () => {
+    markSessionEnded();
+    expect(await retrySession(meFetch({ ...ME, unlimited_capabilities: [] }), 1)).toBe(true);
+    expect(getEmbeddedIdentity()).toMatchObject({ capabilities: ['x'], unlimited_capabilities: [] });
   });
 
   test('retry that still gets 401 keeps session ended (after refresh timeout)', async () => {

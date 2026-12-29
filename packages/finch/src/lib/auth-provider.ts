@@ -2,11 +2,11 @@ import type { AuthProvider } from '@refinedev/core';
 import { http, TOKEN_KEY } from './http';
 import { endSession, getEmbeddedIdentity, isEmbedded, setEmbeddedIdentity } from './embedded';
 import { isReturnPath } from './return-to';
+import { heldCaps, type HeldCaps } from './caps';
 
-type Identity = {
+type Identity = HeldCaps & {
   id: string | null;
   email: string | null;
-  capabilities: string[];
 };
 
 const IDENTITY_KEY = 'dcim.identity';
@@ -36,7 +36,7 @@ export const embeddedAuthProvider: AuthProvider = {
       setEmbeddedIdentity({
         id: me.data.user?.id ?? null,
         email: me.data.user?.email ?? null,
-        capabilities: me.data.capabilities ?? [],
+        ...heldCaps(me.data),
       });
       return { authenticated: true };
     } catch {
@@ -66,7 +66,7 @@ export const standaloneAuthProvider: AuthProvider = {
       const identity: Identity = {
         id: me.data.user.id,
         email: me.data.user.email,
-        capabilities: me.data.capabilities ?? [],
+        ...heldCaps(me.data),
       };
       localStorage.setItem(IDENTITY_KEY, JSON.stringify(identity));
       // With a page to return to, the signed-in branch of /login leaves
@@ -124,7 +124,7 @@ export const standaloneAuthProvider: AuthProvider = {
       const identity: Identity = {
         id: me.data.user.id,
         email: me.data.user.email,
-        capabilities: me.data.capabilities ?? [],
+        ...heldCaps(me.data),
       };
       localStorage.setItem(IDENTITY_KEY, JSON.stringify(identity));
       return { authenticated: true };

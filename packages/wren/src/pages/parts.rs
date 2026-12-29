@@ -3,6 +3,7 @@
 use crate::api::types::{Organization, Page};
 use crate::api::{ApiError, Change, Load, Patch, use_resource};
 use crate::components::{Button, ErrorState, Loading, block_size};
+use crate::session::Identity;
 use std::rc::Rc;
 use yew::prelude::*;
 
@@ -40,6 +41,34 @@ pub fn PageHead(p: &PageHeadProps) -> Html {
             </div>
         </div>
     }
+}
+
+#[derive(Properties, PartialEq)]
+pub struct LimitNoteProps {
+    /// What the user cannot do, such as "change pools".
+    pub change: AttrValue,
+}
+
+/// Why a user who holds a capability does not see the actions it is for: they
+/// affect all organizations, so the API wants it without a scope limit.
+#[component]
+pub fn LimitNote(p: &LimitNoteProps) -> Html {
+    html! {
+        <p class="mb-5 max-w-prose text-muted">
+            { format!("Only administrators without a scope limit can {}.", p.change) }
+        </p>
+    }
+}
+
+/// The actions, each `(capability, words)`, whose capability the user holds
+/// only within a scope limit, for a [`LimitNote`].
+pub fn limited_actions(me: &Identity, actions: &[(&str, &str)]) -> Option<String> {
+    let words: Vec<_> = actions
+        .iter()
+        .filter(|(capability, _)| me.is_limited(capability))
+        .map(|(_, words)| *words)
+        .collect();
+    (!words.is_empty()).then(|| words.join(" or "))
 }
 
 /// Loading, failed, or the data.

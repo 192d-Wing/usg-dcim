@@ -388,16 +388,6 @@ func TestApprove_NoLandingFabric_Returns500(t *testing.T) {
 	}
 }
 
-func TestApprove_OutOfScopeIs404(t *testing.T) {
-	f, reqID, _ := setupApproveScenario(t)
-	// Request's org is uuid X; principal is scoped to a different org.
-	rec := do(t, mountWith(f, orgScopedPrincipal(uuid.New())),
-		"POST", "/lir/requests/"+reqID.String()+"/approve", nil)
-	if rec.Code != http.StatusNotFound {
-		t.Errorf("got %d", rec.Code)
-	}
-}
-
 func TestApprove_PoolOverride(t *testing.T) {
 	f, reqID, _ := setupApproveScenario(t)
 	overridePoolID := uuid.New()
@@ -469,16 +459,6 @@ func TestReject_NonPendingIs409(t *testing.T) {
 		"POST", "/lir/requests/"+reqID.String()+"/reject",
 		map[string]any{"reason": "stale"})
 	if rec.Code != http.StatusConflict {
-		t.Errorf("got %d", rec.Code)
-	}
-}
-
-func TestReject_OutOfScopeIs404(t *testing.T) {
-	f, reqID, _ := setupApproveScenario(t)
-	rec := do(t, mountWith(f, orgScopedPrincipal(uuid.New())),
-		"POST", "/lir/requests/"+reqID.String()+"/reject",
-		map[string]any{"reason": "x"})
-	if rec.Code != http.StatusNotFound {
 		t.Errorf("got %d", rec.Code)
 	}
 }

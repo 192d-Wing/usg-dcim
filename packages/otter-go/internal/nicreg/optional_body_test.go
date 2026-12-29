@@ -109,9 +109,33 @@ func TestOptionalBodies(t *testing.T) {
 				t.Errorf("%s, %s: push_to_arin %v, want %v", action, tc.name, f.push, want)
 			}
 		}
+		// Only NIC staff decide, so a limit refuses approve and reject even
+		// for one's own organization.
+		foreign, own := 403, 403
+		if action == "cancel" {
+			foreign, own = 404, 200
+		}
+		for limitedTo, want := range map[uuid.UUID]int{other: foreign, org: own} {
+			f := newFake()
+			if code, got := send(f, limitedTo, action, `{"notes":"x"}`, true); code != want || f.decided != (want == 200) {
+				t.Errorf("%s, limited, own %v: %d %s, decided %v; want %d", action, limitedTo == org, code, got, f.decided, want)
+			}
+		}
+	}
+
+	// A narrower role beside an unlimited one takes nothing away.
+	for _, action := range []string{"approve", "reject"} {
 		f := newFake()
-		if code, got := send(f, other, action, `{"notes":"x"}`, true); code != 404 || f.decided {
-			t.Errorf("%s for another organization: %d %s, decided %v", action, code, got, f.decided)
+		narrow := auth.Scope{OrganizationIDs: map[uuid.UUID]struct{}{other: {}}}
+		p := auth.Principal{Capabilities: []string{"*", capApprove, capReject},
+			Scopes: map[string]auth.Scope{"*": auth.GlobalScope(), capApprove: narrow, capReject: narrow}}
+		r := chi.NewRouter()
+		(&Handler{Q: f}).Mount(r)
+		req := httptest.NewRequest("POST", "/nic-registrations/"+f.reg.ID.String()+"/"+action, nil)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req.WithContext(auth.WithPrincipal(req.Context(), p)))
+		if rec.Code != 200 || !f.decided {
+			t.Errorf("%s, unlimited with a narrower role: %d %s", action, rec.Code, rec.Body)
 		}
 	}
 

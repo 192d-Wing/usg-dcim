@@ -146,12 +146,3 @@ func TestReturnConfirm_WrongStateIs409(t *testing.T) {
 		t.Errorf("got %d", rec.Code)
 	}
 }
-
-func TestReturnConfirm_OutOfScopeIs404(t *testing.T) {
-	f, allocID, _ := setupReturnScenario(t, "return_requested", "none")
-	rec := do(t, mountWith(f, orgScopedPrincipal(uuid.New())),
-		"POST", "/lir/allocations/"+allocID.String()+"/return-confirm", nil)
-	if rec.Code != http.StatusNotFound {
-		t.Errorf("got %d", rec.Code)
-	}
-}

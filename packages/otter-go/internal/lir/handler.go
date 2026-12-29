@@ -75,6 +75,7 @@ type Querier interface {
 	CountAllocationsForPoolSupernet(ctx context.Context, poolSupernetID uuid.UUID) (int64, error)
 
 	// Requests
+	ListSiteIDsForExpansion(ctx context.Context, arg dbq.ListSiteIDsForExpansionParams) ([]uuid.UUID, error)
 	CreateLirRequest(ctx context.Context, arg dbq.CreateLirRequestParams) (dbq.LirRequest, error)
 	GetLirRequest(ctx context.Context, id uuid.UUID) (dbq.LirRequest, error)
 	ListLirRequests(ctx context.Context, arg dbq.ListLirRequestsParams) ([]dbq.LirRequest, error)
@@ -121,7 +122,8 @@ func NewHandler(db httpx.Database) *Handler {
 }
 
 // Mount adds the LIR routes. Pools belong to no organization, so changing
-// one needs the capability without a scope limit; reading does not.
+// one needs the capability without a scope limit; reading does not. Approve,
+// reject, return-confirm and arin/retry need it too: see mayDecide.
 //
 // COMPLIANCE MAPPING:
 // - NIST 800-53: AC-3 (Access Enforcement) — pool changes need an unlimited grant

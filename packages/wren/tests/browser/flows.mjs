@@ -41,16 +41,18 @@ export function flows(modes, services = inMemory) {
       await frame.locator('h1').first().waitFor();
       return { ...opened, ui: frame };
     };
+    /** A call that does not come from the page. */
+    const send = async (user, method, path, body) => fetch(tool + path, {
+      method, body: body && JSON.stringify(body),
+      headers: { authorization: `Bearer ${await services.token(user)}`, 'content-type': 'application/json' },
+    });
     /** A change by someone else, behind the page's back. */
     const other = async (user, method, path, body) => {
-      const r = await fetch(tool + path, {
-        method, body: body && JSON.stringify(body),
-        headers: { authorization: `Bearer ${await services.token(user)}`, 'content-type': 'application/json' },
-      });
+      const r = await send(user, method, path, body);
       assert.ok(r.ok, `${method} ${path}: ${r.status}`);
       return r.status === 204 ? null : r.json();
     };
-    return { mode, embedded, as, other, start };
+    return { mode, embedded, as, send, other, start };
   }
 
   const writes = (path = '') => state.log.filter((r) => r.method !== 'GET' && !r.path.includes('/auth/') && r.path.includes(path));
@@ -271,6 +273,8 @@ export function flows(modes, services = inMemory) {
     await ui.getByRole('table', { name: 'Allocations (3)' }).waitFor();
     // No retry or confirm without the capability, the error is still shown.
     assert.equal(await ui.getByRole('button', { name: /Retry|Confirm/ }).count(), 0);
+    assert.equal(await ui.getByText('without a scope limit').count(), 0, 'nothing to explain');
+    assert.equal(await nav(ui).filter({ hasText: 'Approvals' }).count(), 0);
     await row(ui, '198.51.100.32/28').getByText('check ARIN before retrying').waitFor();
     await button(ui, 'Request return 198.51.100.0/27').click();
     const dialog = ui.getByRole('dialog', { name: /Give this block back/ });
@@ -575,6 +579,124 @@ export function flows(modes, services = inMemory) {
     await ui.getByText('Nothing to decide.').waitFor();
     await onMain(ui);
     assert.equal(await nav(ui).getByText('waiting').count(), 0);
+    await done();
+  });
+
+  const only = (what) => `Only administrators without a scope limit can ${what}.`;
+
+  flow('a limited administrator decides nothing', async ({ as }) => {
+    const { ui, page, done } = await as('limited', '/');
+    // Not on Approvals, and no number: nothing there waits for this user.
+    await heading(ui, 'Request space');
+    const field = (name) => ui.getByLabel(name, { exact: false });
+    await ui.getByLabel('Organization').selectOption({ label: '192d Airlift Wing' });
+    await field('Why you need it').fill('Cameras for the gate');
+    await button(ui, 'Send request').click();
+    await until(() => writes('/lir/requests').length === 1);
+
+    await nav(ui).getByText('Approvals').click();
+    await heading(ui, 'Approvals');
+    await ui.getByText(only('approve or reject requests')).waitFor();
+    // What they may read is all there, of their own organization.
+    await ui.getByText('Waiting (3)').waitFor();
+    await ui.getByRole('button', { name: /64.*192d Airlift Wing/s }).click();
+    await detail(ui, /64 for 192d Airlift Wing/).getByText('Site IPv6').waitFor();
+    assert.equal(await ui.getByRole('button', { name: /^(Approve|Reject)/ }).count(), 0);
+    assert.equal(await ui.locator('main form').count(), 0);
+    for (const width of [320, 1200]) {
+      await page.setViewportSize({ width, height: 800 });
+      await axe(ui, `approvals, limited, ${width}`);
+      assert.ok(await ui.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `approvals at ${width}`);
+    }
+    await shot(ui, 'approvals-limited');
+
+    await nav(ui).getByText('My requests').click();
+    for (const length of ['/28', '/27', '/64']) {
+      await button(ui, `Cancel request for ${length}`).click();
+      await button(ui.getByRole('dialog', { name: /Cancel this request/ }), 'Cancel request').click();
+      await said(ui, `Request for ${length} cancelled`);
+    }
+    await nav(ui).getByText('Approvals').click();
+    await ui.getByText('No requests are waiting.').waitFor();
+
+    await nav(ui).getByText('Allocations').click();
+    await ui.getByText(only('confirm returns or retry ARIN')).waitFor();
+    await row(ui, '198.51.100.32/28').getByText(UNKNOWN).waitFor();
+    await button(ui, 'Request return 198.51.100.0/27').click();
+    const dialog = ui.getByRole('dialog', { name: /Give this block back/ });
+    await dialog.getByLabel('Reason').fill('Moved');
+    await button(dialog, 'Request return').click();
+    await said(ui, 'Return of 198.51.100.0/27 requested');
+    await row(ui, '198.51.100.0/27').getByText('Moved').waitFor();
+    assert.equal(await ui.getByRole('button', { name: /^(Retry|Confirm)/ }).count(), 0);
+    for (const width of [320, 1200]) {
+      await page.setViewportSize({ width, height: 800 });
+      await axe(ui, `allocations, limited, ${width}`);
+      assert.ok(await ui.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `allocations at ${width}`);
+    }
+    await shot(ui, 'allocations-limited');
+    assert.equal(await nav(ui).getByText('waiting').count(), 0);
+    assert.equal(counted(), 0, 'the number is not asked for');
+    await done();
+  });
+
+  flow('each decision needs its own capability without a limit', async ({ as, other, embedded }) => {
+    const me = await other('operator', 'GET', '/api/v1/auth/me');
+    // [held without a limit, start page, notes on Approvals and Allocations]
+    for (const [unlimited, start, onApprovals, onAllocations] of [
+      ['lir:*:*', 'Approvals', null, null],
+      ['lir:requests:approve', 'Approvals', 'reject requests', 'confirm returns or retry ARIN'],
+      ['lir:requests:reject', 'Approvals', 'approve requests', 'confirm returns or retry ARIN'],
+      ['lir:allocations:return-confirm', 'Request space', 'approve or reject requests', 'retry ARIN'],
+      ['lir:allocations:arin-retry', 'Request space', 'approve or reject requests', 'confirm returns'],
+    ]) {
+      const may = (cap) => Number(unlimited === 'lir:*:*' || unlimited === cap);
+      const notes = (ui) => ui.getByText('Only administrators without a scope limit').allInnerTexts();
+      state.overrides['GET /api/v1/auth/me'] = [200, { ...me, unlimited_capabilities: [unlimited], auth_mode: embedded ? 'console' : 'local' }];
+      const { ui, done } = await as('operator', '/');
+      await heading(ui, start);
+      await nav(ui).getByText('Approvals').click();
+      await ui.getByText('Waiting (4)').waitFor();
+      assert.equal(await button(ui, 'Approve').count(), may('lir:requests:approve'), unlimited);
+      assert.equal(await button(ui, 'Reject').count(), may('lir:requests:reject'), unlimited);
+      assert.deepEqual(await notes(ui), onApprovals ? [only(onApprovals)] : [], unlimited);
+      const decides = start === 'Approvals';
+      if (decides) await nav(ui).getByText('4 waiting').waitFor();
+      else assert.equal(await nav(ui).getByText('waiting').count(), 0, unlimited);
+
+      await nav(ui).getByText('Allocations').click();
+      await row(ui, '198.51.100.64/26').waitFor();
+      assert.equal(await ui.getByRole('button', { name: /^Confirm return/ }).count(), 2 * may('lir:allocations:return-confirm'), unlimited);
+      assert.equal(await ui.getByRole('button', { name: /^Retry ARIN/ }).count(), 2 * may('lir:allocations:arin-retry'), unlimited);
+      assert.deepEqual(await notes(ui), onAllocations ? [only(onAllocations)] : [], unlimited);
+      await done();
+    }
+  });
+
+  flow('the server refuses the decisions of a limited user', async ({ as, send, other, embedded }) => {
+    // Their own organization's, another one's and an unknown one: one answer.
+    const unknown = '00000000-0000-4000-8000-000000000000';
+    for (const [paths, body, cap] of [
+      [[REQ.noPool, REQ.links, unknown].map((r) => `requests/${r}/approve`), { approved_pool_id: POOL.enterprise }, 'lir:requests:approve'],
+      [[REQ.noPool, REQ.links, unknown].map((r) => `requests/${r}/reject`), { reason: 'No' }, 'lir:requests:reject'],
+      [[ALLOC.registered, ALLOC.returning, unknown].map((a) => `allocations/${a}/return-confirm`), undefined, 'lir:allocations:return-confirm'],
+      [[ALLOC.unknown, ALLOC.returned, unknown].map((a) => `allocations/${a}/arin/retry`), undefined, 'lir:allocations:arin-retry'],
+    ]) {
+      for (const path of paths) {
+        const r = await send('limited', 'POST', `/api/v1/lir/${path}`, body);
+        assert.equal(r.status, 403, path);
+        assert.equal((await r.json()).detail, `${cap} is limited by scope; this change needs it without a limit`);
+      }
+    }
+    // An API that does not report limits: the buttons are there, the refusal is shown.
+    const { unlimited_capabilities, ...me } = await other('limited', 'GET', '/api/v1/auth/me');
+    state.overrides['GET /api/v1/auth/me'] = [200, { ...me, auth_mode: embedded ? 'console' : 'local' }];
+    const { ui, done } = await as('limited', '/approvals', { allow: ['status of 403'] });
+    await option(ui, 'Enterprise');
+    await ui.getByLabel('Take the block from').selectOption({ label: 'Enterprise (/24 to /29)' });
+    await button(ui, 'Approve').click();
+    await problem(ui, 'needs it without a limit');
+    await ui.getByText('Waiting (2)').waitFor();
     await done();
   });
 
@@ -1038,7 +1160,7 @@ export function flows(modes, services = inMemory) {
     await done();
   });
 
-  const LIMITED = 'Only administrators without a scope limit can change pools.';
+  const LIMITED = only('change pools');
 
   flow('pools for a limited administrator', async ({ as }) => {
     const { ui, done } = await as('limited', '/pools');
@@ -1078,7 +1200,7 @@ export function flows(modes, services = inMemory) {
         assert.equal(await button(ui, name).count(), Number(update), `${unlimited}: ${name}`);
       }
       assert.equal(await button(ui, 'Delete pool').count(), Number(remove), unlimited);
-      await ui.getByText(`Only administrators without a scope limit can ${note} pools.`).waitFor();
+      await ui.getByText(only(`${note} pools`)).waitFor();
       await done();
     }
   });

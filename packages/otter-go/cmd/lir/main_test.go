@@ -42,13 +42,13 @@ var lirRoutes = []lirRoute{
 	{"POST", "/requests", "lir:requests:create", false},
 	{"GET", "/requests/{id}", "lir:requests:read", false},
 	{"POST", "/requests/{id}/cancel", "lir:requests:cancel", false},
-	{"POST", "/requests/{id}/approve", "lir:requests:approve", false},
-	{"POST", "/requests/{id}/reject", "lir:requests:reject", false},
+	{"POST", "/requests/{id}/approve", "lir:requests:approve", true},
+	{"POST", "/requests/{id}/reject", "lir:requests:reject", true},
 	{"GET", "/allocations", "lir:allocations:read", false},
 	{"GET", "/allocations/{id}", "lir:allocations:read", false},
-	{"POST", "/allocations/{id}/arin/retry", "lir:allocations:arin-retry", false},
+	{"POST", "/allocations/{id}/arin/retry", "lir:allocations:arin-retry", true},
 	{"POST", "/allocations/{id}/return-request", "lir:allocations:return-request", false},
-	{"POST", "/allocations/{id}/return-confirm", "lir:allocations:return-confirm", false},
+	{"POST", "/allocations/{id}/return-confirm", "lir:allocations:return-confirm", true},
 }
 
 type lirRoute struct {

@@ -5,7 +5,8 @@
 // Authorization model:
 //   - submit: requires lir:requests:create. If the principal's scope
 //     for that cap is non-global, the chosen organization_id must be
-//     in scope.OrganizationIDs — otherwise 403.
+//     in scope.OrganizationIDs — otherwise 403. A site_id must be a site
+//     that scope reaches, through whichever dimension.
 //   - list / get: requires lir:requests:read. Non-global scope filters
 //     down to scope.OrganizationIDs. A non-global principal with no
 //     OrganizationIDs sees an empty list.
@@ -19,6 +20,7 @@ package lir
 import (
 	"errors"
 	"net/http"
+	"slices"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -87,6 +89,19 @@ func (h *Handler) submitRequest(w http.ResponseWriter, r *http.Request) {
 	siteIDPtr, ok := parseOptionalUUID(w, req.SiteID, "site_id")
 	if !ok {
 		return
+	}
+	if siteIDPtr != nil {
+		siteIDs, scoped, err := auth.ScopedSiteFilter(r.Context(), h.Q, p, capRequestsCreate)
+		if err != nil {
+			mapErr(w, err, "")
+			return
+		}
+		// One answer for foreign and missing sites; the foreign key would
+		// tell them apart.
+		if scoped && !slices.Contains(siteIDs, *siteIDPtr) {
+			httpx.Error(w, http.StatusForbidden, "site is outside your lir:requests:create scope")
+			return
+		}
 	}
 	out, err := h.Q.CreateLirRequest(r.Context(), dbq.CreateLirRequestParams{
 		OrganizationID:  orgID,

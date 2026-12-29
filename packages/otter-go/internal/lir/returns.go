@@ -86,7 +86,10 @@ type returnConfirmReq struct {
 }
 
 func (h *Handler) confirmReturnAllocation(w http.ResponseWriter, r *http.Request) {
-	p, _ := auth.From(r.Context())
+	p, ok := mayDecide(w, r, capAllocationsReturnConfirm)
+	if !ok {
+		return
+	}
 	id, ok := parseUUIDParam(w, r, "id")
 	if !ok {
 		return
@@ -98,10 +101,6 @@ func (h *Handler) confirmReturnAllocation(w http.ResponseWriter, r *http.Request
 	existing, err := h.Q.GetLirAllocation(r.Context(), id)
 	if err != nil {
 		mapErr(w, err, msgAllocationNotFound)
-		return
-	}
-	if scope := auth.FindScope(p, capAllocationsReturnConfirm); scope != nil && !scope.OrganizationMatches(existing.OrganizationID) {
-		httpx.Error(w, http.StatusNotFound, msgAllocationNotFound)
 		return
 	}
 	if existing.Status != "return_requested" {

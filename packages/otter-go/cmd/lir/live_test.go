@@ -291,7 +291,30 @@ func TestRestrictedRole_Live(t *testing.T) {
 	}
 	call(t, h, "POST", "/requests", tenant, request(orgB, ""), 403)
 	call(t, h, "POST", "/requests", nic, request(orgA, `,"site_id":"`+uuid.NewString()+`"`), 409)
+	// A tenant can name its own site. Others, and ones that don't exist, get
+	// one answer, whichever way the scope reaches sites.
+	region, ownSite, otherSite, group := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	db.exec(`INSERT INTO regions (id, name, code) VALUES ($1, 'R1', 'R1')`, region)
+	db.exec(`INSERT INTO sites (id, region_id, name, code, organization_id, lifecycle_state, metadata_json)
+		VALUES ($1, $3, 'A', 'A', $4, 'active', '{}'), ($2, $3, 'B', 'B', $5, 'active', '{}')`, ownSite, otherSite, region, orgA, orgB)
+	db.exec(`INSERT INTO site_groups (id, name, kind) VALUES ($1, 'G1', 'other')`, group)
+	db.exec(`INSERT INTO site_group_memberships (id, site_id, group_id) VALUES (gen_random_uuid(), $1, $2)`, otherSite, group)
+	atSite := func(site uuid.UUID) string { return request(orgA, `,"site_id":"`+site.String()+`"`) }
+	call(t, h, "POST", "/requests", tenant, atSite(ownSite), 201)
+	foreign, missing := call(t, h, "POST", "/requests", tenant, atSite(otherSite), 403), call(t, h, "POST", "/requests", tenant, atSite(uuid.New()), 403)
+	if foreign["detail"] != missing["detail"] {
+		t.Errorf("foreign site: %v, missing site: %v; want the same", foreign, missing)
+	}
+	grouped := db.user([]string{"lir:requests:create"}, orgA)
+	db.exec(`INSERT INTO role_scopes (id, assignment_id, scope_type, target_id)
+		SELECT gen_random_uuid(), id, 'site_group', $2 FROM user_roles WHERE user_id = $1`, grouped, group.String())
+	call(t, h, "POST", "/requests", bearer(t, grouped), atSite(otherSite), 201)
+	db.exec(`DELETE FROM lir_requests`)
+
+	// Someone limited to an organization decides nothing, not even there.
 	reqA := call(t, h, "POST", "/requests", tenant, request(orgA, ""), 201)["id"].(string)
+	call(t, h, "POST", "/requests/"+reqA+"/approve", limited, "", 403)
+	call(t, h, "POST", "/requests/"+reqA+"/reject", limited, `{"reason":"x"}`, 403)
 	reqB := call(t, h, "POST", "/requests", nic, request(orgB, ""), 201)["id"].(string)
 	cancelled := call(t, h, "POST", "/requests", tenant, request(orgA, ""), 201)["id"].(string)
 	call(t, h, "POST", "/requests/"+cancelled+"/cancel", tenant, `{"notes":"n"}`, 200)
@@ -407,7 +430,8 @@ func TestRestrictedRole_RefusesTheRest_Live(t *testing.T) {
 	// What sign-in reads to resolve the scope on a role mapping.
 	for _, q := range []string{
 		`SELECT id, code FROM regions`,
-		`SELECT id, code FROM sites`,
+		`SELECT id, code, region_id, organization_id FROM sites`,
+		`SELECT site_id, group_id FROM site_group_memberships`,
 		`SELECT id, name FROM site_groups`,
 		`SELECT id, name FROM organizations`,
 		`SELECT id, slug FROM fabrics`,

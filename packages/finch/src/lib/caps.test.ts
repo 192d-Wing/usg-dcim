@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { hasAnyCap, hasCap } from './caps';
+import { hasAnyCap, hasCap, hasUnlimitedCap, heldCaps } from './caps';
 
 // caps.ts is a 1:1 mirror of the backend's find_matching_capability.
 // Drift between the two would let the UI show buttons that the API
@@ -98,5 +98,34 @@ describe('hasAnyCap', () => {
     expect(
       hasAnyCap(['inventory:*:read'], ['inventory:racks:read', 'unrelated:thing:write']),
     ).toBe(true);
+  });
+});
+
+// The same cases as `limits_count_only_when_the_api_reports_them` in wren.
+describe('hasUnlimitedCap', () => {
+  const capabilities = ['lir:*:*', 'lir:pools:update'];
+  test.each([
+    ['an API that does not report limits', undefined, true, true],
+    ['nothing without a limit', [], false, false],
+    ['one code without a limit', ['lir:pools:update'], false, true],
+    ['a segment wildcard', ['lir:*:*'], true, true],
+    ['the bare wildcard', ['*'], true, true],
+  ])('%s', (_name, unlimited, create, update) => {
+    const held = heldCaps({ capabilities, unlimited_capabilities: unlimited });
+    expect(hasUnlimitedCap(held, 'lir:pools:create')).toBe(create);
+    expect(hasUnlimitedCap(held, 'lir:pools:update')).toBe(update);
+    // Not held at all.
+    expect(hasUnlimitedCap(held, 'ipam:vrfs:read')).toBe(false);
+  });
+
+  test('nothing is held before the identity is known', () => {
+    expect(hasUnlimitedCap(undefined, 'lir:pools:read')).toBe(false);
+    expect(hasUnlimitedCap(null, 'lir:pools:read')).toBe(false);
+  });
+
+  test('null reads as an empty list, a missing field stays missing', () => {
+    expect(heldCaps({ capabilities: null, unlimited_capabilities: null }))
+      .toEqual({ capabilities: [], unlimited_capabilities: [] });
+    expect(heldCaps({})).toStrictEqual({ capabilities: [] });
   });
 });

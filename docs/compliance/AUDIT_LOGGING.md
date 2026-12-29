@@ -1,6 +1,6 @@
 # Audit logging
 
-Scope: the `audit_log` table, and the events of LIR, organizations and sign-in. Other parts of
+Scope: the `audit_log` table, and the events of LIR, NIC forms, organizations and sign-in. Other parts of
 DCIM write to the same table; their events are not listed here yet. See the
 [scope note](README.md).
 
@@ -25,8 +25,8 @@ DCIM write to the same table; their events are not listed here yet. See the
 | `actor_ip` | Filled for failed sign-ins and for console sign-in events only. The address the nearest proxy reported, or, with `global.config.trustedProxies` set, the first one before the listed proxies ([LIR-08](POAM.md#open-entries)). In the console this is the gateway's address, not the user's |
 | `action` | Event name, see below |
 | `target_type`, `target_id` | The object changed |
-| `site_id` | The site, if the event has one. LIR events have none |
-| `request_id` | Not filled for LIR events |
+| `site_id` | The site, if the event has one. LIR and NIC form events have none |
+| `request_id` | Not filled for LIR and NIC form events |
 | `success` | False for refused sign-ins |
 | `diff_json` | Changed fields, on some updates; for LIR, those of pools |
 | `metadata_json` | Extra details. For requests signed in through usg-ops-console also `console_sid` and `console_jti`, which match the console gateway's own records |
@@ -78,13 +78,31 @@ router and checks that each leaves a row with an actor.
 
 A refused pool delete changes nothing and leaves no row (`TestPoolDelete_Live`).
 
+## NIC form events
+
+`otter-go` writes these, with the target type `nic_registration`:
+
+| Action | When | Extra details |
+|---|---|---|
+| `nicreg.create` | A form is saved as a draft or submitted at once | `template_type`, `organization_id`, `status` |
+| `nicreg.submit` | A draft is submitted | |
+| `nicreg.cancel` | A form is cancelled | |
+| `nicreg.approve` | A form is approved | `push_to_arin`, empty if not chosen |
+| `nicreg.reject` | A form is rejected | |
+
+Notes on a decision or cancellation are not in the row. `TestDecisionScope_Live` checks
+that each approval and rejection writes one row with the actor, and `push_to_arin` for an
+approval. No test checks the rows of the other three.
+
 ## Organization events
 
 `otter-go` writes `organization.create`, `organization.update` and
-`organization.delete`, with the organization as target. Rows for updates do not name
-the changed fields ([LIR-11](POAM.md#open-entries)). Unit tests check that each change
-writes one row (`TestUpdate_OwnOrganization`, `TestCreateDelete_NeedUnlimited`), but not
-its content.
+`organization.delete`, with the organization as target. Rows for updates show
+the old and new name and ARIN handle if they changed, and `site.update` the old and new
+organization of a site. Other changed fields are not named
+([LIR-11](POAM.md#open-entries)). Tests check that each change writes one row
+(`TestUpdate_OwnOrganization`, `TestCreateDelete_NeedUnlimited`) and the old and new values
+(`TestUpdate_AuditsIdentity`, `TestUpdate_AuditsOwner`, `TestOwnerFields_Live`).
 
 ## Sign-in events
 
@@ -121,7 +139,7 @@ its content.
   delete them (`TestRestrictedRole_RefusesTheRest_Live`). By default `lir` uses the
   owner's login instead ([LIR-01](POAM.md#open-entries)).
 - `GET /api/v1/audit/log` needs `audit:events:read`. Users limited to certain sites
-  see only rows of those sites, so they see no LIR events.
+  see only rows of those sites, so they see no LIR or NIC form events.
 
 ## Retention and export
 

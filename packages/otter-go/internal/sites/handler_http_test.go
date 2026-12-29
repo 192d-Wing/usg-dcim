@@ -26,6 +26,11 @@ type fakeQuerier struct {
 	count      func(ctx context.Context, arg dbq.CountSitesParams) (int64, error)
 	get        func(ctx context.Context, id uuid.UUID) (dbq.Site, error)
 	expandSite func(ctx context.Context, arg dbq.ListSiteIDsForExpansionParams) ([]uuid.UUID, error)
+	owner      *uuid.UUID // organization of every site
+	writes     bool
+	setsOwner  bool
+	noSite     bool
+	diffs      []string // one for each audit row
 }
 
 func (f *fakeQuerier) ListSites(ctx context.Context, arg dbq.ListSitesParams) ([]dbq.Site, error) {
@@ -50,19 +55,33 @@ func (f *fakeQuerier) GetSite(ctx context.Context, id uuid.UUID) (dbq.Site, erro
 }
 
 func (f *fakeQuerier) CreateSite(_ context.Context, arg dbq.CreateSiteParams) (dbq.Site, error) {
+	f.writes = true
 	return dbq.Site{ID: uuid.New(), RegionID: arg.RegionID, Name: arg.Name, Code: arg.Code,
 		LifecycleState: arg.LifecycleState}, nil
 }
 
 func (f *fakeQuerier) UpdateSite(_ context.Context, arg dbq.UpdateSiteParams) (dbq.Site, error) {
-	return dbq.Site{ID: arg.ID}, nil
+	f.writes, f.setsOwner = true, arg.OrganizationIDSet
+	owner := f.owner
+	if arg.OrganizationIDSet {
+		owner = arg.OrganizationID
+	}
+	return dbq.Site{ID: arg.ID, OrganizationID: owner}, nil
+}
+
+func (f *fakeQuerier) InsertAuditLog(_ context.Context, arg dbq.InsertAuditLogParams) error {
+	f.diffs = append(f.diffs, string(arg.DiffJson))
+	return nil
 }
 
 func (f *fakeQuerier) GetSiteRegionID(_ context.Context, _ uuid.UUID) (uuid.UUID, error) {
 	return uuid.Nil, nil
 }
 func (f *fakeQuerier) GetSiteOrganizationID(_ context.Context, _ uuid.UUID) (*uuid.UUID, error) {
-	return nil, nil
+	if f.noSite {
+		return nil, pgx.ErrNoRows
+	}
+	return f.owner, nil
 }
 func (f *fakeQuerier) ListSiteGroupIDsForSite(_ context.Context, _ uuid.UUID) ([]uuid.UUID, error) {
 	return nil, nil
