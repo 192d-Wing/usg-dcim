@@ -335,6 +335,8 @@ fn paths_and_bodies() {
         let _ = api.update_pool(ID, &PoolPatch::default()).await;
         let _ = api.delete_pool(ID).await;
         let _ = api.pool_supernets(ID, 0).await;
+        let _ = api.available_supernets(ID, "").await;
+        let _ = api.available_supernets(ID, "a&b 2001:db8::/32").await;
         let _ = api.attach_supernet(ID, ID2).await;
         let _ = api.detach_supernet(ID, ID2).await;
         let _ = api.requests(None, 0).await;
@@ -380,6 +382,10 @@ fn paths_and_bodies() {
         format!("PATCH {lir}/pools/{ID} {{}}"),
         format!("DELETE {lir}/pools/{ID}"),
         format!("GET {lir}/pools/{ID}/supernets?limit=200"),
+        format!("GET {lir}/pools/{ID}/available-supernets?page=1&page_size=20"),
+        format!(
+            "GET {lir}/pools/{ID}/available-supernets?q=a%26b%202001%3Adb8%3A%3A%2F32&page=1&page_size=20"
+        ),
         format!(r#"POST {lir}/pools/{ID}/supernets {{"supernet_id":"{ID2}"}}"#),
         format!("DELETE {lir}/pools/{ID}/supernets/{ID2}"),
         format!("GET {lir}/requests?limit=200"),

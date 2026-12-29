@@ -129,6 +129,7 @@ domain in [`capabilities.go`](../packages/otter-go/internal/admin/capabilities.g
 | `PATCH /lir/pools/{id}` | `lir:pools:update`, unlimited |
 | `DELETE /lir/pools/{id}` | `lir:pools:delete`, unlimited |
 | `GET /lir/pools/{id}/supernets` | `lir:pools:read` |
+| `GET /lir/pools/{id}/available-supernets` | `lir:pools:update`, unlimited, and `ipam:supernets:read` |
 | `POST /lir/pools/{id}/supernets` | `lir:pools:update`, unlimited |
 | `DELETE /lir/pools/{id}/supernets/{sid}` | `lir:pools:update`, unlimited |
 
@@ -137,6 +138,20 @@ All organizations share the pools, so changing one needs the capability
 answer is 403, whether the pool exists or not. Each capability counts on its own: someone can be allowed to
 update pools but not to delete them. Limited administrators can still view
 pools; the LIR app hides the changes they cannot make and says why.
+
+`available-supernets` lists the supernets that can become a source of the pool:
+same IP family, in no pool, owned by no organization, not in the landing fabric,
+and not smaller than the pool's `max_prefix_length`. Someone whose
+`ipam:supernets:read` is limited to some fabrics gets only the supernets in those.
+`q` (at most 100 characters) searches the prefix, the name and the fabric name;
+upper and lower case are the same, and `%` and `_` have no special meaning. The
+answer is sorted by prefix and takes `limit` and `offset`, or `page` and
+`page_size`.
+
+With the [restricted database role](DEPLOYMENT.md#restricted-database-roles)
+`dcim_lir`, run `lir-role.sql` again when upgrading to the version that adds this
+endpoint. Until then it answers 500, because the role cannot read the names of
+fabrics and VRFs.
 
 A pool can be deleted only while no request or allocation refers to it, whatever
 their status. Otherwise the answer is 409 and nothing changes; disable the pool

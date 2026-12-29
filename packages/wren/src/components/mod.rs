@@ -2,6 +2,7 @@
 //! these takes raw HTML.
 
 mod button;
+mod combobox;
 mod dialog;
 mod fields;
 mod live;
@@ -12,10 +13,11 @@ mod table;
 mod when;
 
 pub use button::{Button, Variant};
+pub use combobox::{ComboBox, Entry, has_focus};
 pub use dialog::{Confirm, Dialog, DialogActions};
 pub use fields::{
     CheckboxField, Choice, ErrorSummary, FieldError, InputKind, SelectField, TextArea, TextField,
-    error_for,
+    error_for, focus_field,
 };
 pub use live::{Announcer, use_announce};
 pub use prefix::{Prefix, block_size};

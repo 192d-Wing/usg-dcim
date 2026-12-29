@@ -610,17 +610,27 @@ export function flows(modes, services = inMemory) {
     await ui.getByText('No source blocks.').waitFor();
 
     // Source blocks.
-    const attach = field('Add a source block by supernet id');
+    const attach = blockField(ui);
     await button(ui, 'Add source block').click();
-    await ui.getByText('Paste the full id').first().waitFor();
-    await attach.fill(NET.spare6);
+    await ui.getByText('Choose a block from the list').waitFor();
+    await focus(ui, () => document.activeElement.id === 'attach');
+    // The text alone is no choice.
+    await attach.fill('192.0.2.0/25');
+    await ui.getByRole('listbox').getByRole('option').nth(1).waitFor();
+    // The list covers the button.
+    await attach.press('Escape');
     await button(ui, 'Add source block').click();
-    await problem(ui, 'family');
-    assert.equal(await attach.inputValue(), NET.spare6);
-    await attach.fill(NET.links);
+    await focus(ui, () => document.activeElement.id === 'attach');
+    assert.equal(writes('/supernets').length, 0);
+    await attach.click();
+    await ui.getByRole('listbox').getByRole('option', { name: '192.0.2.0/25 Spare Fabric Campus, VRF main', exact: true }).click();
+    assert.equal(await attach.inputValue(), '192.0.2.0/25');
+    assert.equal(await ui.getByText('Choose a block from the list').count(), 0);
+    state.overrides[`POST ${new URL(ui.url()).pathname.replace(/^.*\/pools/, '/api/v1/lir/pools')}/supernets`] = [409, { detail: 'supernet is already attached to a pool' }];
     await button(ui, 'Add source block').click();
     await problem(ui, 'already attached');
-    await attach.fill(` ${NET.spare4} `);
+    assert.equal(await attach.inputValue(), '192.0.2.0/25');
+    state.overrides = {};
     await twice(button(ui, 'Add source block'));
     await said(ui, 'Source block added to Annex');
     await row(ui, '192.0.2.0/25').waitFor();
@@ -639,6 +649,317 @@ export function flows(modes, services = inMemory) {
     await ui.getByRole('table', { name: 'Pools (4)' }).waitFor();
     assert.equal(page.isClosed(), false);
     await done();
+  });
+
+  const blockField = (ui) => ui.getByRole('combobox', { name: 'Add a source block' });
+  const searches = () => state.log.filter((r) => r.path.includes('/available-supernets')).map((r) => new URL(r.path, 'http://x').searchParams.get('q'));
+  const available = (pool) => `GET /api/v1/lir/pools/${pool}/available-supernets`;
+
+  flow('a source block by keyboard only', async ({ as, start }) => {
+    await start({ free: 30 });
+    const { ui, page, done } = await as('operator', `/pools/${POOL.enterprise}`);
+    const field = blockField(ui);
+    const active = () => ui.evaluate(() => document.getElementById(document.activeElement.getAttribute('aria-activedescendant'))?.innerText ?? null);
+    const on = (text) => ui.waitForFunction((t) => document.getElementById(document.activeElement.getAttribute('aria-activedescendant'))?.innerText.includes(t), text, { timeout: 3000 });
+    const press = (key) => page.keyboard.press(key);
+    await row(ui, '203.0.113.0/24').waitFor();
+    await button(ui, 'Detach 203.0.113.0/24').focus();
+    await press('Tab');
+    await focus(ui, () => document.activeElement.id === 'attach');
+    assert.equal(await field.getAttribute('aria-expanded'), 'false');
+    await press('ArrowDown');
+    await on('10.7.0.0/24');
+    assert.equal(await field.getAttribute('aria-expanded'), 'true');
+    assert.equal(await ui.getByRole('listbox').getByRole('option').count(), 20);
+    await said(ui, 'Showing the first 20 of 32. Type more to narrow the list.');
+    await axe(ui, 'source block list');
+    await press('ArrowUp');
+    await on('10.7.19.0/24');
+    // The entry is in view.
+    assert.ok(await ui.getByRole('listbox').getByRole('option', { selected: true }).evaluate((e) => {
+      const [item, list] = [e, e.parentElement].map((x) => x.getBoundingClientRect());
+      return item.top >= list.top - 1 && item.bottom <= list.bottom + 1 && item.bottom <= innerHeight;
+    }));
+    await press('ArrowDown');
+    await on('10.7.0.0/24');
+    await press('Home');
+    assert.equal(await active(), null);
+    await press('Escape');
+    assert.equal(await ui.getByRole('listbox').count(), 0);
+    // One search for quick typing.
+    state.log = [];
+    await page.keyboard.type('LAB', { delay: 20 });
+    await said(ui, '1 block');
+    assert.deepEqual(searches(), ['LAB']);
+    await press('ArrowDown');
+    await on('Fabric Lab, VRF main');
+    await press('Enter');
+    assert.equal(await field.inputValue(), '192.0.2.0/25');
+    assert.equal(await ui.getByRole('listbox').count(), 0);
+    assert.equal(writes().length, 0, 'choosing does not submit');
+    // Editing clears the choice.
+    await press('Backspace');
+    await said(ui, '2 blocks');
+    await press('Enter');
+    await ui.getByText('Choose a block from the list').waitFor();
+    assert.equal(writes().length, 0);
+    await field.fill('lab');
+    await said(ui, '1 block');
+    await press('ArrowDown');
+    await press('Enter');
+    await press('Enter');
+    await said(ui, 'Source block added to Enterprise');
+    await row(ui, '192.0.2.0/25').waitFor();
+    assert.equal(await field.inputValue(), '');
+    await focus(ui, () => document.activeElement.id === 'attach');
+    const sent = writes('/supernets');
+    assert.equal(sent.length, 1);
+    await press('ArrowDown');
+    await said(ui, 'Showing the first 20 of 31');
+    // The list scrolls, and still is no tab stop.
+    await press('Tab');
+    assert.equal(await ui.evaluate(() => document.activeElement.innerText), 'Add source block');
+    assert.equal(await ui.getByRole('listbox').count(), 0);
+    await done();
+  });
+
+  flow('nothing can be chosen from the answer to another search', async ({ as, start }) => {
+    await start({ free: 30 });
+    const { ui, page, done } = await as('operator', `/pools/${POOL.enterprise}`);
+    const field = blockField(ui);
+    const list = ui.getByRole('listbox');
+    await field.press('ArrowDown');
+    await said(ui, 'Showing the first 20 of 32');
+    // Quicker than the pause before the search.
+    await page.keyboard.type('192.0.2');
+    for (const key of ['ArrowDown', 'Enter', 'Enter']) await page.keyboard.press(key);
+    assert.equal(await field.inputValue(), '192.0.2');
+    await said(ui, '2 blocks');
+    assert.equal(await field.inputValue(), '192.0.2');
+    assert.equal(writes().length, 0);
+    assert.equal(await ui.getByText('Choose a block from the list').count(), 0, 'not submitted');
+
+    // The search is running.
+    const path = available(POOL.enterprise);
+    let release;
+    let asked = false;
+    const slow = new Promise((ok) => (release = ok));
+    state.overrides[path] = async () => {
+      asked = true;
+      await slow;
+      return undefined;
+    };
+    await page.keyboard.type('.');
+    await until(() => asked);
+    assert.equal(await list.count(), 0, 'nothing to click');
+    await ui.getByText('Searching…').waitFor();
+    for (const key of ['ArrowDown', 'ArrowUp', 'Enter', 'Escape', 'Enter']) await page.keyboard.press(key);
+    assert.equal(await field.inputValue(), '192.0.2.');
+    assert.equal(await field.getAttribute('aria-activedescendant'), null);
+    assert.equal(await ui.getByText('Choose a block from the list').count(), 0, 'not submitted');
+    release();
+    await said(ui, '2 blocks');
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Enter');
+    await said(ui, 'Source block added to Enterprise');
+    await row(ui, '192.0.2.0/25').waitFor();
+    assert.equal(writes('/supernets').length, 1);
+    await done();
+  });
+
+  flow('a source block by id for someone who can read no fabric with free blocks', async ({ as, other, embedded }) => {
+    const me = await other('operator', 'GET', '/api/v1/auth/me');
+    const unlimited = me.capabilities.filter((c) => c !== 'ipam:supernets:read');
+    state.overrides['GET /api/v1/auth/me'] = [200, { ...me, unlimited_capabilities: unlimited, auth_mode: embedded ? 'console' : 'local' }];
+    state.overrides[available(POOL.enterprise)] = [200, { items: [], total: 0, limit: 20, offset: 0 }];
+    const { ui, done } = await as('operator', `/pools/${POOL.enterprise}`);
+    await blockField(ui).waitFor();
+    assert.equal(await button(ui, 'Enter a supernet id instead').count(), 1);
+    await blockField(ui).press('ArrowDown');
+    await said(ui, 'No free block found. Only fabrics that you can read in IPAM are searched.');
+    await blockField(ui).press('Escape');
+    await button(ui, 'Enter a supernet id instead').click();
+    await focus(ui, () => document.activeElement.id === 'attach');
+    await ui.getByRole('textbox', { name: 'Add a source block by supernet id' }).fill(NET.spare4);
+    await button(ui, 'Add source block').click();
+    await said(ui, 'Source block added to Enterprise');
+    await done();
+  });
+
+  flow('the way to the id field keeps focus while a search starts and fails', async ({ as }) => {
+    const path = available(POOL.enterprise);
+    state.overrides[path] = [500, { detail: 'not now' }];
+    const { ui, done } = await as('operator', `/pools/${POOL.enterprise}`, { allow: ['status of 500'] });
+    await problem(ui, 'not now');
+    let release;
+    const slow = new Promise((ok) => (release = ok));
+    let asked = false;
+    state.overrides[path] = async () => {
+      asked = true;
+      await slow;
+      return [500, { detail: 'still not' }];
+    };
+    await blockField(ui).fill('x');
+    const byId = button(ui, 'Enter a supernet id instead');
+    await byId.focus();
+    await until(() => asked);
+    await ui.getByText('not now').waitFor({ state: 'detached' });
+    const focused = () => ui.evaluate(() => document.activeElement.innerText);
+    assert.equal(await focused(), 'Enter a supernet id instead');
+    release();
+    await problem(ui, 'still not');
+    assert.equal(await focused(), 'Enter a supernet id instead');
+    await done();
+  });
+
+  flow('the block search: nothing found, a late answer, a failure', async ({ as }) => {
+    const path = available(POOL.enterprise);
+    const { ui, done } = await as('operator', `/pools/${POOL.enterprise}`, { allow: ['status of 500'] });
+    const field = blockField(ui);
+    await field.fill('%');
+    await said(ui, 'No free block found. Only fabrics that you can read in IPAM are searched.');
+    await ui.getByText('not belong to an organization or a pool.').last().waitFor();
+    assert.equal(await field.getAttribute('aria-expanded'), 'false');
+    await axe(ui, 'no source block found');
+
+    const block = (prefix) => [200, { items: [{ id: NET.spare4, prefix, name: null, fabric_id: FABRIC.campus, fabric_name: 'Campus', vrf_name: 'main' }], total: 1, limit: 20, offset: 0 }];
+    let release;
+    const slow = new Promise((ok) => (release = ok));
+    let asked = 0;
+    state.overrides[path] = async () => {
+      if ((asked += 1) > 1) return block('10.2.0.0/16');
+      await slow;
+      return block('10.1.0.0/16');
+    };
+    await field.fill('10.1');
+    await until(() => asked === 1);
+    await field.fill('10.2');
+    await ui.getByRole('listbox').getByRole('option', { name: '10.2.0.0/16' }).waitFor();
+    release();
+    await pause(200);
+    assert.deepEqual(await ui.getByRole('listbox').getByRole('option').count(), 1);
+    await ui.getByRole('listbox').getByRole('option', { name: '10.2.0.0/16' }).waitFor();
+
+    state.overrides[path] = [500, { detail: 'not now' }];
+    await field.fill('10.3');
+    await problem(ui, 'not now');
+    assert.equal(await ui.getByRole('listbox').count(), 0);
+    await axe(ui, 'source blocks failed');
+    state.overrides = {};
+    await button(ui, 'Try again').click();
+    await focus(ui, () => document.activeElement.id === 'attach');
+    await ui.getByText('not now').waitFor({ state: 'detached' });
+    await field.fill('spare');
+    await ui.getByRole('listbox').getByRole('option', { name: /Spare/ }).waitFor();
+    await done();
+  });
+
+  flow('a source block by id, without the list', async ({ as, other, embedded, start }) => {
+    const me = await other('operator', 'GET', '/api/v1/auth/me');
+    const caps = me.capabilities.filter((c) => c !== 'ipam:supernets:read');
+    const path = available(POOL.enterprise);
+    for (const [why, override] of [
+      ['no capability', { 'GET /api/v1/auth/me': [200, { ...me, capabilities: caps, unlimited_capabilities: caps, auth_mode: embedded ? 'console' : 'local' }] }],
+      ['403', { [path]: [403, { detail: 'no' }] }],
+      ['404', { [path]: [404, { detail: 'no' }] }],
+    ]) {
+      await start();
+      state.log = [];
+      state.overrides = override;
+      const { ui, done } = await as('operator', `/pools/${POOL.enterprise}`, { allow: ['status of 403', 'status of 404', 'status of 409', 'status of 422'] });
+      const attach = ui.getByRole('textbox', { name: 'Add a source block by supernet id' });
+      await attach.waitFor();
+      assert.equal(await blockField(ui).count(), 0, why);
+      assert.equal(searches().length, Number(why !== 'no capability'), why);
+      assert.equal(await ui.getByText('Free blocks could not be loaded').count(), 0);
+      assert.notEqual(await ui.evaluate(() => document.activeElement.id), 'attach', why);
+      await button(ui, 'Add source block').click();
+      await ui.getByText('Paste the full id').waitFor();
+      await attach.fill(NET.spare6);
+      await button(ui, 'Add source block').click();
+      await problem(ui, 'family');
+      assert.equal(await attach.inputValue(), NET.spare6);
+      await attach.fill(NET.links);
+      await button(ui, 'Add source block').click();
+      await problem(ui, 'already attached');
+      await attach.fill(` ${NET.spare4} `);
+      await twice(button(ui, 'Add source block'));
+      await said(ui, 'Source block added to Enterprise');
+      await row(ui, '192.0.2.0/25').waitFor();
+      assert.equal(await attach.inputValue(), '');
+      await done();
+    }
+  });
+
+  flow('a list that is refused while typing gives way to the id field', async ({ as }) => {
+    const { ui, done } = await as('operator', `/pools/${POOL.enterprise}`, { allow: ['status of 403'] });
+    await blockField(ui).fill('spare');
+    await ui.getByRole('listbox').getByRole('option', { name: /Spare/ }).waitFor();
+    state.overrides[available(POOL.enterprise)] = [403, { detail: 'no' }];
+    await blockField(ui).fill('lab');
+    const attach = ui.getByRole('textbox', { name: 'Add a source block by supernet id' });
+    await attach.waitFor();
+    await focus(ui, () => document.activeElement.id === 'attach');
+    assert.equal(await attach.inputValue(), 'lab', 'the text is kept');
+    await done();
+  });
+
+  flow('a source block by id when the list does not load', async ({ as }) => {
+    const path = available(POOL.enterprise);
+    state.overrides[path] = [500, { detail: 'permission denied for table fabrics' }];
+    const { ui, done } = await as('operator', `/pools/${POOL.enterprise}`, { allow: ['status of 500'] });
+    await problem(ui, 'Free blocks could not be loaded');
+    await button(ui, 'Try again').waitFor();
+    await blockField(ui).fill('spare');
+    await until(() => searches().includes('spare'));
+    await problem(ui, 'permission denied');
+    assert.equal(await blockField(ui).inputValue(), 'spare', 'the text is kept');
+    await shot(ui, 'source-block-failed');
+    await button(ui, 'Enter a supernet id instead').click();
+    const attach = ui.getByRole('textbox', { name: 'Add a source block by supernet id' });
+    await focus(ui, () => document.activeElement.id === 'attach');
+    assert.equal(await attach.inputValue(), 'spare', 'the text is kept');
+    await ui.getByText('The id of an IPv4 supernet in IPAM.').waitFor();
+    await axe(ui, 'source block by id');
+    await shot(ui, 'source-block-by-id');
+    // And back, once it works again.
+    state.overrides = {};
+    await button(ui, 'Choose from the list instead').click();
+    await focus(ui, () => document.activeElement.id === 'attach');
+    await blockField(ui).press('ArrowDown');
+    await ui.getByRole('listbox').getByRole('option', { name: /Spare/ }).waitFor();
+    state.overrides[path] = [500, { detail: 'not now' }];
+    await blockField(ui).fill('lab');
+    await button(ui, 'Enter a supernet id instead').click();
+    await attach.fill(NET.spare4);
+    await twice(button(ui, 'Add source block'));
+    await said(ui, 'Source block added to Enterprise');
+    await row(ui, '192.0.2.0/25').waitFor();
+    assert.equal(await attach.inputValue(), '');
+    await done();
+  });
+
+  flow('source block list: axe, light and dark, narrow and wide', async ({ as, mode, start }) => {
+    await start({ free: 30 });
+    for (const theme of ['light', 'dark']) {
+      const { ui, page, done } = await as('operator', `/pools/${POOL.enterprise}`, { theme });
+      await row(ui, '203.0.113.0/24').waitFor();
+      // 600 wide is 200% zoom of a 1200 wide window.
+      for (const [width, height] of [[320, 640], [600, 400], [1200, 800]]) {
+        await page.setViewportSize({ width, height });
+        for (const [what, text] of [['list', ''], ['none', 'zzz']]) {
+          await blockField(ui).fill(text);
+          await blockField(ui).press('ArrowDown');
+          await said(ui, text ? 'No free block found' : 'Showing the first 20');
+          const name = `source-block-${what}-${theme}-${width}`;
+          await axe(ui, name);
+          assert.ok(await ui.evaluate(() => document.documentElement.scrollWidth <= innerWidth), name);
+          if (SHOTS && mode === 'standalone') await page.screenshot({ path: `${SHOTS}/${name}.png` });
+        }
+      }
+      await done();
+    }
   });
 
   flow('pool settings', async ({ as }) => {

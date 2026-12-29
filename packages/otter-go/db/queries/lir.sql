@@ -138,6 +138,47 @@ LIMIT sqlc.arg(result_limit) OFFSET sqlc.arg(result_offset);
 -- name: CountPoolSourceSupernets :one
 SELECT count(*)::bigint FROM supernets WHERE lir_pool_id = sqlc.arg(pool_id)::uuid;
 
+-- name: ListAttachableSupernets :many
+-- The supernets that can become a source of a pool with this family and
+-- max_prefix_length: no pool, no owner, not in the landing fabric, and
+-- large enough to give something out. Keep it in step with
+-- validateAttachCandidate. scope_fabric_ids is as in ListSupernets: NULL =
+-- no scope filter. strpos, unlike LIKE, has no wildcards to escape.
+SELECT s.id,
+       (host(s.prefix) || '/' || masklen(s.prefix))::text AS prefix,
+       s.name, s.fabric_id, f.name AS fabric_name, v.name AS vrf_name
+FROM supernets s
+JOIN fabrics f ON f.id = s.fabric_id
+JOIN vrfs v ON v.id = s.vrf_id
+WHERE s.lir_pool_id IS NULL
+  AND s.owner_organization_id IS NULL
+  AND family(s.prefix) = sqlc.arg(ip_family)::smallint
+  AND masklen(s.prefix) <= sqlc.arg(max_prefix_length)::smallint
+  AND f.slug <> sqlc.arg(landing_fabric_slug)::text
+  AND (sqlc.narg(scope_fabric_ids)::uuid[] IS NULL OR s.fabric_id = ANY(sqlc.narg(scope_fabric_ids)::uuid[]))
+  AND (sqlc.arg(search)::text = ''
+    OR strpos(host(s.prefix) || '/' || masklen(s.prefix), lower(sqlc.arg(search)::text)) > 0
+    OR strpos(lower(s.name), lower(sqlc.arg(search)::text)) > 0
+    OR strpos(lower(f.name), lower(sqlc.arg(search)::text)) > 0)
+ORDER BY s.prefix, f.name, s.id
+LIMIT sqlc.arg(result_limit) OFFSET sqlc.arg(result_offset);
+
+-- name: CountAttachableSupernets :one
+-- The filter of ListAttachableSupernets.
+SELECT count(*)::bigint
+FROM supernets s
+JOIN fabrics f ON f.id = s.fabric_id
+WHERE s.lir_pool_id IS NULL
+  AND s.owner_organization_id IS NULL
+  AND family(s.prefix) = sqlc.arg(ip_family)::smallint
+  AND masklen(s.prefix) <= sqlc.arg(max_prefix_length)::smallint
+  AND f.slug <> sqlc.arg(landing_fabric_slug)::text
+  AND (sqlc.narg(scope_fabric_ids)::uuid[] IS NULL OR s.fabric_id = ANY(sqlc.narg(scope_fabric_ids)::uuid[]))
+  AND (sqlc.arg(search)::text = ''
+    OR strpos(host(s.prefix) || '/' || masklen(s.prefix), lower(sqlc.arg(search)::text)) > 0
+    OR strpos(lower(s.name), lower(sqlc.arg(search)::text)) > 0
+    OR strpos(lower(f.name), lower(sqlc.arg(search)::text)) > 0);
+
 -- name: GetSupernetForLirAttach :one
 -- Compact projection used by the attach handler: current pool, owner
 -- (for the tenant-exclusion check), and prefix (for the family-match

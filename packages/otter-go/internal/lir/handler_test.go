@@ -45,6 +45,8 @@ type fakeQ struct {
 	detached       *dbq.DetachSupernetFromPoolParams
 	createdRequest *dbq.CreateLirRequestParams
 	lastListReq    *dbq.ListLirRequestsParams
+	lastAvailable  *dbq.ListAttachableSupernetsParams
+	lastAvailCount *dbq.CountAttachableSupernetsParams
 	approveCalled  *dbq.ApproveLirRequestParams
 	// controls for failure-path tests
 	allocCountByPool         map[uuid.UUID]int64
@@ -145,6 +147,14 @@ func (f *fakeQ) ListPoolSourceSupernets(_ context.Context, _ dbq.ListPoolSourceS
 	return nil, nil
 }
 func (f *fakeQ) CountPoolSourceSupernets(_ context.Context, _ uuid.UUID) (int64, error) {
+	return 0, nil
+}
+func (f *fakeQ) ListAttachableSupernets(_ context.Context, a dbq.ListAttachableSupernetsParams) ([]dbq.ListAttachableSupernetsRow, error) {
+	f.lastAvailable = &a
+	return nil, nil
+}
+func (f *fakeQ) CountAttachableSupernets(_ context.Context, a dbq.CountAttachableSupernetsParams) (int64, error) {
+	f.lastAvailCount = &a
 	return 0, nil
 }
 func (f *fakeQ) GetSupernetForLirAttach(_ context.Context, id uuid.UUID) (dbq.GetSupernetForLirAttachRow, error) {

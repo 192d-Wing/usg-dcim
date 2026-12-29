@@ -37,6 +37,7 @@ use, and the shared mechanisms they rely on. This is not a list for the whole sy
 | LIR-24 | PT-2, PT-3, RA-8, AC-3(14) | Organizations hold names, email addresses and phone numbers of contacts. Whoever may see an organization sees all of them, and reading them is not audited. Purpose, authority and retention are not documented | Existing; reduced: limited users see only their organizations | Privacy assessment by the system owner; then decide whether to show contacts only with `inventory:organizations:read` | TBD | TBD |
 | LIR-25 | SI-10 | Updating an organization accepts values of the wrong type and empty required fields, and stores them as empty | Existing | Validate as on create | TBD | Before the worker is enabled |
 | LIR-26 | AC-3 | For each request, the capabilities of a user's directly assigned roles and their limits are read in two steps. A change to the user's roles at that moment can be applied only in part | Existing | Read both in one step | TBD | TBD |
+| LIR-27 | AC-3 | Whoever may change all LIR pools can add a supernet by its ID from a fabric that they cannot read in IPAM, and then sees its prefix, name, description and site | Existing | Decide whether pool administration covers all fabrics; if not, check the fabric when a block is added | TBD | TBD |
 | POAM-028 | IA-2(12) | The production `acr` value for CAC/PIV sign-in through the console is not settled | Existing | Set and test the production value | TBD | TBD |
 
 ## Closed entries

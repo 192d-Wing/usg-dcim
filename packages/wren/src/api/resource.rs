@@ -2,6 +2,7 @@
 
 use super::{Api, ApiError};
 use crate::session::use_session;
+use futures::future::LocalBoxFuture;
 use std::cell::Cell;
 use std::future::Future;
 use std::rc::Rc;
@@ -78,9 +79,10 @@ where
     let slot = use_mut_ref(|| None::<(D, Load<T>)>);
     let update = use_force_update();
     let round = use_state(|| 0_u32);
-    let answered = use_state(|| None::<(D, u32)>);
+    // The deps and round of the last answer.
+    let answered = use_mut_ref(|| None::<(D, u32)>);
     {
-        let (slot, answered) = (slot.clone(), answered.setter());
+        let (slot, answered) = (slot.clone(), answered.clone());
         let update = update.clone();
         use_effect_with((deps.clone(), *round), move |(deps, round)| {
             if matches!(&*slot.borrow(), Some((_, Load::Failed(_)))) {
@@ -100,7 +102,8 @@ where
                 };
                 if still.get() {
                     *slot.borrow_mut() = Some((deps.clone(), load));
-                    answered.set(Some((deps, round)));
+                    *answered.borrow_mut() = Some((deps, round));
+                    update.force_update();
                 }
             });
             move || current.set(false)
@@ -129,7 +132,7 @@ where
     };
     Resource {
         load,
-        loading: *answered != Some((deps, *round)),
+        loading: *answered.borrow() != Some((deps, *round)),
         reload,
         patch,
     }
@@ -154,6 +157,16 @@ impl Action {
         done: impl FnOnce(T) + 'static,
         outdated: impl FnOnce() + 'static,
     ) {
+        let call = async move {
+            let data = call.await?;
+            Ok(Box::new(move || done(data)) as Then)
+        };
+        self.start(Box::pin(call), Box::new(outdated));
+    }
+
+    /// The part that is the same for every change. Kept free of type
+    /// parameters, so that the app has it only once.
+    fn start(&self, call: LocalBoxFuture<'static, Result<Then, ApiError>>, outdated: Then) {
         if self.running.replace(true) {
             return;
         }
@@ -163,9 +176,9 @@ impl Action {
             let result = call.await;
             running.set(false);
             match result {
-                Ok(data) => {
+                Ok(done) => {
                     state.set((false, None));
-                    done(data);
+                    done();
                 }
                 Err(e) => {
                     if e.is_outdated() {
@@ -177,6 +190,9 @@ impl Action {
         });
     }
 }
+
+/// What to do after a change.
+type Then = Box<dyn FnOnce()>;
 
 impl PartialEq for Action {
     fn eq(&self, other: &Self) -> bool {

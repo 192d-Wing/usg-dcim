@@ -57,3 +57,6 @@ disposable database. Its first lines say how.
   last page. Lists cannot be filtered or sorted yet.
 - **Choices show the first 500 pools and organizations and the first 200
   fabrics and VRFs,** and say when there are more. So does the list of pools.
+- **The search for a source block shows the first 20 matches** and says when
+  there are more. It needs `ipam:supernets:read` and covers the fabrics that
+  the user can read. A block can also be added by its supernet id.

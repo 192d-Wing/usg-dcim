@@ -28,16 +28,14 @@ const testSecret = "primary-secret-primary-secret-32"
 // lirRoutes is every LIR route and the capability it needs. lir must
 // serve exactly this, and otter-go none of it.
 // unlimited marks the ones that need it without a scope limit.
-var lirRoutes = []struct {
-	method, path, capability string
-	unlimited                bool
-}{
+var lirRoutes = []lirRoute{
 	{"GET", "/pools", "lir:pools:read", false},
 	{"POST", "/pools", "lir:pools:create", true},
 	{"GET", "/pools/{id}", "lir:pools:read", false},
 	{"PATCH", "/pools/{id}", "lir:pools:update", true},
 	{"DELETE", "/pools/{id}", "lir:pools:delete", true},
 	{"GET", "/pools/{id}/supernets", "lir:pools:read", false},
+	{"GET", "/pools/{id}/available-supernets", "lir:pools:update", true}, // and ipam:supernets:read
 	{"POST", "/pools/{id}/supernets", "lir:pools:update", true},
 	{"DELETE", "/pools/{id}/supernets/{supernet_id}", "lir:pools:update", true},
 	{"GET", "/requests", "lir:requests:read", false},
@@ -51,6 +49,19 @@ var lirRoutes = []struct {
 	{"POST", "/allocations/{id}/arin/retry", "lir:allocations:arin-retry", false},
 	{"POST", "/allocations/{id}/return-request", "lir:allocations:return-request", false},
 	{"POST", "/allocations/{id}/return-confirm", "lir:allocations:return-confirm", false},
+}
+
+type lirRoute struct {
+	method, path, capability string
+	unlimited                bool
+}
+
+// caps is what a caller of the route must hold.
+func (rt lirRoute) caps() []string {
+	if rt.path == "/pools/{id}/available-supernets" {
+		return []string{rt.capability, "ipam:supernets:read"}
+	}
+	return []string{rt.capability}
 }
 
 // fakeStore signs in one active account holding caps, limited by scopes
@@ -253,6 +264,7 @@ func TestResponses(t *testing.T) {
 		"PATCH /pools/{id}":                          {badBody, badBody, noPool},
 		"DELETE /pools/{id}":                         {noPool, noPool, noPool},
 		"GET /pools/{id}/supernets":                  {noPool, noPool, noPool},
+		"GET /pools/{id}/available-supernets":        {noPool, noPool, noPool},
 		"POST /pools/{id}/supernets":                 {noPool, noPool, noPool},
 		"DELETE /pools/{id}/supernets/{supernet_id}": {noSupernet, noSupernet, noSupernet},
 		"GET /requests":                              {emptyList, emptyList, emptyList},
@@ -293,10 +305,10 @@ func TestResponses(t *testing.T) {
 			{"bad token", "Bearer nope", "", nil, badToken},
 			{"collector token", "Bearer enroll_x", "", nil, collector},
 			{"every other capability", token, "", without, missing},
-			{"only this capability", token, "", []string{rt.capability}, allowed[0]},
-			{"malformed body", token, "{", []string{rt.capability}, allowed[1]},
-			{"valid body", token, `{"reason":"x"}`, []string{rt.capability}, allowed[2]},
-			{"oversized body", token, strings.Repeat(" ", httpx.MiB+1), []string{rt.capability}, tooLarge},
+			{"only what it needs", token, "", rt.caps(), allowed[0]},
+			{"malformed body", token, "{", rt.caps(), allowed[1]},
+			{"valid body", token, `{"reason":"x"}`, rt.caps(), allowed[2]},
+			{"oversized body", token, strings.Repeat(" ", httpx.MiB+1), rt.caps(), tooLarge},
 			{"oversized body, no credential", "", strings.Repeat(" ", httpx.MiB+1), nil, noCredential},
 		} {
 			store.caps = tc.caps

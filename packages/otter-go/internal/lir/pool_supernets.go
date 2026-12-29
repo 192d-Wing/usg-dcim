@@ -9,9 +9,11 @@ package lir
 import (
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
 	"github.com/usg-dcim/packages/otter-go/internal/audit"
+	"github.com/usg-dcim/packages/otter-go/internal/auth"
 	"github.com/usg-dcim/packages/otter-go/internal/httpx"
 )
 
@@ -52,6 +54,64 @@ func (h *Handler) listPoolSupernets(w http.ResponseWriter, r *http.Request) {
 		items = []dbq.ListPoolSourceSupernetsRow{}
 	}
 	httpx.JSON(w, http.StatusOK, listPoolSupernetsResponse{
+		Items: items, Total: total, Limit: limit, Offset: offset,
+	})
+}
+
+// maxSearchLength is the longest accepted search text, in characters.
+const maxSearchLength = 100
+
+// listAvailableSupernets lists the supernets that attachPoolSupernet would
+// accept for this pool, for a picker. Pools are shared, but supernets are
+// not: only those in fabrics the caller can read in IPAM are returned.
+//
+// COMPLIANCE MAPPING:
+// - NIST 800-53: AC-3 (Access Enforcement) — supernets limited to the caller's fabric scope
+func (h *Handler) listAvailableSupernets(w http.ResponseWriter, r *http.Request) {
+	poolID, ok := parseUUIDParam(w, r, "id")
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	search := strings.TrimSpace(q.Get("q"))
+	if utf8.RuneCountInString(search) > maxSearchLength {
+		httpx.Error(w, http.StatusBadRequest, "q is longer than 100 characters")
+		return
+	}
+	pool, err := h.Q.GetLirPool(r.Context(), poolID)
+	if err != nil {
+		mapErr(w, err, msgPoolNotFound)
+		return
+	}
+	limit, offset := httpx.PageBounds(q)
+	p, _ := auth.From(r.Context())
+	fabricIDs, scoped := auth.ScopedFabricFilter(p, capSupernetsRead)
+	if scoped && len(fabricIDs) == 0 {
+		httpx.JSON(w, http.StatusOK, httpx.EmptyPage[dbq.ListAttachableSupernetsRow](limit, offset))
+		return
+	}
+	items, err := h.Q.ListAttachableSupernets(r.Context(), dbq.ListAttachableSupernetsParams{
+		IPFamily: pool.IPFamily, MaxPrefixLength: pool.MaxPrefixLength,
+		LandingFabricSlug: LandingFabricSlug, ScopeFabricIds: fabricIDs,
+		Search: search, Limit: limit, Offset: offset,
+	})
+	if err != nil {
+		mapErr(w, err, "")
+		return
+	}
+	total, err := h.Q.CountAttachableSupernets(r.Context(), dbq.CountAttachableSupernetsParams{
+		IPFamily: pool.IPFamily, MaxPrefixLength: pool.MaxPrefixLength,
+		LandingFabricSlug: LandingFabricSlug, ScopeFabricIds: fabricIDs,
+		Search: search,
+	})
+	if err != nil {
+		mapErr(w, err, "")
+		return
+	}
+	if items == nil {
+		items = []dbq.ListAttachableSupernetsRow{}
+	}
+	httpx.JSON(w, http.StatusOK, httpx.Page[dbq.ListAttachableSupernetsRow]{
 		Items: items, Total: total, Limit: limit, Offset: offset,
 	})
 }

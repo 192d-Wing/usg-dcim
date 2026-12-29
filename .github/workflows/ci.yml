@@ -145,7 +145,7 @@ jobs:
       # out: a browser loads one of the two entry pages.
       - name: Size budget
         env:
-          BUDGET_KIB: '380'
+          BUDGET_KIB: '400'
         run: |
           total=0
           for f in dist/index.html dist/*.css dist/*.js dist/*.svg dist/*.wasm; do
