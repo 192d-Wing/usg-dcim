@@ -27,7 +27,7 @@ import Spinner from '@cloudscape-design/components/spinner';
 import StatusIndicator from '@cloudscape-design/components/status-indicator';
 import Table from '@cloudscape-design/components/table';
 
-import { http } from '@/lib/http';
+import { http, isAccessLost } from '@/lib/http';
 import { LoadError } from '@/components/dhcp/shared';
 import { hasCapability } from '@/lib/access-control-provider';
 import { RackVisualization } from '@/components/rack-visualization';
@@ -86,7 +86,7 @@ export function RackShowPage() {
       </ContentLayout>
     );
   }
-  if (!detail.data?.rack) {
+  if (!detail.data?.rack || isAccessLost(detail.error)) {
     return (
       <ContentLayout header={<Header variant="h1">Rack</Header>}>
         <Box color="text-status-error">Failed to load rack.</Box>

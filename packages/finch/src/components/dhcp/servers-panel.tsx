@@ -20,7 +20,7 @@ import SpaceBetween from '@cloudscape-design/components/space-between';
 import StatusIndicator from '@cloudscape-design/components/status-indicator';
 import Table from '@cloudscape-design/components/table';
 
-import { http } from '@/lib/http';
+import { http, isAccessLost } from '@/lib/http';
 import { formatDate } from '@/lib/utils';
 import type { DhcpServer, DriftCounts, DriftSummary } from '@/lib/dhcp';
 import {
@@ -96,7 +96,7 @@ export function ServersPanel({ caps, fabrics, onOpen }: {
     }
   }
 
-  if (servers.isLoadingError) return <LoadError what="DHCP servers" error={servers.error} onRetry={() => servers.refetch()} />;
+  if (servers.isLoadingError || isAccessLost(servers.error)) return <LoadError what="DHCP servers" error={servers.error} onRetry={() => servers.refetch()} />;
   const items = servers.data ?? [];
   const hasActions = caps.serverUpdate || caps.serverDelete;
   const doomed = deleting ? drift.get(deleting.id)?.scopes_total ?? 0 : 0;

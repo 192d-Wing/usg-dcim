@@ -17,7 +17,7 @@ class MemoryStorage {
 
 // Import AFTER the shim is in place — the module captures the
 // `localStorage` reference at import time via the global lookup.
-const { http, TOKEN_KEY } = await import('./http');
+const { http, isAccessLost, TOKEN_KEY } = await import('./http');
 const axiosModule = await import('axios');
 const axios = axiosModule.default;
 
@@ -147,5 +147,41 @@ describe('http request interceptor — token injection', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+});
+
+describe('isAccessLost', () => {
+  // Through the interceptor, so that the test follows the shapes it produces.
+  async function failure(status: number, data: unknown): Promise<any> {
+    const adapter = (config: any) => Promise.reject({
+      response: { status, data, config }, config, message: 'request failed', isAxiosError: true,
+    });
+    return http.get('/things/x', { adapter }).then(() => { throw new Error('should fail'); }, (e) => e);
+  }
+  const BODIES: [string, unknown][] = [
+    ['error envelope', { error: { code: 'x', message: 'no' } }],
+    ['detail body', { detail: 'no' }],
+    ['no known body', 'no'],
+  ];
+
+  test.each(BODIES)('%s: true for 403 and 404 only', async (_name, body) => {
+    expect(isAccessLost(await failure(403, body))).toBe(true);
+    expect(isAccessLost(await failure(404, body))).toBe(true);
+    for (const status of [400, 409, 429, 500, 503]) {
+      expect(isAccessLost(await failure(status, body))).toBe(false);
+    }
+  });
+
+  test('the shapes keep the status in different places', async () => {
+    const [envelope, , raw] = await Promise.all(BODIES.map(([, body]) => failure(404, body)));
+    expect([envelope.statusCode, envelope.response]).toEqual([404, undefined]);
+    expect([raw.statusCode, raw.response.status]).toEqual([undefined, 404]);
+  });
+
+  test('false without a response or an error', () => {
+    expect(isAccessLost(new axiosModule.AxiosError('Network Error', 'ERR_NETWORK'))).toBe(false);
+    expect(isAccessLost(new Error('timeout'))).toBe(false);
+    expect(isAccessLost(null)).toBe(false);
+    expect(isAccessLost(undefined)).toBe(false);
   });
 });

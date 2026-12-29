@@ -29,7 +29,7 @@ import { FloorPlan } from '@/components/floor-plan';
 import { RackTile, type RackNode } from '@/components/rack-tile';
 import { LoadError } from '@/components/dhcp/shared';
 import { hasCapability } from '@/lib/access-control-provider';
-import { http } from '@/lib/http';
+import { http, isAccessLost } from '@/lib/http';
 
 type RowNode = { id: string; name: string; code: string; racks: RackNode[] };
 
@@ -81,7 +81,7 @@ export function BuildingShowPage() {
       </ContentLayout>
     );
   }
-  if (!detail.data?.building) {
+  if (!detail.data?.building || isAccessLost(detail.error)) {
     return (
       <ContentLayout header={<Header variant="h1">Building</Header>}>
         <Box color="text-status-error">Failed to load building.</Box>
