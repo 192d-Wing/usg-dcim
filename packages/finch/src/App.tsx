@@ -8,6 +8,7 @@ import { dataProvider } from '@/lib/data-provider';
 import { authProvider } from '@/lib/auth-provider';
 import { accessControlProvider } from '@/lib/access-control-provider';
 
+import { RequireAuth } from '@/components/require-auth';
 import { Shell } from '@/components/layout/cloudscape-shell';
 import { SessionEndedPage } from '@/components/layout/embedded-shell';
 import { isEmbedded } from '@/lib/embedded';
@@ -92,12 +93,9 @@ export function App() {
           <Route path="/login/callback" element={<LoginCallbackPage />} />
           <Route path="/logout" element={<LogoutPage />} />
           <Route element={
-            <Authenticated
-              key="auth-required"
-              fallback={isEmbedded() ? <SessionEndedPage /> : <CatchAllNavigate to="/login" />}
-            >
+            <RequireAuth fallback={isEmbedded() ? <SessionEndedPage /> : <CatchAllNavigate to="/login" />}>
               <Shell />
-            </Authenticated>
+            </RequireAuth>
           }>
             <Route index element={<DashboardPage />} />
             <Route element={<Suspense fallback={<PageFallback />}><Outlet /></Suspense>}>
