@@ -11,6 +11,7 @@ mod pool_form;
 mod pools;
 mod request;
 mod requests;
+mod source_block;
 mod unassigned;
 
 pub use allocations::Allocations;

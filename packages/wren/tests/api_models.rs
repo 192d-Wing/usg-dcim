@@ -45,6 +45,37 @@ fn pools() {
 }
 
 #[test]
+fn available_supernets() {
+    let page: Page<AvailableSupernet> = read("available_supernets");
+    assert_eq!((page.total, page.limit, page.offset), (57, 20, 0));
+    let [campus, lab] = &page.items[..] else {
+        panic!("two supernets")
+    };
+    assert_eq!(campus.prefix, "2001:db8::/32");
+    assert_eq!(campus.name, None);
+    assert_eq!(
+        (campus.fabric_name.as_str(), campus.vrf_name.as_str()),
+        ("Campus", "main")
+    );
+    assert_eq!(
+        (lab.name.as_deref(), lab.fabric_name.as_str()),
+        (Some("Spare"), "Lab")
+    );
+
+    // Without them, equal prefixes would look the same.
+    for field in ["fabric_name", "vrf_name"] {
+        let mut item =
+            serde_json::from_str::<Value>(&text("available_supernets")).expect("JSON")["items"][0]
+                .take();
+        item.as_object_mut().expect("an object").remove(field);
+        assert!(
+            serde_json::from_value::<AvailableSupernet>(item).is_err(),
+            "{field}"
+        );
+    }
+}
+
+#[test]
 fn requests_with_a_status_from_the_future() {
     let page: Page<AddressRequest> = read("requests");
     let states: Vec<_> = page.items.iter().map(|r| r.status.clone()).collect();

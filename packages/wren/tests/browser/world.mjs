@@ -7,7 +7,7 @@ const day = (n, hour = 14) => new Date(Date.UTC(2026, 11, 26 - n, hour, 20)).toI
 export const ORG = { wing: id(1, 1), harbor: id(1, 2), range: id(1, 3) };
 export const USER = { operator: id(2, 1), tenant: id(2, 2), reader: id(2, 3), limited: id(2, 4), nowhere: id(2, 5) };
 export const POOL = { enterprise: id(3, 1), links: id(3, 2), site6: id(3, 3), retired: id(3, 4) };
-export const NET = { enterprise1: id(4, 1), links: id(4, 3), site6: id(4, 4), spare4: id(4, 5), spare6: id(4, 6) };
+export const NET = { enterprise1: id(4, 1), links: id(4, 3), site6: id(4, 4), spare4: id(4, 5), spare6: id(4, 6), spareLab: id(4, 7) };
 export const FABRIC = { landing: id(5, 1), campus: id(5, 2), lab: id(5, 3) };
 export const VRF = { landing: id(6, 1), campusDefault: id(6, 2), campusMgmt: id(6, 3), labDefault: id(6, 4) };
 export const REQ = { noPool: id(7, 1), links: id(7, 2), v6: id(7, 3), long: id(7, 4) };
@@ -19,8 +19,8 @@ export const sensor = (n) => id(9, n - 1);
 export const UNKNOWN = 'arin outcome unknown: the net may be registered, check ARIN before retrying: arin http 504: upstream request timeout';
 const LONG = 'The new maintenance hangar opens in March and needs its own network for badge readers, cameras and building controls. These devices cannot share the office network. We expect 80 devices in the first year and up to 110 in the second, all in building 214 and the two gate houses.';
 
-/** `many` more pending requests, `blocks` more allocations and sources. */
-export function seed({ many = 0, blocks = 0 } = {}) {
+/** `many` more pending requests, `blocks` more allocations and sources, `free` more blocks to add to a pool. */
+export function seed({ many = 0, blocks = 0, free = 0 } = {}) {
   const pool = (key, name, slug, ip_family, min, max, more = {}) => ({
     id: POOL[key], name, slug, description: null, ip_family, fabric_id: null, classification: null,
     min_prefix_length: min, max_prefix_length: max, default_supernet_purpose: null, arin_parent_net_handle: null,
@@ -52,6 +52,7 @@ export function seed({ many = 0, blocks = 0 } = {}) {
     net(NET.site6, '2001:db8:40::/44', { lir_pool_id: POOL.site6, name: 'Site block' }),
     net(NET.spare4, '192.0.2.0/25', { name: 'Spare' }),
     net(NET.spare6, '2001:db8:80::/44', { name: 'Spare, IPv6' }),
+    net(NET.spareLab, '192.0.2.0/25', { fabric_id: FABRIC.lab, vrf_id: VRF.labDefault }),
   ];
   const allocations = [];
   const allocate = (key, n, organization_id, prefix, from, pool_id, days, more = {}) => {
@@ -90,8 +91,10 @@ export function seed({ many = 0, blocks = 0 } = {}) {
     allocate('more', 10 + n, ORG.range, `10.9.${n}.0/29`, NET.enterprise1, POOL.enterprise, 60 + n);
   }
 
+  for (let n = 0; n < free; n++) supernets.push(net(id(12, n), `10.7.${n}.0/24`, { name: `Free ${n + 1}` }));
+
   const org = (oid, name) => ({ id: oid, name });
-  const everything = ['lir:*:*', 'ipam:fabrics:read', 'ipam:vrfs:read', 'ipam:supernets:update', 'ipam:subnets:read'];
+  const everything = ['lir:*:*', 'ipam:fabrics:read', 'ipam:vrfs:read', 'ipam:supernets:read', 'ipam:supernets:update', 'ipam:subnets:read'];
   // `org` or `site` limits everything the user holds to that one.
   return {
     users: [
@@ -186,6 +189,20 @@ export function memory(options) {
     }
 
     if (kind === 'pools') {
+      if (verb === 'available-supernets') {
+        const refused = needUnlimited('lir:pools:update') || need('ipam:supernets:read');
+        if (refused) return refused;
+        const pool = w.pools.find((x) => x.id === one);
+        if (!pool) return no(404, 'lir pool not found');
+        const q = (url.searchParams.get('q') ?? '').trim().toLowerCase();
+        if (q.length > 100) return no(400, 'q is longer than 100 characters');
+        const free = w.supernets
+          .filter((s) => !s.lir_pool_id && !s.owner_organization_id && s.fabric_id !== FABRIC.landing)
+          .filter((s) => s.prefix.includes(':') === (pool.ip_family === 6) && Number(s.prefix.split('/')[1]) <= pool.max_prefix_length)
+          .map((s) => ({ id: s.id, prefix: s.prefix, name: s.name, fabric_id: s.fabric_id, fabric_name: w.fabrics.find((f) => f.id === s.fabric_id).name, vrf_name: w.vrfs.find((v) => v.id === s.vrf_id).name }))
+          .filter((s) => [s.prefix, s.name ?? '', s.fabric_name].some((text) => text.toLowerCase().includes(q)));
+        return page(free.sort((a, b) => a.prefix.localeCompare(b.prefix, 'en', { numeric: true }) || a.fabric_name.localeCompare(b.fabric_name)), url);
+      }
       const cap = verb === 'supernets' ? 'lir:pools:update' : `lir:pools:${{ POST: 'create', PATCH: 'update', DELETE: 'delete' }[method]}`;
       const refused = method === 'GET' ? need('lir:pools:read') : needUnlimited(cap);
       if (refused) return refused;

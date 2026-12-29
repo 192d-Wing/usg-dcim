@@ -442,6 +442,7 @@ func TestRestrictedRole_RefusesTheRest_Live(t *testing.T) {
 		`UPDATE lir_allocations SET arin_net_handle = 'x'`,
 		`DELETE FROM lir_allocations`,
 		`SELECT description FROM fabrics`,
+		`SELECT description FROM vrfs`,
 		`CREATE TABLE x (id int)`,
 		`TRUNCATE lir_pools`,
 	)

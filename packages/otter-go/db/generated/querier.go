@@ -114,6 +114,8 @@ type Querier interface {
 	CountAsnsForOrganization(ctx context.Context, orgID uuid.UUID) (int64, error)
 	CountAssets(ctx context.Context, arg CountAssetsParams) (int64, error)
 	CountAssetsInRack(ctx context.Context, rackID *uuid.UUID) (int64, error)
+	// The filter of ListAttachableSupernets.
+	CountAttachableSupernets(ctx context.Context, arg CountAttachableSupernetsParams) (int64, error)
 	CountAuditLog(ctx context.Context, arg CountAuditLogParams) (int64, error)
 	CountBgpPeers(ctx context.Context, arg CountBgpPeersParams) (int64, error)
 	CountBuildings(ctx context.Context, arg CountBuildingsParams) (int64, error)
@@ -1033,6 +1035,12 @@ type Querier interface {
 	// Same projection as ListAssetsByRackIDs but anchored to a single
 	// site. ENUMs cast to ::text matching the codebase convention.
 	ListAssetsBySite(ctx context.Context, siteID uuid.UUID) ([]Asset, error)
+	// The supernets that can become a source of a pool with this family and
+	// max_prefix_length: no pool, no owner, not in the landing fabric, and
+	// large enough to give something out. Keep it in step with
+	// validateAttachCandidate. scope_fabric_ids is as in ListSupernets: NULL =
+	// no scope filter. strpos, unlike LIKE, has no wildcards to escape.
+	ListAttachableSupernets(ctx context.Context, arg ListAttachableSupernetsParams) ([]ListAttachableSupernetsRow, error)
 	// Distinct actions seen in the log — drives the action-filter dropdown.
 	// scope_site_ids matches the read scope: a regional admin shouldn't see
 	// action names from events outside their reach (would leak the

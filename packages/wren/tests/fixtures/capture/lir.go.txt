@@ -42,6 +42,7 @@ type wrenQ struct {
 	reqs  []dbq.LirRequest
 	alloc []dbq.ListLirAllocationsRow
 	sup   []dbq.ListPoolSourceSupernetsRow
+	free  []dbq.ListAttachableSupernetsRow
 }
 
 func (q *wrenQ) ListLirPools(context.Context, dbq.ListLirPoolsParams) ([]dbq.LirPool, error) {
@@ -65,6 +66,13 @@ func (q *wrenQ) ListPoolSourceSupernets(context.Context, dbq.ListPoolSourceSuper
 }
 func (q *wrenQ) CountPoolSourceSupernets(context.Context, uuid.UUID) (int64, error) {
 	return int64(len(q.sup)), nil
+}
+
+func (q *wrenQ) ListAttachableSupernets(context.Context, dbq.ListAttachableSupernetsParams) ([]dbq.ListAttachableSupernetsRow, error) {
+	return q.free, nil
+}
+func (q *wrenQ) CountAttachableSupernets(context.Context, dbq.CountAttachableSupernetsParams) (int64, error) {
+	return 57, nil
 }
 
 func TestWrenCapture(t *testing.T) {
@@ -127,6 +135,10 @@ func TestWrenCapture(t *testing.T) {
 			ID: id(20), FabricID: id(30), VrfID: id(31), Prefix: "198.51.100.0/24",
 			LirPoolID: ptr(v4.ID), CreatedAt: at, UpdatedAt: at,
 		}},
+		free: []dbq.ListAttachableSupernetsRow{
+			{ID: id(22), Prefix: "2001:db8::/32", FabricID: id(30), FabricName: "Campus", VrfName: "main"},
+			{ID: id(23), Prefix: "2001:db8::/32", Name: ptr("Spare"), FabricID: id(32), FabricName: "Lab", VrfName: "main"},
+		},
 	}
 	as := func(p auth.Principal) func(name string, want int, method, path string, body any) {
 		r := routerFor(q, p)
@@ -141,6 +153,7 @@ func TestWrenCapture(t *testing.T) {
 	call("pools", 200, "GET", "/lir/pools?limit=500", nil)
 	call("pool", 200, "GET", path("pools", 11, ""), nil)
 	call("pool_supernets", 200, "GET", path("pools", 10, "/supernets?limit=200"), nil)
+	call("available_supernets", 200, "GET", path("pools", 11, "/available-supernets?q=2001&page=1&page_size=20"), nil)
 	call("requests", 200, "GET", "/lir/requests?limit=200", nil)
 	call("allocations", 200, "GET", "/lir/allocations?limit=200", nil)
 	call("allocation_retried", 200, "POST", path("allocations", 51, "/arin/retry"), nil)

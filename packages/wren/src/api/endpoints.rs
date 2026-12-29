@@ -3,8 +3,9 @@
 use super::client::{Client, ME, Method, Request, Transport};
 use super::error::ApiError;
 use super::types::{
-    AddressRequest, Allocation, AllocationStatus, Approval, Fabric, Me, MovedSupernet, NewRequest,
-    Organization, Page, Pool, PoolPatch, PoolSettings, PoolSupernet, RequestStatus, Vrf,
+    AddressRequest, Allocation, AllocationStatus, Approval, AvailableSupernet, Fabric, Me,
+    MovedSupernet, NewRequest, Organization, Page, Pool, PoolPatch, PoolSettings, PoolSupernet,
+    RequestStatus, Vrf,
 };
 use crate::session::encode_component;
 use serde::Serialize;
@@ -13,6 +14,8 @@ use std::rc::Rc;
 
 /// Rows asked for in lists that grow: requests, allocations, supernets.
 pub const LIST_LIMIT: u16 = 200;
+/// Rows asked for in lists that are searched while the user types.
+pub const SEARCH_LIMIT: u16 = 20;
 /// Rows asked for in lists used for lookups. The server's maximum.
 pub const LOOKUP_LIMIT: u16 = 500;
 
@@ -90,6 +93,24 @@ impl<T: Transport> Client<T> {
     ) -> Result<Page<PoolSupernet>, ApiError> {
         let kind = format!("pools/{}/supernets", uuid(pool)?);
         self.json(get(list(&kind, None, offset))).await
+    }
+
+    /// The first supernets that the pool could take, of those whose prefix,
+    /// name or fabric contains `search`.
+    pub async fn available_supernets(
+        &self,
+        pool: &str,
+        search: &str,
+    ) -> Result<Page<AvailableSupernet>, ApiError> {
+        let pool = uuid(pool)?;
+        let search = match search {
+            "" => String::new(),
+            text => format!("q={}&", encode_component(text)),
+        };
+        self.json(get(format!(
+            "/api/v1/lir/pools/{pool}/available-supernets?{search}page=1&page_size={SEARCH_LIMIT}"
+        )))
+        .await
     }
 
     pub async fn attach_supernet(&self, pool: &str, supernet: &str) -> Result<(), ApiError> {

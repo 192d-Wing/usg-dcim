@@ -253,6 +253,16 @@ pub struct PoolSupernet {
     pub name: Option<String>,
 }
 
+/// A supernet that a pool could take. Fabric and VRF tell equal prefixes apart.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct AvailableSupernet {
+    pub id: String,
+    pub prefix: String,
+    pub name: Option<String>,
+    pub fabric_name: String,
+    pub vrf_name: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct AddressRequest {
     pub id: String,

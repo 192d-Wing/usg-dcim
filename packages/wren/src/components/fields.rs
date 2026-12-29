@@ -33,56 +33,47 @@ pub fn error_for(errors: &[FieldError], field: &str) -> Option<AttrValue> {
         .map(|e| e.message.clone())
 }
 
-#[derive(Properties, PartialEq)]
-struct FieldProps {
-    id: AttrValue,
-    label: AttrValue,
-    optional: bool,
-    hint: Option<AttrValue>,
-    error: Option<AttrValue>,
-    children: Html,
+/// What every field shows around its control.
+pub(super) struct Around<'a> {
+    pub id: &'a AttrValue,
+    pub label: &'a AttrValue,
+    pub optional: bool,
+    pub hint: &'a Option<AttrValue>,
+    pub error: &'a Option<AttrValue>,
 }
 
-/// Label above, then hint, error and the control.
-#[component]
-fn Field(p: &FieldProps) -> Html {
+/// Label above, then hint, error and the control. A function and not a
+/// component, because each component adds to the download.
+pub(super) fn field(p: Around, control: Html) -> Html {
     html! {
         <div>
-            <label for={p.id.clone()} class="block font-semibold">
-                { &p.label }
+            <label for={p.id} class="block font-semibold">
+                { p.label }
                 if p.optional {
                     <span class="font-normal text-muted">{ " (optional)" }</span>
                 }
             </label>
-            <Notes id={p.id.clone()} hint={p.hint.clone()} error={p.error.clone()} />
-            <div class="mt-1.5">{ p.children.clone() }</div>
+            { notes(p.id, p.hint, p.error) }
+            <div class="mt-1.5">{ control }</div>
         </div>
     }
 }
 
-#[derive(Properties, PartialEq)]
-struct NotesProps {
-    id: AttrValue,
-    hint: Option<AttrValue>,
-    error: Option<AttrValue>,
-}
-
-#[component]
-fn Notes(p: &NotesProps) -> Html {
+fn notes(id: &str, hint: &Option<AttrValue>, error: &Option<AttrValue>) -> Html {
     html! {
         <>
-            if let Some(hint) = &p.hint {
-                <p id={format!("{}-hint", p.id)} class="max-w-prose text-muted">{ hint }</p>
+            if let Some(hint) = hint {
+                <p id={format!("{id}-hint")} class="max-w-prose text-muted">{ hint }</p>
             }
-            if let Some(error) = &p.error {
-                <p id={format!("{}-error", p.id)} class="max-w-prose font-semibold text-danger">{ error }</p>
+            if let Some(error) = error {
+                <p id={format!("{id}-error")} class="max-w-prose font-semibold text-danger">{ error }</p>
             }
         </>
     }
 }
 
 /// `aria-describedby` for the notes that are shown.
-fn described_by(id: &str, hint: bool, error: bool) -> Option<String> {
+pub(super) fn described_by(id: &str, hint: bool, error: bool) -> Option<String> {
     match (hint, error) {
         (true, true) => Some(format!("{id}-hint {id}-error")),
         (true, false) => Some(format!("{id}-hint")),
@@ -91,7 +82,7 @@ fn described_by(id: &str, hint: bool, error: bool) -> Option<String> {
     }
 }
 
-fn control(error: bool, more: &'static str) -> Classes {
+pub(super) fn control(error: bool, more: &'static str) -> Classes {
     classes!(
         "block",
         "w-full",
@@ -157,8 +148,15 @@ pub fn TextField(p: &TextFieldProps) -> Html {
         InputKind::Number => "max-w-28 tabular-nums",
         InputKind::Code => "font-mono",
     };
-    html! {
-        <Field id={p.id.clone()} label={p.label.clone()} optional={p.optional} hint={p.hint.clone()} error={p.error.clone()}>
+    field(
+        Around {
+            id: &p.id,
+            label: &p.label,
+            optional: p.optional,
+            hint: &p.hint,
+            error: &p.error,
+        },
+        html! {
             <input
                 type="text"
                 id={p.id.clone()}
@@ -175,8 +173,8 @@ pub fn TextField(p: &TextFieldProps) -> Html {
                 aria-describedby={described_by(&p.id, p.hint.is_some(), p.error.is_some())}
                 {oninput}
             />
-        </Field>
-    }
+        },
+    )
 }
 
 #[derive(Properties, PartialEq)]
@@ -206,8 +204,15 @@ pub fn TextArea(p: &TextAreaProps) -> Html {
             oninput.emit(e.target_unchecked_into::<HtmlTextAreaElement>().value());
         })
     };
-    html! {
-        <Field id={p.id.clone()} label={p.label.clone()} optional={p.optional} hint={p.hint.clone()} error={p.error.clone()}>
+    field(
+        Around {
+            id: &p.id,
+            label: &p.label,
+            optional: p.optional,
+            hint: &p.hint,
+            error: &p.error,
+        },
+        html! {
             <textarea
                 id={p.id.clone()}
                 value={p.value.clone()}
@@ -219,8 +224,8 @@ pub fn TextArea(p: &TextAreaProps) -> Html {
                 aria-describedby={described_by(&p.id, p.hint.is_some(), p.error.is_some())}
                 {oninput}
             />
-        </Field>
-    }
+        },
+    )
 }
 
 /// One entry of a [`SelectField`].
@@ -290,8 +295,15 @@ pub fn SelectField(p: &SelectFieldProps) -> Html {
         .map(|label| Choice::new("", label.clone()))
         .chain(p.choices.iter().cloned())
         .map(|c| html! { <option key={c.value.to_string()} value={c.value.clone()}>{ c.label }</option> });
-    html! {
-        <Field id={p.id.clone()} label={p.label.clone()} optional={p.optional} hint={p.hint.clone()} error={p.error.clone()}>
+    field(
+        Around {
+            id: &p.id,
+            label: &p.label,
+            optional: p.optional,
+            hint: &p.hint,
+            error: &p.error,
+        },
+        html! {
             <select
                 ref={node}
                 id={p.id.clone()}
@@ -304,8 +316,8 @@ pub fn SelectField(p: &SelectFieldProps) -> Html {
             >
                 { for choices }
             </select>
-        </Field>
-    }
+        },
+    )
 }
 
 #[derive(Properties, PartialEq)]
@@ -339,7 +351,7 @@ pub fn CheckboxField(p: &CheckboxFieldProps) -> Html {
                 />
                 { &p.label }
             </label>
-            <Notes id={p.id.clone()} hint={p.hint.clone()} error={None::<AttrValue>} />
+            { notes(&p.id, &p.hint, &None) }
         </div>
     }
 }
@@ -397,7 +409,8 @@ pub fn ErrorSummary(p: &ErrorSummaryProps) -> Html {
     }
 }
 
-fn focus_field(id: &str) {
+/// Moves focus to the control with this id.
+pub fn focus_field(id: &str) {
     if let Some(field) = web_sys::window()
         .and_then(|w| w.document())
         .and_then(|d| d.get_element_by_id(id))

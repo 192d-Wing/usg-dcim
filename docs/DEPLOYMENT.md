@@ -302,6 +302,7 @@ See `deploy/helm/dcim/values.yaml` for the full surface.
 | Chart version | Note |
 |---|---|
 | 0.7.0; **newer images also affect older charts** | [Only `lir` serves the LIR API](#upgrading-to-chart-070-only-lir-serves-the-lir-api) |
+| Images newer than 0.7.0's first ones, only with the database role `dcim_lir` | Run [`lir-role.sql`](#restricted-database-roles) again before the new images; without that, the LIR app cannot list the blocks a pool can use |
 | 0.6.1, and later images for 0.6.0 | [Limited users see only their organizations and cannot change pools](#upgrading-to-chart-061-limited-users-see-only-their-organizations) |
 | 0.6.1, and later images for 0.6.0 | [Role assignments need a valid target](#upgrading-role-assignments-need-a-valid-target) |
 | 0.6.0 | [LIR has its own service and web app](#upgrading-to-chart-060-lir-has-its-own-service-and-web-app) |

@@ -4,11 +4,11 @@ use super::paging::{range_note, use_paged};
 use super::parts::{none, range, show, use_form};
 use super::pool_form::{PoolFields, PoolText};
 use super::pools::{LimitNote, PoolState};
+use super::source_block::Attach;
 use crate::api::types::{Pool, PoolPatch, PoolSupernet};
 use crate::api::{use_action, use_resource};
 use crate::components::{
-    Button, Column, Confirm, DataTable, Empty, FieldError, InputKind, Prefix, Problem, Row,
-    TextField, Variant, error_for, use_announce,
+    Button, Column, Confirm, DataTable, Empty, Prefix, Problem, Row, Variant, use_announce,
 };
 use crate::routes::{AppLink, Route};
 use crate::session::use_session;
@@ -84,7 +84,7 @@ pub fn PoolPage(p: &PoolPageProps) -> Html {
                                     key={shown.id.clone()} pool={shown.clone()} {onsaved} onoutdated={pool.reload.clone()}
                                 />
                             } else {
-                                <Facts pool={shown.clone()} />
+                                { facts(shown) }
                             }
                         </section>
                         if can_delete {
@@ -120,9 +120,7 @@ pub fn PoolPage(p: &PoolPageProps) -> Html {
 }
 
 /// The settings for users who may only read them.
-#[component]
-fn Facts(p: &FactsProps) -> Html {
-    let p = &p.pool;
+fn facts(p: &Pool) -> Html {
     let facts = [
         ("Short name", Some(p.slug.clone())),
         ("Description", p.description.clone()),
@@ -142,11 +140,6 @@ fn Facts(p: &FactsProps) -> Html {
             }) }
         </dl>
     }
-}
-
-#[derive(Properties, PartialEq)]
-struct FactsProps {
-    pool: Pool,
 }
 
 #[derive(Properties, PartialEq)]
@@ -296,7 +289,7 @@ fn Sources(p: &SourcesProps) -> Html {
             { list }
             { paged.end_pager() }
             if p.can_update {
-                <Attach pool={p.pool.clone()} onchanged={sources.reload.clone()} />
+                <Attach key={p.pool.id.clone()} pool={p.pool.clone()} onchanged={sources.reload.clone()} />
             }
             if let Some(source) = &*detaching {
                 <DetachDialog
@@ -305,65 +298,6 @@ fn Sources(p: &SourcesProps) -> Html {
                 />
             }
         </section>
-    }
-}
-
-#[derive(Properties, PartialEq)]
-struct AttachProps {
-    pool: Pool,
-    onchanged: Callback<()>,
-}
-
-#[component]
-fn Attach(p: &AttachProps) -> Html {
-    let api = use_session().api;
-    let form = use_form(String::new);
-    let errors = use_state(Vec::new);
-    let action = use_action();
-    let announce = use_announce();
-    let onsubmit = {
-        let (action, form, errors) = (action.clone(), form.clone(), errors.clone());
-        let (pool, name, onchanged) = (p.pool.id.clone(), p.pool.name.clone(), p.onchanged.clone());
-        Callback::from(move |e: SubmitEvent| {
-            e.prevent_default();
-            let id = form.now.trim().to_owned();
-            if !crate::api::is_uuid(&id) {
-                errors.set(vec![FieldError::new(
-                    "attach",
-                    "Paste the full id of a supernet from IPAM",
-                )]);
-                return;
-            }
-            errors.set(Vec::new());
-            let (api, pool, announce) = (api.clone(), pool.clone(), announce.clone());
-            let (patch, onchanged, reload) =
-                (form.patch.clone(), onchanged.clone(), onchanged.clone());
-            let said = format!("Source block added to {name}.");
-            action.run(
-                async move { api.attach_supernet(&pool, &id).await },
-                move |()| {
-                    patch.apply(String::clear);
-                    onchanged.emit(());
-                    announce.emit(said.into());
-                },
-                move || reload.emit(()),
-            );
-        })
-    };
-    html! {
-        <form novalidate={true} class="mt-5 max-w-xl space-y-3" {onsubmit}>
-            <TextField
-                id="attach" label="Add a source block by supernet id" kind={InputKind::Code}
-                value={form.now.clone()} error={error_for(&errors, "attach")}
-                hint={format!(
-                    "The id of an IPv{} supernet in IPAM. It must not belong to an organization or another pool",
-                    p.pool.ip_family
-                )}
-                oninput={form.on(|now, v| *now = v)}
-            />
-            <Problem error={action.error.clone()} />
-            <Button submit={true} busy={action.busy}>{ "Add source block" }</Button>
-        </form>
     }
 }
 

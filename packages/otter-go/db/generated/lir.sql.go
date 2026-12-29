@@ -65,6 +65,44 @@ func (q *Queries) CountAllocationsForPoolSupernet(ctx context.Context, poolSuper
 	return column_1, err
 }
 
+const countAttachableSupernets = `-- name: CountAttachableSupernets :one
+SELECT count(*)::bigint
+FROM supernets s
+JOIN fabrics f ON f.id = s.fabric_id
+WHERE s.lir_pool_id IS NULL
+  AND s.owner_organization_id IS NULL
+  AND family(s.prefix) = $1::smallint
+  AND masklen(s.prefix) <= $2::smallint
+  AND f.slug <> $3::text
+  AND ($4::uuid[] IS NULL OR s.fabric_id = ANY($4::uuid[]))
+  AND ($5::text = ''
+    OR strpos(host(s.prefix) || '/' || masklen(s.prefix), lower($5::text)) > 0
+    OR strpos(lower(s.name), lower($5::text)) > 0
+    OR strpos(lower(f.name), lower($5::text)) > 0)
+`
+
+type CountAttachableSupernetsParams struct {
+	IPFamily          int16       `json:"ip_family"`
+	MaxPrefixLength   int16       `json:"max_prefix_length"`
+	LandingFabricSlug string      `json:"landing_fabric_slug"`
+	ScopeFabricIds    []uuid.UUID `json:"scope_fabric_ids"`
+	Search            string      `json:"search"`
+}
+
+// The filter of ListAttachableSupernets.
+func (q *Queries) CountAttachableSupernets(ctx context.Context, arg CountAttachableSupernetsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countAttachableSupernets,
+		arg.IPFamily,
+		arg.MaxPrefixLength,
+		arg.LandingFabricSlug,
+		arg.ScopeFabricIds,
+		arg.Search,
+	)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const countLirPools = `-- name: CountLirPools :one
 SELECT count(*)::bigint FROM lir_pools
 `
@@ -275,6 +313,86 @@ func (q *Queries) GetSupernetForLirAttach(ctx context.Context, id uuid.UUID) (Ge
 		&i.Prefix,
 	)
 	return i, err
+}
+
+const listAttachableSupernets = `-- name: ListAttachableSupernets :many
+SELECT s.id,
+       (host(s.prefix) || '/' || masklen(s.prefix))::text AS prefix,
+       s.name, s.fabric_id, f.name AS fabric_name, v.name AS vrf_name
+FROM supernets s
+JOIN fabrics f ON f.id = s.fabric_id
+JOIN vrfs v ON v.id = s.vrf_id
+WHERE s.lir_pool_id IS NULL
+  AND s.owner_organization_id IS NULL
+  AND family(s.prefix) = $1::smallint
+  AND masklen(s.prefix) <= $2::smallint
+  AND f.slug <> $3::text
+  AND ($4::uuid[] IS NULL OR s.fabric_id = ANY($4::uuid[]))
+  AND ($5::text = ''
+    OR strpos(host(s.prefix) || '/' || masklen(s.prefix), lower($5::text)) > 0
+    OR strpos(lower(s.name), lower($5::text)) > 0
+    OR strpos(lower(f.name), lower($5::text)) > 0)
+ORDER BY s.prefix, f.name, s.id
+LIMIT $7 OFFSET $6
+`
+
+type ListAttachableSupernetsParams struct {
+	IPFamily          int16       `json:"ip_family"`
+	MaxPrefixLength   int16       `json:"max_prefix_length"`
+	LandingFabricSlug string      `json:"landing_fabric_slug"`
+	ScopeFabricIds    []uuid.UUID `json:"scope_fabric_ids"`
+	Search            string      `json:"search"`
+	Offset            int32       `json:"result_offset"`
+	Limit             int32       `json:"result_limit"`
+}
+
+type ListAttachableSupernetsRow struct {
+	ID         uuid.UUID `json:"id"`
+	Prefix     string    `json:"prefix"`
+	Name       *string   `json:"name"`
+	FabricID   uuid.UUID `json:"fabric_id"`
+	FabricName string    `json:"fabric_name"`
+	VrfName    string    `json:"vrf_name"`
+}
+
+// The supernets that can become a source of a pool with this family and
+// max_prefix_length: no pool, no owner, not in the landing fabric, and
+// large enough to give something out. Keep it in step with
+// validateAttachCandidate. scope_fabric_ids is as in ListSupernets: NULL =
+// no scope filter. strpos, unlike LIKE, has no wildcards to escape.
+func (q *Queries) ListAttachableSupernets(ctx context.Context, arg ListAttachableSupernetsParams) ([]ListAttachableSupernetsRow, error) {
+	rows, err := q.db.Query(ctx, listAttachableSupernets,
+		arg.IPFamily,
+		arg.MaxPrefixLength,
+		arg.LandingFabricSlug,
+		arg.ScopeFabricIds,
+		arg.Search,
+		arg.Offset,
+		arg.Limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAttachableSupernetsRow
+	for rows.Next() {
+		var i ListAttachableSupernetsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Prefix,
+			&i.Name,
+			&i.FabricID,
+			&i.FabricName,
+			&i.VrfName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listLirPools = `-- name: ListLirPools :many

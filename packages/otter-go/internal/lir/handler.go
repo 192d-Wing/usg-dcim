@@ -39,6 +39,9 @@ const (
 	capAllocationsArinRetry     = "lir:allocations:arin-retry"
 	capAllocationsReturnRequest = "lir:allocations:return-request"
 	capAllocationsReturnConfirm = "lir:allocations:return-confirm"
+
+	// Of the ipam domain: seeing the supernets a pool can take.
+	capSupernetsRead = "ipam:supernets:read"
 )
 
 // LandingFabricSlug is the seeded slug from migration 0065. Looked up
@@ -64,6 +67,8 @@ type Querier interface {
 	// Pool ↔ supernet linkage
 	ListPoolSourceSupernets(ctx context.Context, arg dbq.ListPoolSourceSupernetsParams) ([]dbq.ListPoolSourceSupernetsRow, error)
 	CountPoolSourceSupernets(ctx context.Context, poolID uuid.UUID) (int64, error)
+	ListAttachableSupernets(ctx context.Context, arg dbq.ListAttachableSupernetsParams) ([]dbq.ListAttachableSupernetsRow, error)
+	CountAttachableSupernets(ctx context.Context, arg dbq.CountAttachableSupernetsParams) (int64, error)
 	GetSupernetForLirAttach(ctx context.Context, id uuid.UUID) (dbq.GetSupernetForLirAttachRow, error)
 	AttachSupernetToPool(ctx context.Context, arg dbq.AttachSupernetToPoolParams) error
 	DetachSupernetFromPool(ctx context.Context, arg dbq.DetachSupernetFromPoolParams) error
@@ -129,6 +134,8 @@ func (h *Handler) Mount(r chi.Router) {
 				r.With(auth.RequireCapability(capPoolsRead)).Get("/", h.getPool)
 				r.With(auth.RequireGlobalCapability(capPoolsUpdate)).Patch("/", h.updatePool)
 				r.With(auth.RequireGlobalCapability(capPoolsDelete)).Delete("/", h.deletePool)
+				r.With(auth.RequireGlobalCapability(capPoolsUpdate), auth.RequireCapability(capSupernetsRead)).
+					Get("/available-supernets", h.listAvailableSupernets)
 				r.Route("/supernets", func(r chi.Router) {
 					r.With(auth.RequireCapability(capPoolsRead)).Get("/", h.listPoolSupernets)
 					r.With(auth.RequireGlobalCapability(capPoolsUpdate)).Post("/", h.attachPoolSupernet)
