@@ -12,10 +12,10 @@ export default defineConfig({
   },
   server: {
     port: 5173,
-    // The first match wins, so the LIR entries stay above /api. otter-go
-    // also serves the LIR API, so only the LIR app needs a second server.
+    // The first match wins, so the LIR entries stay above /api. LIR
+    // has servers of its own, at the ports the compose file gives them.
     proxy: {
-      '^/api/v1/lir([/?]|$)': { target: process.env.LIR_URL || 'http://localhost:8000', changeOrigin: true },
+      '^/api/v1/lir([/?]|$)': { target: process.env.LIR_URL || 'http://localhost:8002', changeOrigin: true },
       '^/lir([/?]|$)': { target: process.env.WREN_URL || 'http://localhost:8082', changeOrigin: true },
       '/api': { target: 'http://localhost:8000', changeOrigin: true },
     },

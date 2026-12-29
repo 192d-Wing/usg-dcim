@@ -3,7 +3,7 @@ name: otter-go
 description: |
   USG DCIM Go API service. Sister to the otter (Python) subchart;
   serves the newer Go-port endpoints that haven't been ported back
-  to Python (LIR, IPAM move, parts of regions/power/organizations).
+  to Python (IPAM move, parts of regions/power/organizations).
 
   Shares the same Postgres + Redis as the Python otter pod. The
   umbrella's ingress routes a subset of /api/v1/* paths here while

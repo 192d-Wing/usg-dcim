@@ -30,7 +30,7 @@ packages/otter-go/
 ├── cmd/
 │   ├── otter-go/             # HTTP API
 │   ├── otter-go-scheduler/   # periodic jobs
-│   ├── lir/                  # LIR API on its own
+│   ├── lir/                  # LIR API
 │   ├── lir-worker/           # ARIN registration queue
 │   └── otter-go-migrate/     # migrations and first-administrator command
 ├── internal/                 # one package per resource, plus shared helpers
@@ -67,10 +67,9 @@ packages/otter-go/
 
 ## LIR service
 
-`cmd/lir` serves `/api/v1/lir` with the same handlers, database and sign-in
-checks as `otter-go`. The default ingress sends LIR requests to `lir`; `otter-go`
-still serves them too, for installations whose own paths lead there. `lir` only checks
-credentials; sign-in, refresh and logout stay in `otter-go`. `cmd/lir-worker`
+`cmd/lir` serves `/api/v1/lir`, with the same database and sign-in checks as `otter-go`.
+`otter-go` does not serve it: `TestNoLIRDependency` fails if `cmd/otter-go` depends on
+`internal/lir`. `lir` only checks credentials; sign-in, refresh and logout stay in `otter-go`. `cmd/lir-worker`
 registers and removes networks at ARIN; the Helm chart leaves it off by default.
 
 Each command's `main.go` lists its settings, and `internal/authwire` those for

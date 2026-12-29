@@ -25,7 +25,8 @@ allowFrom: []
 
 # Where the embedded app's API calls go, as full origins. Empty uses the lir
 # and otter-go Services of this release on port 8000. nginx ignores DNS
-# search domains, so give fully qualified names.
+# search domains, so give fully qualified names. The umbrella chart refuses to
+# send lir's calls to otter-go, which no longer serves the LIR API.
 upstreams:
   lir: ""
   api: ""

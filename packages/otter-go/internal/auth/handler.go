@@ -101,7 +101,7 @@ func (h *Handler) authenticatedRoutes(r chi.Router) {
 	r.Get("/me", h.me)
 	// /tokens gates are doubly enforced. The middleware wrap is the
 	// grep-able route-layer convention (matches admin, audit,
-	// telemetry, lir, alerts, …) and the canonical 403 path. The
+	// telemetry, alerts, …) and the canonical 403 path. The
 	// inline HasCapability checks in handler_local.go remain as
 	// belt-and-suspenders so a future refactor that removes either
 	// layer still fails closed. issueToken additionally walks the

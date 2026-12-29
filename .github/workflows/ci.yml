@@ -445,13 +445,6 @@ jobs:
           E2E_BASE_URL: http://localhost:5173
         run: ./node_modules/.bin/playwright test
 
-      # otter-go gives the same answers, so the suite passes without lir too.
-      # The tenant spec sends values that lir refuses and logs.
-      - name: Check that the suite reached lir
-        run: |
-          awk '/request_failed/ && /"status":422/ { n++ } END { exit !n }' /tmp/lir.log ||
-            { echo "::error::lir logged no refused request: /api/v1/lir did not reach it"; exit 1; }
-
       - name: Save the wren log
         if: failure()
         run: podman logs wren > /tmp/wren.log 2>&1 || true
@@ -705,14 +698,16 @@ jobs:
           cat /tmp/refused
           grep -q 'allowFrom:' /tmp/refused
 
-      # A site with ingress paths of its own must not need a new value. finch
-      # then passes /lir on to wren, so wren's policy has to admit it.
+      # A site that sends /api to otter-go must also send /api/v1/lir to lir.
+      # finch passes /lir on to wren, so wren's policy has to admit it.
       - name: helm template (a site's own ingress paths)
         run: |
           helm template dcim deploy/helm/dcim \
+            --set 'lir.allowFrom[0].namespaceSelector.matchLabels.example=ingress' \
             --set 'ingress.hosts[0].host=dcim.example.test' \
             --set 'ingress.hosts[0].paths[0].path=/api,ingress.hosts[0].paths[0].pathType=Prefix,ingress.hosts[0].paths[0].backend=otter-go' \
             --set 'ingress.hosts[0].paths[1].path=/,ingress.hosts[0].paths[1].pathType=Prefix,ingress.hosts[0].paths[1].backend=finch' \
+            --set 'ingress.hosts[0].paths[2].path=/api/v1/lir,ingress.hosts[0].paths[2].pathType=Prefix,ingress.hosts[0].paths[2].backend=lir' \
             > /tmp/dcim-own-paths.yaml
           grep -q 'name: dcim-finch-locations' /tmp/dcim-own-paths.yaml
           grep -A 20 'name: dcim-dcim-wren' /tmp/dcim-own-paths.yaml > /tmp/wren-policy.yaml
@@ -733,9 +728,24 @@ jobs:
             --set "$one,ingress.hosts[0].paths[0].path=/,ingress.hosts[0].paths[0].backend=finch" > /tmp/dcim-no-wren.yaml
           if grep -q dcim-wren /tmp/dcim-no-wren.yaml; then echo "something still leads to wren"; exit 1; fi
           refuse 'wren.enabled is false' --set wren.enabled=false
-          refuse 'lir.enabled is false' --set lir.enabled=false
+          refuse 'lir.enabled is false, and otter-go no longer serves the LIR API.' --set lir.enabled=false
           refuse 'must not lead to wren' \
             --set "$one,ingress.hosts[0].paths[0].path=/t/lir,ingress.hosts[0].paths[0].backend=wren"
+
+      # Without LIR, and with LIR reached only through finch. Neither needs
+      # allowFrom.
+      - name: helm template (no LIR, finch only)
+        run: |
+          helm template dcim deploy/helm/dcim \
+            --set noLIR=true,lir.enabled=false,wren.enabled=false > /tmp/dcim-no-lir.yaml
+          helm template dcim deploy/helm/dcim \
+            --set 'ingress.hosts[0].host=dcim.example.test' \
+            --set 'ingress.hosts[0].paths[0].path=/,ingress.hosts[0].paths[0].pathType=Prefix,ingress.hosts[0].paths[0].backend=finch' \
+            > /tmp/dcim-finch-only.yaml
+
+      # Every configuration that would lose the LIR API is refused, and no other.
+      - name: Check the chart's LIR routes
+        run: deploy/helm/dcim/ci/check-lir-routes.sh
 
       - name: helm template (k3d values)
         run: |
@@ -785,6 +795,7 @@ jobs:
           kubeconform -summary -strict -kubernetes-version 1.30.0 /tmp/dcim-k3d.yaml
           kubeconform -summary -strict -kubernetes-version 1.30.0 /tmp/dcim-own-paths.yaml
           kubeconform -summary -strict -kubernetes-version 1.30.0 /tmp/dcim-proxies.yaml /tmp/dcim-no-wren.yaml
+          kubeconform -summary -strict -kubernetes-version 1.30.0 /tmp/dcim-no-lir.yaml /tmp/dcim-finch-only.yaml
           kubeconform -summary -strict -kubernetes-version 1.30.0 /tmp/dcim-lir-all.yaml
           kubeconform -summary -strict -kubernetes-version 1.30.0 /tmp/dhcp-site-4.yaml /tmp/dhcp-site-6.yaml
 

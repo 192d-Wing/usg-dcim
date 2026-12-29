@@ -23,16 +23,25 @@ trap 'stop; rm -rf "$tmp"' EXIT
 # The lir.conf block of a ConfigMap, without its indentation.
 block() { awk '/^  lir\.conf: \|/ { on = 1; next } on && /^ ? ?[^ ]/ { exit } on { sub(/^    /, ""); print }'; }
 
-mkdir "$tmp/html" "$tmp/chart" "$tmp/compose" "$tmp/templates"
+mkdir "$tmp/html" "$tmp/chart" "$tmp/chart-without-lir" "$tmp/compose" "$tmp/templates"
 cp "$root/deploy/docker/finch-resolver.conf.template" "$tmp/templates/resolver.conf.template"
 echo finch > "$tmp/html/index.html"
 cp "$conf" "$tmp/default.conf"
 cp "$root/deploy/docker/finch-locations.conf" "$tmp/compose/lir.conf"
-helm template dcim "$root/deploy/helm/dcim" -f "$root/deploy/helm/dcim/ci/ingress-values.yaml" \
-  -s templates/finch-locations.yaml > "$tmp/chart.yaml"
-block < "$tmp/chart.yaml" > "$tmp/chart/lir.conf"
-grep -q 'proxy_pass http://dcim-wren:8000;' "$tmp/chart/lir.conf" || # NOSONAR shell:S5332 pod-to-pod address in the file under test
-  { echo "the chart's file has no route to wren" >&2; exit 1; }
+chart() { # <variant> <helm arguments>
+  name=$1
+  shift
+  helm template dcim "$root/deploy/helm/dcim" -f "$root/deploy/helm/dcim/ci/ingress-values.yaml" \
+    -s templates/finch-locations.yaml "$@" > "$tmp/chart.yaml"
+  block < "$tmp/chart.yaml" > "$tmp/$name/lir.conf"
+}
+chart chart
+for name in lir wren; do
+  grep -q "proxy_pass http://dcim-$name:8000;" "$tmp/chart/lir.conf" || # NOSONAR shell:S5332 pod-to-pod address in the file under test
+    { echo "the chart's file has no route to $name" >&2; exit 1; }
+done
+chart chart-without-lir --set noLIR=true,lir.enabled=false,wren.enabled=false
+[ -s "$tmp/chart-without-lir/lir.conf" ] || { echo "the chart has no file without lir" >&2; exit 1; }
 
 # The raw manifests carry a copy of the compose file, without its header and
 # with the names in proxy_pass.
@@ -64,9 +73,14 @@ expect() { # <path> <answer>
   [ "$got" = "$want" ] || { echo "$variant: $path gave '$got', expected '$want'" >&2; bad=1; }
 }
 
-for variant in compose chart; do
+expect_404() { # <path>, answered by finch itself
+  got=$(curl -s -o /dev/null -w '%{http_code}' --path-as-is --max-time 10 "http://$address$1") || got="curl failed: $?" # NOSONAR shell:S5332 container on loopback
+  [ "$got" = 404 ] || { echo "$variant: $1 gave '$got', expected 404" >&2; bad=1; }
+}
+
+for variant in compose chart chart-without-lir; do
   container=$(podman run -d -p 127.0.0.1::80 \
-    --add-host api:127.0.0.2 --add-host lir:127.0.0.3 --add-host wren:127.0.0.4 --add-host dcim-wren:127.0.0.4 \
+    --add-host api:127.0.0.2 --add-host lir:127.0.0.3 --add-host dcim-lir:127.0.0.3 --add-host wren:127.0.0.4 --add-host dcim-wren:127.0.0.4 \
     -v "$tmp/default.conf:/etc/nginx/conf.d/default.conf:ro" \
     -v "$tmp/stubs.conf:/etc/nginx/conf.d/stubs.conf:ro" \
     -v "$tmp/$variant:/etc/nginx/dcim-locations.d:ro" \
@@ -80,6 +94,20 @@ for variant in compose chart; do
     sleep 1
   done
 
+  expect /api/v1/auth/me 'api /api/v1/auth/me'
+  expect /t/dcim/api/v1/auth/me 'api /api/v1/auth/me'
+  expect /api/v1/lirx 'api /api/v1/lirx'
+  expect /api/v1/lir/../auth/me 'api /api/v1/lir/../auth/me'
+
+  if [ "$variant" = chart-without-lir ]; then
+    expect /lir finch
+    expect /lir/ finch
+    # otter-go has no LIR API and answers 404.
+    expect /api/v1/lir/pools 'api /api/v1/lir/pools'
+    stop
+    continue
+  fi
+
   expect /lir 'wren /lir'
   expect '/lir?a=/t/' 'wren /lir?a=/t/'
   expect /lir/ 'wren /lir/'
@@ -91,13 +119,17 @@ for variant in compose chart; do
     /lir/%2e%2e/t/lir/ /lir/../t/lir/; do
     expect "$path" finch
   done
-  expect /api/v1/auth/me 'api /api/v1/auth/me'
-  expect /api/v1/lirx 'api /api/v1/lirx'
-  if [ "$variant" = compose ]; then
-    expect '/api/v1/lir/pools?limit=5' 'lir /api/v1/lir/pools?limit=5'
-  else
-    expect '/api/v1/lir/pools?limit=5' 'api /api/v1/lir/pools?limit=5'
-    expect /t/dcim/api/v1/lir/pools 'api /api/v1/lir/pools'
+  expect /api/v1/lir 'lir /api/v1/lir'
+  expect '/api/v1/lir?limit=5' 'lir /api/v1/lir?limit=5'
+  expect /api/v1/lir/ 'lir /api/v1/lir/'
+  expect '/api/v1/lir/pools?limit=5' 'lir /api/v1/lir/pools?limit=5'
+  # The chart can run behind the console, whose calls for DCIM lir would refuse.
+  if [ "$variant" = chart ]; then
+    for path in /t/dcim/api/v1/lir '/t/dcim/api/v1/lir?limit=5' /t/dcim/api/v1/lir/ \
+      '/t/dcim/api/v1/lir/pools?limit=5' //t/dcim/api/v1/lir/pools /%74/dcim/api/v1/lir/pools \
+      /api/v1/%6cir/ /api/v1/auth/../lir/pools; do
+      expect_404 "$path"
+    done
   fi
   stop
 done

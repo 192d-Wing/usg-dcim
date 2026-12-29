@@ -1,12 +1,8 @@
-// Package lir holds HTTP handlers for /api/v1/lir/* — the Local
-// Internet Registry workflow. Phase 2 covers pool management (CRUD +
-// pool↔supernet linkage); request submission, the approval engine,
-// allocation, and ARIN Reg-RWS feed-up land in later phases.
+// Package lir holds the HTTP handlers for /api/v1/lir/*, the Local
+// Internet Registry workflow: pools, requests, approvals, allocations
+// and returns. cmd/lir serves them; otter-go does not.
 //
-// Schema is owned by Alembic migration 20260528_0065. Capability
-// codes live in packages/otter/src/dcim/security/capabilities.py
-// under the `lir` domain; otter-go just checks held capability
-// strings via auth.RequireCapability.
+// The ARIN calls are in internal/lir/arin and run in cmd/lir-worker.
 package lir
 
 import (

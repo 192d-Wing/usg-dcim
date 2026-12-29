@@ -29,7 +29,8 @@ import (
 
 // Builds and runs the real lir and otter-go processes, because the other
 // tests never execute either main(): the console audience each one accepts,
-// otter-go's LIR tool switch and issuer check, and lir's audit store.
+// that only lir serves the LIR API, otter-go's LIR tool switch and issuer
+// check, and lir's audit store.
 func TestBinaries_Live(t *testing.T) {
 	db := newLiveDB(t)
 	bin := t.TempDir()
@@ -105,7 +106,8 @@ func TestBinaries_Live(t *testing.T) {
 		t.Fatalf("%s did not become ready", name)
 		return ""
 	}
-	do := func(method, url, aud, body string) int {
+	// ask signs in with a console assertion for aud, or not at all without one.
+	ask := func(method, url, aud, body string) (int, string) {
 		t.Helper()
 		now := time.Now()
 		tok := jwt.NewWithClaims(jwt.SigningMethodES256, jwt.MapClaims{
@@ -121,19 +123,26 @@ func TestBinaries_Live(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		req.Header.Set(auth.ConsoleAssertionHeader, s)
+		if aud != "" {
+			req.Header.Set(auth.ConsoleAssertionHeader, s)
+		}
 		req.Header.Set(auth.CSRFHeader, "1")
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer resp.Body.Close()
-		_, _ = io.Copy(io.Discard, resp.Body)
-		return resp.StatusCode
+		answer, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(answer)
+	}
+	do := func(method, url, aud, body string) int {
+		t.Helper()
+		code, _ := ask(method, url, aud, body)
+		return code
 	}
 
 	lir := start("lir", "dcim_lir")
-	// The default: no LIR tool id, so otter-go answers as before this service existed.
+	// The default: no LIR tool id.
 	plain := start("otter-go", "")
 	both := start("otter-go", "", "OTTER_CONSOLE_LIR_TOOL_ID=lir")
 	const pools, orgs, sites = "/api/v1/lir/pools", "/api/v1/organizations", "/api/v1/inventory/sites"
@@ -147,7 +156,6 @@ func TestBinaries_Live(t *testing.T) {
 		{"otter-go", plain + orgs, "lir", 401},
 		{"otter-go with the LIR tool", both + orgs, "lir", 200},
 		{"otter-go with the LIR tool", both + orgs, "dcim", 200},
-		{"otter-go with the LIR tool", both + pools, "lir", 401},
 		{"otter-go with the LIR tool", both + sites, "lir", 401},
 		{"otter-go with the LIR tool", both + sites, "dcim", 200},
 	} {
@@ -156,8 +164,22 @@ func TestBinaries_Live(t *testing.T) {
 		}
 	}
 
+	// otter-go has no LIR route. The text is the router's own: lir's
+	// answer for a missing record is a 404 too, but in JSON.
+	for _, rt := range lirRoutes {
+		path := "/api/v1/lir" + strings.NewReplacer("{id}", uuid.NewString(), "{supernet_id}", uuid.NewString()).Replace(rt.path)
+		for name, url := range map[string]string{"otter-go": plain, "otter-go with the LIR tool": both} {
+			for _, aud := range []string{"", "dcim", "lir"} {
+				if code, body := ask(rt.method, url+path, aud, ""); code != 404 || body != "404 page not found\n" {
+					t.Errorf("%s, %s %s with aud=%q: %d %s, want no such route", name, rt.method, rt.path, aud, code, body)
+				}
+			}
+		}
+	}
+
 	// A write through the real process leaves an audit row.
-	if got := do("POST", lir+pools, "lir", `{"name":"P","slug":"p","ip_family":4,"min_prefix_length":25,"max_prefix_length":30}`); got != 201 {
+	const pool = `{"name":"P","slug":"p","ip_family":4,"min_prefix_length":25,"max_prefix_length":30}`
+	if got := do("POST", lir+pools, "lir", pool); got != 201 {
 		t.Fatalf("create pool: %d", got)
 	}
 	if n := scan[int](db, `SELECT count(*) FROM audit_log WHERE action = 'lir.pool.create'`); n != 1 {
@@ -165,15 +187,23 @@ func TestBinaries_Live(t *testing.T) {
 	}
 
 	// The log ties the database error behind a fixed answer to its request.
-	for url, aud := range map[string]string{lir: "lir", plain: "dcim"} {
-		if got := do("POST", url+pools+"?q=query-value", aud, `{"name":"P","slug":"p","ip_family":4,"min_prefix_length":25,"max_prefix_length":30}`); got != 409 {
-			t.Errorf("%s: second pool: %d, want 409", aud, got)
+	const org = `{"name":"O","address_line1":"1 Test St","city":"T","country":"US","admin_poc_name":"A","admin_poc_email":"a@example.test",
+		"tech_poc_name":"A","tech_poc_email":"a@example.test","abuse_poc_name":"A","abuse_poc_email":"a@example.test"}`
+	if got := do("POST", plain+orgs, "dcim", org); got != 201 {
+		t.Fatalf("create organization: %d", got)
+	}
+	for _, tc := range []struct{ url, path, aud, body string }{
+		{lir, pools, "lir", pool},
+		{plain, orgs, "dcim", org},
+	} {
+		if got := do("POST", tc.url+tc.path+"?q=query-value", tc.aud, tc.body); got != 409 {
+			t.Errorf("%s: the same again: %d, want 409", tc.path, got)
 		}
-		db.eventually("the log line", func() bool { return strings.Contains(logs[url].String(), "request_failed") })
-		_, line, _ := strings.Cut(logs[url].String(), `"msg":"request_failed"`)
+		db.eventually("the log line", func() bool { return strings.Contains(logs[tc.url].String(), "request_failed") })
+		_, line, _ := strings.Cut(logs[tc.url].String(), `"msg":"request_failed"`)
 		if !strings.Contains(line, `"sqlstate":"23505"`) || !strings.Contains(line, `"request_id":"`) ||
-			!strings.Contains(line, `"method":"POST","route":"/api/v1/lir/pools`) || strings.Contains(line, "query-value") {
-			t.Errorf("%s logged %s", aud, line)
+			!strings.Contains(line, `"method":"POST","route":"`+tc.path) || strings.Contains(line, "query-value") {
+			t.Errorf("%s logged %s", tc.path, line)
 		}
 	}
 
@@ -207,7 +237,6 @@ func TestBinaries_Live(t *testing.T) {
 		want int
 	}{
 		{lir + pools, 1<<20 + 1, 413},
-		{plain + pools, 1<<20 + 1, 413},
 		{plain + "/api/v1/auth/tokens", 1<<20 + 1, 413},
 		{plain + "/api/v1/ipam/subnets/bulk", 1<<20 + 1, 400},
 		{plain + "/api/v1/ipam/subnets/bulk", 16<<20 + 1, 413},

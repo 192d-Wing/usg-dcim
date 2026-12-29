@@ -3,8 +3,8 @@
 # the Go endpoints (e.g. while the Python port is canon).
 enabled: true
 # Two-replica default so a rolling restart / node drain doesn't
-# black-hole the API, which the umbrella's ingress routes here, except
-# /api/v1/lir.
+# black-hole the API, which the umbrella's ingress routes here. The LIR
+# API is not in it: only the lir service has that.
 replicaCount: 2
 
 # PodDisruptionBudget gates voluntary disruptions (drains, upgrades).

@@ -54,7 +54,7 @@ go run ./cmd/otter-go        # http://localhost:8000
 ```
 
 **5. Start the frontend**, in another terminal at the repository root. It reloads
-on changes and sends `/api` requests to the API on port 8000.
+on changes and sends `/api` requests to the API on port 8000, except those for LIR.
 
 ```bash
 make finch
@@ -66,17 +66,26 @@ To sign in through Keycloak instead, follow
 
 ## The LIR app
 
-LIR is a separate app, `packages/wren`. The frontend dev server sends `/lir` to it on
-port 8082, and `/api/v1/lir` to the API on port 8000, which also serves the LIR API.
-Without the app, the **LIR** menu item gives an error; the rest works. To start it in
-a container (the first build takes minutes):
+LIR has its own service, `cmd/lir` in `packages/otter-go`, and its own app,
+`packages/wren`. The frontend dev server sends `/api/v1/lir` to the service on port 8002
+and `/lir` to the app on port 8082. Without them, the **LIR** menu item gives an error;
+the rest works. Start the service in `packages/otter-go`:
+
+```bash
+LIR_ADDR=:8002 \
+DCIM_POSTGRES_DSN_RAW=postgres://dcim:dcim@localhost:5432/dcim \
+DCIM_JWT_SECRET=local-dev-only \
+go run ./cmd/lir        # http://localhost:8002
+```
+
+Start the app in a container, from the repository root (the first build takes minutes):
 
 ```bash
 podman compose -f deploy/docker/docker-compose.yml --profile app up -d --build wren
 ```
 
-Then open <http://localhost:5173/lir/>. To use a separate LIR service or another
-address, set `LIR_URL` or `WREN_URL` before `make finch`.
+Then open <http://localhost:5173/lir/>. To use other
+addresses, set `LIR_URL` or `WREN_URL` before `make finch`.
 
 If the whole stack runs in containers (`--profile app`):
 

@@ -4,7 +4,7 @@
 {{- range .Values.ingress.hosts }}
 {{- range .paths }}
 {{- if eq .backend "wren" }}{{ $wren = true }}{{ end }}
-{{- if eq .backend "lir" }}{{ $lir = true }}{{ end }}
+{{- if has .backend (list "lir" "finch") }}{{ $lir = true }}{{ end }}
 {{- end }}
 {{- end }}
 {{- end }}
@@ -15,15 +15,38 @@
 {{- $closed = append $closed . }}
 {{- end }}
 {{- end }}
-{{- if not (.Values.wren).enabled }}
+{{- if .Values.noLIR }}
+noLIR is true: this installation has no LIR API and no LIR screens. LIR data in
+the database, if there is any, stays there.
+{{ else if not (.Values.wren).enabled }}
 WARNING: USERS HAVE NO LIR SCREENS, because wren.enabled is false. finch no
-longer has its own. The LIR API still works. To bring the screens back, set
+longer has its own. {{ if (.Values.lir).enabled }}The LIR API still works. {{ end }}To bring the screens back, set
 wren.enabled=true and upgrade again.
 {{ end }}
-{{- if not (.Values.lir).enabled }}
-lir.enabled is false. otter-go still serves /api/v1/lir, but a later release
-removes it there. Enable lir before that upgrade.
-{{ else if not .Values.ingress.enabled }}
+{{- $unread := list }}
+{{- range (include "dcim.lirHosts" . | fromJson).hosts }}
+{{- $host := .host | default "\"\"" }}
+{{- range .unread }}
+{{- $unread = append $unread (printf "host %s, path %s, backend otter-go" $host .) }}
+{{- end }}
+{{- end }}
+{{- with $unread }}
+WARNING: USERS MAY LOSE THE LIR API. The chart could not check these paths in
+ingress.hosts, because it cannot read them as regular expressions:
+{{ range . }}
+    {{ . }}
+{{- end }}
+
+otter-go no longer serves the LIR API. For each host, call /api/v1/lir/pools
+without signing in, and any other LIR path that such a line is for:
+
+    curl -i https://<host>/api/v1/lir/pools
+
+401 is right. "404 page not found" means that the call still reaches otter-go.
+Then add a line for /api/v1/lir with `backend: lir` that your ingress controller
+prefers to the one above.
+{{ end }}
+{{- if and (.Values.lir).enabled (not .Values.ingress.enabled) }}
 ingress.enabled is false, so route these paths to Services of this release
 yourself:
 
@@ -32,31 +55,24 @@ yourself:
     /lir         to {{ include "dcim.subchartService" (dict "ctx" . "name" "wren") }}, port {{ .Values.wren.service.port }}. Never route /t/lir there.
 {{- end }}
 
-Until you do, otter-go serves the API, if your routes lead there. A later
-release removes it from otter-go.
-{{- if and (.Values.wren).enabled (.Values.finch).enabled }}
-finch passes /lir on by itself.
+otter-go no longer serves the LIR API: a route for /api/v1/lir that leads to
+{{ include "dcim.subchartService" (dict "ctx" . "name" "otter-go") }} or to the Service api now gives 404. To check, call
+/api/v1/lir/pools at your public address without signing in. 401 is right,
+"404 page not found" means that the route still leads to otter-go.
+{{- if (.Values.finch).enabled }}
+A route to finch works too: finch passes {{ if (.Values.wren).enabled }}both paths{{ else }}/api/v1/lir{{ end }} on.
 {{- end }}
 {{- with $closed }}
 
-The network policies block your ingress controller until your values file has
-this, at the start of the line:
+If your routes lead straight to {{ join " or " . }}, the network policies block your
+ingress controller until your values file has this, at the start of the line:
 {{ include "dcim.allowFromSnippet" . }}
 {{- end }}
-{{ else if not $lir }}
-No ingress path of this release leads to lir, so otter-go serves /api/v1/lir.
-That works for now. A later release removes it from otter-go. Before that
-upgrade, change these lines in your ingress.hosts:
+{{ else if and (.Values.lir).enabled (not $lir) }}
+No ingress path of this release leads to the LIR API. If users need it, add
+this to ingress.hosts:
 
     - { path: /api/v1/lir, pathType: Prefix, backend: lir }
-{{- if (.Values.wren).enabled }}
-    - { path: /lir,        pathType: Prefix, backend: wren }
-{{- end }}
-{{- with $closed }}
-
-The chart then also needs this in your values file, at the start of the line:
-{{ include "dcim.allowFromSnippet" . }}
-{{- end }}
 {{ end }}
 {{- if and .Values.ingress.enabled (.Values.wren).enabled (not $wren) (not (.Values.finch).enabled) }}
 No ingress path of this release leads to wren, and finch, which would pass /lir

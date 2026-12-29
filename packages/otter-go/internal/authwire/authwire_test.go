@@ -35,7 +35,6 @@ import (
 	"github.com/usg-dcim/packages/otter-go/internal/dns"
 	"github.com/usg-dcim/packages/otter-go/internal/ingest"
 	"github.com/usg-dcim/packages/otter-go/internal/ipam"
-	"github.com/usg-dcim/packages/otter-go/internal/lir"
 	"github.com/usg-dcim/packages/otter-go/internal/locations"
 	"github.com/usg-dcim/packages/otter-go/internal/nicreg"
 	"github.com/usg-dcim/packages/otter-go/internal/notifications"
@@ -325,7 +324,6 @@ func TestLIRTool_ReachesOnlyFiveRoutes(t *testing.T) {
 			(&cables.Handler{}).Mount(r)
 		})
 		(&ipam.Handler{}).Mount(r)
-		(&lir.Handler{}).Mount(r)
 		(&power.Handler{}).Mount(r)
 		(&bgp.Handler{}).Mount(r)
 		(&dns.Handler{}).Mount(r)

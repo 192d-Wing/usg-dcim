@@ -157,8 +157,6 @@ otter-go:
   enabled: true
   # Endpoints currently owned by otter-go and routed via the
   # umbrella's ingress (`ingress.hosts[].paths`):
-  #   /api/v1/lir/*    only where ingress.hosts still sends it here; the
-  #                    default sends it to lir. A later release removes it.
   #   /api/v1/ipam/*   full IPAM surface (PR 18 cutover):
   #                    fabrics + vrfs + vrf-bgp-peers + supernets +
   #                    subnets + addresses + overlays + vnis + vteps +
@@ -168,6 +166,9 @@ otter-go:
   #                    regex rule collapsed into this Prefix.
   # replicaCount + PDB + service.port live in the subchart's own
   # values.yaml; override here only when a deployment needs different.
+  #
+  # Not here: /api/v1/lir. Only the lir service below has it, and the chart
+  # refuses an ingress that would send it to otter-go.
 
 otter-go-scheduler:
   # The Go scheduler owns:
@@ -177,7 +178,15 @@ otter-go-scheduler:
   #   ipam_utilization_sweep.
   enabled: true
 
-# LIR API in its own process. The default ingress sends /api/v1/lir here. See
+# Set to true if this installation does not use LIR, together with
+# lir.enabled=false and wren.enabled=false. The chart then leaves out the
+# ingress paths to both. Before you set it on an existing installation, check
+# that nobody uses LIR: the tables lir_pools, lir_requests and lir_allocations
+# are empty. The data stays either way.
+noLIR: false
+
+# The LIR API. Nothing else serves it. The default ingress sends /api/v1/lir
+# here, and finch passes it on where the ingress leads to finch. See
 # charts/lir/values.yaml.
 lir:
   enabled: true
@@ -189,9 +198,9 @@ lir:
   postgresql:
     dsn: ""
     existingSecret: ""
-  # NetworkPolicy peers that may connect, besides wren. REQUIRED with the
-  # default ingress paths and networkPolicy.enabled: name your ingress
-  # controller's namespace, here and under wren.
+  # NetworkPolicy peers that may connect, besides wren and finch. REQUIRED
+  # with the default ingress paths and networkPolicy.enabled: name your
+  # ingress controller's namespace, here and under wren.
   #   - namespaceSelector:
   #       matchLabels: { kubernetes.io/metadata.name: ingress-nginx }
   allowFrom: []
@@ -453,9 +462,9 @@ ingress:
           pathType: Prefix
           backend: otter-go
         # /api catch-all: otter-go now owns every /api/v1/* surface.
-        # The chi router 404s unknown paths with a {"detail": "..."}
-        # JSON body — a real API error shape, not finch's HTML 404 —
-        # so any stray request to a deleted endpoint surfaces cleanly.
+        # Unknown paths get chi's 404, as plain text ("404 page not
+        # found") and before sign-in. The JSON 404s of the API itself are
+        # for records that do not exist.
         - path: /api
           pathType: Prefix
           backend: otter-go
