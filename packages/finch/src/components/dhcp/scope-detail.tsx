@@ -42,7 +42,7 @@ export function ScopeDetail({ scopeId, server, caps, onBack }: {
   const [dialog, setDialog] = useState<'edit' | 'push' | 'delete' | 'restore' | null>(null);
   const close = () => setDialog(null);
 
-  if (scope.isError) return <LoadError what="the scope" error={scope.error} onRetry={() => scope.refetch()} />;
+  if (scope.isLoadingError) return <LoadError what="the scope" error={scope.error} onRetry={() => scope.refetch()} />;
   const s = scope.data;
   if (!s) return <StatusIndicator type="loading">Loading scope…</StatusIndicator>;
   const deleted = s.deleted_at !== null;
@@ -52,6 +52,7 @@ export function ScopeDetail({ scopeId, server, caps, onBack }: {
 
   return (
     <SpaceBetween size="m">
+      {scope.isError && <LoadError what="the scope" error={scope.error} onRetry={() => scope.refetch()} />}
       <Header
         variant="h2"
         description={`${s.prefix} on ${server.name}`}
@@ -220,11 +221,12 @@ function Reconcile({ scope, canSync }: { scope: DhcpScope; canSync: boolean }) {
   if (!linked) {
     return <Alert type="info">Link this scope to an IPAM subnet to check its reservations.</Alert>;
   }
-  if (report.isError) return <LoadError what="the IPAM check" error={report.error} onRetry={() => report.refetch()} />;
+  if (report.isLoadingError) return <LoadError what="the IPAM check" error={report.error} onRetry={() => report.refetch()} />;
   const entries = report.data?.entries ?? [];
   const syncable = entries.some(isSyncable);
   return (
     <>
+      {report.isError && <LoadError what="the IPAM check" error={report.error} onRetry={() => report.refetch()} />}
       <Table
         variant="embedded" loading={report.isLoading} loadingText="Checking reservations…" wrapLines
         items={entries} empty={<EmptyState>No reservations to check.</EmptyState>}

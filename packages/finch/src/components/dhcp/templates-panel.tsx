@@ -34,12 +34,13 @@ export function TemplatesPanel({ caps, fabrics, defaultFabricId }: {
   const [editing, setEditing] = useState<DhcpScopeTemplate | 'new' | null>(null);
   const [deleting, setDeleting] = useState<DhcpScopeTemplate | null>(null);
 
-  if (templates.isError) {
+  if (templates.isLoadingError) {
     return <LoadError what="scope templates" error={templates.error} onRetry={() => templates.refetch()} />;
   }
   const items = templates.data ?? [];
   return (
     <>
+      {templates.isError && <LoadError what="scope templates" error={templates.error} onRetry={() => templates.refetch()} />}
       <Table<DhcpScopeTemplate>
         variant="container"
         loading={templates.isLoading}

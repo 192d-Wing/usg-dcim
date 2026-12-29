@@ -27,6 +27,7 @@ import { colorTextStatusInactive } from '@cloudscape-design/design-tokens';
 import { CapacityBar } from '@/components/capacity-bar';
 import { FloorPlan } from '@/components/floor-plan';
 import { RackTile, type RackNode } from '@/components/rack-tile';
+import { LoadError } from '@/components/dhcp/shared';
 import { hasCapability } from '@/lib/access-control-provider';
 import { http } from '@/lib/http';
 
@@ -80,7 +81,7 @@ export function BuildingShowPage() {
       </ContentLayout>
     );
   }
-  if (detail.isError || !detail.data?.building) {
+  if (!detail.data?.building) {
     return (
       <ContentLayout header={<Header variant="h1">Building</Header>}>
         <Box color="text-status-error">Failed to load building.</Box>
@@ -144,6 +145,7 @@ export function BuildingShowPage() {
       }
     >
       <SpaceBetween size="l">
+        {detail.isError && <LoadError what="the latest building data" error={detail.error} onRetry={() => detail.refetch()} />}
         <Container header={<Header variant="h2">Capacity</Header>}>
           <ColumnLayout columns={3} variant="text-grid">
             <div>

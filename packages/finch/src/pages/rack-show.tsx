@@ -28,6 +28,7 @@ import StatusIndicator from '@cloudscape-design/components/status-indicator';
 import Table from '@cloudscape-design/components/table';
 
 import { http } from '@/lib/http';
+import { LoadError } from '@/components/dhcp/shared';
 import { hasCapability } from '@/lib/access-control-provider';
 import { RackVisualization } from '@/components/rack-visualization';
 import { RackHeightPicker } from '@/components/rack-height-picker';
@@ -85,7 +86,7 @@ export function RackShowPage() {
       </ContentLayout>
     );
   }
-  if (detail.isError || !detail.data?.rack) {
+  if (!detail.data?.rack) {
     return (
       <ContentLayout header={<Header variant="h1">Rack</Header>}>
         <Box color="text-status-error">Failed to load rack.</Box>
@@ -141,6 +142,7 @@ export function RackShowPage() {
       }
     >
       <SpaceBetween size="l">
+        {detail.isError && <LoadError what="the latest rack data" error={detail.error} onRetry={() => detail.refetch()} />}
         {detail.data.capacity && <CapacityPanel capacity={detail.data.capacity} />}
 
         <ForecastPanel rackId={id} />
