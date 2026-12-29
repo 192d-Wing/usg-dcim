@@ -62,7 +62,7 @@ func (f *fakeQ) SearchIPAddressesByHost(_ context.Context, a dbq.SearchIPAddress
 	f.gotIPLimit = a.Limit
 	return f.ips, f.ipErr
 }
-func (f *fakeQ) SearchSubnetsByIDs(_ context.Context, _ []uuid.UUID) ([]dbq.SearchSubnetsByIDsRow, error) {
+func (f *fakeQ) SearchSubnetsByIDs(_ context.Context, _ dbq.SearchSubnetsByIDsParams) ([]dbq.SearchSubnetsByIDsRow, error) {
 	return f.subnets, nil
 }
 func (f *fakeQ) SearchVrfsByIDs(_ context.Context, _ []uuid.UUID) ([]dbq.SearchVrfsByIDsRow, error) {

@@ -12,7 +12,7 @@ import (
 )
 
 const findCableForPort = `-- name: FindCableForPort :one
-SELECT id, label
+SELECT id, label, site_id
 FROM cables
 WHERE id != $1
   AND (
@@ -29,8 +29,9 @@ type FindCableForPortParams struct {
 }
 
 type FindCableForPortRow struct {
-	ID    uuid.UUID `json:"id"`
-	Label *string   `json:"label"`
+	ID     uuid.UUID `json:"id"`
+	Label  *string   `json:"label"`
+	SiteID uuid.UUID `json:"site_id"`
 }
 
 // Returns the cable that already claims (asset_id, port), if any.
@@ -43,12 +44,12 @@ type FindCableForPortRow struct {
 func (q *Queries) FindCableForPort(ctx context.Context, arg FindCableForPortParams) (FindCableForPortRow, error) {
 	row := q.db.QueryRow(ctx, findCableForPort, arg.ExcludeID, arg.AssetID, arg.Port)
 	var i FindCableForPortRow
-	err := row.Scan(&i.ID, &i.Label)
+	err := row.Scan(&i.ID, &i.Label, &i.SiteID)
 	return i, err
 }
 
 const listRackAssetsForPlacement = `-- name: ListRackAssetsForPlacement :many
-SELECT id, name, rack_position_u, rack_units
+SELECT id, name, site_id, rack_position_u, rack_units
 FROM assets
 WHERE rack_id = $1::uuid
   AND id != $2
@@ -66,6 +67,7 @@ type ListRackAssetsForPlacementParams struct {
 type ListRackAssetsForPlacementRow struct {
 	ID            uuid.UUID `json:"id"`
 	Name          string    `json:"name"`
+	SiteID        uuid.UUID `json:"site_id"`
 	RackPositionU *int32    `json:"rack_position_u"`
 	RackUnits     *int32    `json:"rack_units"`
 }
@@ -85,6 +87,7 @@ func (q *Queries) ListRackAssetsForPlacement(ctx context.Context, arg ListRackAs
 		if err := rows.Scan(
 			&i.ID,
 			&i.Name,
+			&i.SiteID,
 			&i.RackPositionU,
 			&i.RackUnits,
 		); err != nil {

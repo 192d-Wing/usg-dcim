@@ -1,11 +1,13 @@
 -- ===== Alerts =====
 -- name: AckAlert :one
+-- Only a firing alert: no row when it was resolved, or acknowledged by
+-- someone else, in the meantime.
 UPDATE alerts
-SET state = 'acked'::alert_state,
+SET state = 'acknowledged'::alert_state,
     acked_by = sqlc.arg(acked_by)::text,
     acked_at = NOW(),
     updated_at = NOW()
-WHERE id = sqlc.arg(id)
+WHERE id = sqlc.arg(id) AND state = 'firing'
 RETURNING *;
 
 -- ===== Alert rules =====

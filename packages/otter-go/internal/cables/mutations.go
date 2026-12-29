@@ -1,6 +1,7 @@
 package cables
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -16,7 +17,24 @@ import (
 	"github.com/usg-dcim/packages/otter-go/internal/httpx"
 )
 
-const capCablesUpdate = "inventory:cables:update"
+const (
+	capCablesCreate = "inventory:cables:create"
+	capCablesUpdate = "inventory:cables:update"
+	capCablesDelete = "inventory:cables:delete"
+)
+
+// enforceEnds requires both ends of a cable to be at sites within the
+// caller's scope.
+//
+// COMPLIANCE MAPPING:
+// - NIST 800-53: AC-3 (Access Enforcement) — no cable to an asset outside the caller's scope
+func (h *Handler) enforceEnds(ctx context.Context, a, b dbq.Asset, capCode string) error {
+	p, _ := auth.From(ctx)
+	if err := auth.EnforceSiteScope(ctx, h.Q, p, a.SiteID, capCode); err != nil {
+		return err
+	}
+	return auth.EnforceSiteScope(ctx, h.Q, p, b.SiteID, capCode)
+}
 
 type createReq struct {
 	AAssetID uuid.UUID `json:"a_asset_id"`
@@ -67,6 +85,10 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, status, msg)
 		return
 	}
+	if err := h.enforceEnds(r.Context(), aAsset, bAsset, capCablesCreate); err != nil {
+		writeMapped(w, err)
+		return
+	}
 	if err := validatePortInRange(aAsset.Name, aAsset.PortCount, req.APort, "a"); err != nil {
 		httpx.Error(w, http.StatusBadRequest, err.Error())
 		return
@@ -75,11 +97,11 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := h.validatePortNotInUse(r.Context(), req.AAssetID, req.APort, uuid.Nil, "a"); err != nil {
+	if err := h.validatePortNotInUse(r.Context(), req.AAssetID, req.APort, uuid.Nil, "a", capCablesCreate); err != nil {
 		httpx.Error(w, http.StatusConflict, err.Error())
 		return
 	}
-	if err := h.validatePortNotInUse(r.Context(), req.BAssetID, req.BPort, uuid.Nil, "b"); err != nil {
+	if err := h.validatePortNotInUse(r.Context(), req.BAssetID, req.BPort, uuid.Nil, "b", capCablesCreate); err != nil {
 		httpx.Error(w, http.StatusConflict, err.Error())
 		return
 	}
@@ -233,12 +255,12 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 	newAPort := resolvePort(req.aPortSet, req.APort, existing.APort)
 	newBPort := resolvePort(req.bPortSet, req.BPort, existing.BPort)
 	if placementChanged(req) {
-		if !h.revalidatePlacement(w, r, req, id, newA, newB, newAPort, newBPort) {
+		if !h.revalidatePlacement(w, r, existing, newA, newB, newAPort, newBPort) {
 			return
 		}
 	}
 	out, err := h.Q.UpdateCable(r.Context(), dbq.UpdateCableParams{
-		ID: id, SiteID: newSiteID,
+		ID: id, CheckedAt: existing.UpdatedAt, SiteID: newSiteID,
 		AAssetID: req.AAssetID, BAssetID: req.BAssetID,
 		APortSet: req.aPortSet, APort: req.APort,
 		BPortSet: req.bPortSet, BPort: req.BPort,
@@ -248,6 +270,10 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 		LabelSet: req.labelSet, Label: req.Label,
 		FaceSet: req.faceSet, Face: req.Face,
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		httpx.Error(w, http.StatusConflict, "cable was changed or deleted meanwhile; reload and try again")
+		return
+	}
 	if err != nil {
 		writeMapped(w, err)
 		return
@@ -323,6 +349,17 @@ func resolvePort(set bool, patch *string, current *string) *string {
 	return current
 }
 
+// samePort treats an empty port as none, as the port checks do.
+func samePort(a, b *string) bool {
+	text := func(p *string) string {
+		if p == nil {
+			return ""
+		}
+		return *p
+	}
+	return text(a) == text(b)
+}
+
 func placementChanged(req updateReq) bool {
 	return req.AAssetID != nil || req.BAssetID != nil || req.aPortSet || req.bPortSet
 }
@@ -357,12 +394,12 @@ func (h *Handler) resolveNewSiteID(w http.ResponseWriter, r *http.Request, p aut
 }
 
 // revalidatePlacement re-runs port-in-range + port-unused for both
-// ends. Also EnforceSiteScope on each end's site_id when the caller
-// is changing the corresponding endpoint — a scoped principal can't
-// wire a cable to an asset in a site they don't own. Returns false
-// (after writing the response) when validation fails.
-func (h *Handler) revalidatePlacement(w http.ResponseWriter, r *http.Request, req updateReq, id uuid.UUID, newA, newB uuid.UUID, newAPort, newBPort *string) bool {
-	p, _ := auth.From(r.Context())
+// ends. Both must be in the caller's scope when an end or port really
+// changes: a scoped principal can't wire a cable to an asset in a site
+// they don't own, nor change its port. Returns false (after writing the
+// response) when validation fails.
+func (h *Handler) revalidatePlacement(w http.ResponseWriter, r *http.Request, existing dbq.Cable, newA, newB uuid.UUID, newAPort, newBPort *string) bool {
+	id := existing.ID
 	aAsset, err := h.Q.GetAsset(r.Context(), newA)
 	if err != nil {
 		writeMapped(w, err)
@@ -373,13 +410,15 @@ func (h *Handler) revalidatePlacement(w http.ResponseWriter, r *http.Request, re
 		writeMapped(w, err)
 		return false
 	}
-	// Scope-check the b-end's site whenever b_asset_id is being
-	// changed (the a-end side is already covered by resolveNewSiteID).
-	if req.BAssetID != nil {
-		if serr := auth.EnforceSiteScope(r.Context(), h.Q, p, bAsset.SiteID, capCablesUpdate); serr != nil {
-			writeMapped(w, serr)
-			return false
+	if serr := h.enforceEnds(r.Context(), aAsset, bAsset, capCablesUpdate); serr != nil {
+		// The edit form sends unchanged ends back. Then there is nothing
+		// to check, and a message could name the foreign asset.
+		if newA == existing.AAssetID && newB == existing.BAssetID &&
+			samePort(newAPort, existing.APort) && samePort(newBPort, existing.BPort) {
+			return true
 		}
+		writeMapped(w, serr)
+		return false
 	}
 	if err := validatePortInRange(aAsset.Name, aAsset.PortCount, newAPort, "a"); err != nil {
 		httpx.Error(w, http.StatusBadRequest, err.Error())
@@ -391,11 +430,11 @@ func (h *Handler) revalidatePlacement(w http.ResponseWriter, r *http.Request, re
 	}
 	// excludeID skips this cable's own row so a PATCH that only
 	// touches label/medium doesn't false-positive on its own port.
-	if err := h.validatePortNotInUse(r.Context(), newA, newAPort, id, "a"); err != nil {
+	if err := h.validatePortNotInUse(r.Context(), newA, newAPort, id, "a", capCablesUpdate); err != nil {
 		httpx.Error(w, http.StatusConflict, err.Error())
 		return false
 	}
-	if err := h.validatePortNotInUse(r.Context(), newB, newBPort, id, "b"); err != nil {
+	if err := h.validatePortNotInUse(r.Context(), newB, newBPort, id, "b", capCablesUpdate); err != nil {
 		httpx.Error(w, http.StatusConflict, err.Error())
 		return false
 	}
@@ -408,13 +447,13 @@ func (h *Handler) delete(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusBadRequest, "id is not a uuid")
 		return
 	}
-	if _, err := h.Q.GetCable(r.Context(), id); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			httpx.Error(w, http.StatusNotFound, "cable not found")
-			return
-		}
-		status, msg := httpx.Mapped(err)
-		httpx.Error(w, status, msg)
+	existing, ok := h.loadCable(w, r, id)
+	if !ok {
+		return
+	}
+	p, _ := auth.From(r.Context())
+	if serr := auth.EnforceSiteScope(r.Context(), h.Q, p, existing.SiteID, capCablesDelete); serr != nil {
+		writeMapped(w, serr)
 		return
 	}
 	if err := h.Q.DeleteCable(r.Context(), id); err != nil {
@@ -423,7 +462,12 @@ func (h *Handler) delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	audit.Record(r.Context(), h.Audit, nil, audit.Event{
-		Action: "cable.delete", TargetType: "cable", TargetID: id.String(),
+		Action: "cable.delete", TargetType: "cable", TargetID: id.String(), SiteID: &existing.SiteID,
+		Metadata: map[string]any{
+			"a_asset_id": existing.AAssetID, "a_port": existing.APort,
+			"b_asset_id": existing.BAssetID, "b_port": existing.BPort,
+			"label": existing.Label,
+		},
 	})
 	w.WriteHeader(http.StatusNoContent)
 }

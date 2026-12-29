@@ -29,6 +29,7 @@ type Querier interface {
 	GetRack(ctx context.Context, id uuid.UUID) (dbq.Rack, error)
 	CreateRack(ctx context.Context, arg dbq.CreateRackParams) (dbq.Rack, error)
 	UpdateRack(ctx context.Context, arg dbq.UpdateRackParams) (dbq.Rack, error)
+	SiteIDForRow(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
 	GetRackAssetsForShrinkCheck(ctx context.Context, rackID uuid.UUID) ([]dbq.GetRackAssetsForShrinkCheckRow, error)
 
 	// Hard delete (UX-debt batch). Decommission remains the asset

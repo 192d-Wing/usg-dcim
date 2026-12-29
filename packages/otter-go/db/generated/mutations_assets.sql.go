@@ -8,6 +8,7 @@ package dbq
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -576,7 +577,7 @@ SET site_id    = COALESCE($2::uuid,    site_id),
     label      = CASE WHEN $15::bool    THEN $16::text     ELSE label    END,
     face       = CASE WHEN $17::bool     THEN $18::text      ELSE face     END,
     updated_at = NOW()
-WHERE id = $1
+WHERE id = $1 AND updated_at = $19::timestamptz
 RETURNING site_id, a_asset_id, a_port, b_asset_id, b_port, medium, color, length_m, label, id, created_at, updated_at, face
 `
 
@@ -599,6 +600,7 @@ type UpdateCableParams struct {
 	Label      *string    `json:"label"`
 	FaceSet    bool       `json:"face_set"`
 	Face       *string    `json:"face"`
+	CheckedAt  time.Time  `json:"checked_at"`
 }
 
 // site_id and the two asset_id columns are NOT NULL — handlers pass
@@ -606,6 +608,8 @@ type UpdateCableParams struct {
 // length_m/label/face columns use the (set, value) flag pattern so
 // a body of {"medium": null} clears the row, matching Pydantic's
 // model_dump(exclude_unset=True) semantics on the Python side.
+// checked_at is updated_at of the row the handler checked scope and
+// ports on; no row when the cable was saved again since.
 func (q *Queries) UpdateCable(ctx context.Context, arg UpdateCableParams) (Cable, error) {
 	row := q.db.QueryRow(ctx, updateCable,
 		arg.ID,
@@ -626,6 +630,7 @@ func (q *Queries) UpdateCable(ctx context.Context, arg UpdateCableParams) (Cable
 		arg.Label,
 		arg.FaceSet,
 		arg.Face,
+		arg.CheckedAt,
 	)
 	var i Cable
 	err := row.Scan(

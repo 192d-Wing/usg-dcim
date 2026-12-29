@@ -156,8 +156,8 @@ func TestRackDetail_HappyPath(t *testing.T) {
 		// First asset by rack_position_u asc = server at slot 1
 		t.Errorf("first asset = %s, want server (%s)", srv.ID, srvID)
 	}
-	if srv.OpenAlerts != 3 {
-		t.Errorf("server open_alerts = %d, want 3", srv.OpenAlerts)
+	if srv.OpenAlerts == nil || *srv.OpenAlerts != 3 {
+		t.Errorf("server open_alerts = %v, want 3", srv.OpenAlerts)
 	}
 	if srv.Freshness["current"] != 5 {
 		t.Errorf("server freshness.current = %d, want 5", srv.Freshness["current"])

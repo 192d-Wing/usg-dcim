@@ -306,7 +306,13 @@ SELECT id, fabric_id, vrf_id,
        (host(prefix) || '/' || masklen(prefix))::text AS prefix
 FROM subnets
 WHERE id = ANY($1::uuid[])
+  AND ($2::uuid[] IS NULL OR fabric_id = ANY($2::uuid[]))
 `
+
+type SearchSubnetsByIDsParams struct {
+	Ids            []uuid.UUID `json:"ids"`
+	ScopeFabricIds []uuid.UUID `json:"scope_fabric_ids"`
+}
 
 type SearchSubnetsByIDsRow struct {
 	ID       uuid.UUID `json:"id"`
@@ -317,9 +323,11 @@ type SearchSubnetsByIDsRow struct {
 
 // Bulk fetch for the IP-search enrichment. Projects the columns the
 // response shape exposes (subnet_id, subnet_prefix, plus the FK keys
-// the handler walks to fetch vrf+fabric in the same fan-out).
-func (q *Queries) SearchSubnetsByIDs(ctx context.Context, dollar_1 []uuid.UUID) ([]SearchSubnetsByIDsRow, error) {
-	rows, err := q.db.Query(ctx, searchSubnetsByIDs, dollar_1)
+// the handler walks to fetch vrf+fabric in the same fan-out). An address
+// can be found through its asset alone, so subnets in a fabric outside
+// scope_fabric_ids are left out, and their VRF and fabric with them.
+func (q *Queries) SearchSubnetsByIDs(ctx context.Context, arg SearchSubnetsByIDsParams) ([]SearchSubnetsByIDsRow, error) {
+	rows, err := q.db.Query(ctx, searchSubnetsByIDs, arg.Ids, arg.ScopeFabricIds)
 	if err != nil {
 		return nil, err
 	}

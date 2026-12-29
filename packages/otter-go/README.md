@@ -100,6 +100,8 @@ roles `dcim_lir` and `dcim_lir_worker`, so use a disposable server and `-p 1`:
 go test -p 1 -run '_Live$' ./cmd/otter-go-migrate ./cmd/lir
 ```
 
+`packages/magpie` has such tests too; run `go test .` there with the same variable.
+
 ## Regenerating queries
 
 After adding or changing a query or a migration, regenerate `db/generated/` and

@@ -26,7 +26,7 @@ type Querier interface {
 	SearchAssets(ctx context.Context, arg dbq.SearchAssetsParams) ([]dbq.SearchAssetsRow, error)
 
 	SearchIPAddressesByHost(ctx context.Context, arg dbq.SearchIPAddressesByHostParams) ([]dbq.SearchIPAddressesByHostRow, error)
-	SearchSubnetsByIDs(ctx context.Context, ids []uuid.UUID) ([]dbq.SearchSubnetsByIDsRow, error)
+	SearchSubnetsByIDs(ctx context.Context, arg dbq.SearchSubnetsByIDsParams) ([]dbq.SearchSubnetsByIDsRow, error)
 	SearchVrfsByIDs(ctx context.Context, ids []uuid.UUID) ([]dbq.SearchVrfsByIDsRow, error)
 	SearchFabricsByIDs(ctx context.Context, ids []uuid.UUID) ([]dbq.SearchFabricsByIDsRow, error)
 	SearchAssetsByIDs(ctx context.Context, arg dbq.SearchAssetsByIDsParams) ([]dbq.SearchAssetsByIDsRow, error)
@@ -175,7 +175,7 @@ func (h *Handler) ipSearch(ctx context.Context, host string, limit int32, scope 
 	if len(rows) == 0 {
 		return nil, nil
 	}
-	subnetsByID, err := h.loadSubnets(ctx, rows)
+	subnetsByID, err := h.loadSubnets(ctx, rows, scope)
 	if err != nil {
 		return nil, err
 	}
@@ -198,9 +198,9 @@ func (h *Handler) ipSearch(ctx context.Context, host string, limit int32, scope 
 	return out, nil
 }
 
-func (h *Handler) loadSubnets(ctx context.Context, rows []dbq.SearchIPAddressesByHostRow) (map[uuid.UUID]dbq.SearchSubnetsByIDsRow, error) {
+func (h *Handler) loadSubnets(ctx context.Context, rows []dbq.SearchIPAddressesByHostRow, scope searchScope) (map[uuid.UUID]dbq.SearchSubnetsByIDsRow, error) {
 	ids := uniqueIDsFromRows(len(rows), func(i int) (uuid.UUID, bool) { return rows[i].SubnetID, true })
-	subnets, err := h.Q.SearchSubnetsByIDs(ctx, ids)
+	subnets, err := h.Q.SearchSubnetsByIDs(ctx, dbq.SearchSubnetsByIDsParams{Ids: ids, ScopeFabricIds: scope.fabricIDs})
 	if err != nil {
 		return nil, err
 	}

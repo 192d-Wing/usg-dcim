@@ -13,6 +13,7 @@ import (
 	"github.com/usg-dcim/packages/otter-go/internal/audit"
 	"github.com/usg-dcim/packages/otter-go/internal/auth"
 	"github.com/usg-dcim/packages/otter-go/internal/httpx"
+	"github.com/usg-dcim/packages/otter-go/internal/links"
 )
 
 const msgRackNotFound = "rack not found"
@@ -60,6 +61,9 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 	p, _ := auth.From(r.Context())
 	if serr := auth.EnforceSiteScope(r.Context(), h.Q, p, req.SiteID, "inventory:racks:create"); serr != nil {
 		httpx.Error(w, http.StatusForbidden, serr.Error())
+		return
+	}
+	if !links.OK(w, links.SameSite(r.Context(), &req.RowID, req.SiteID, "row", h.Q.SiteIDForRow)) {
 		return
 	}
 	u := int32(42)
@@ -182,6 +186,7 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 			placed, err := h.Q.GetRackAssetsForShrinkCheck(r.Context(), id)
 			if err == nil {
 				var offenders []string
+				caller, _ := auth.From(r.Context())
 				for _, p := range placed {
 					if p.RackPositionU == nil {
 						continue
@@ -192,7 +197,11 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 					}
 					top := *p.RackPositionU + units - 1
 					if top > *req.UHeight {
-						offenders = append(offenders, p.Name)
+						name := p.Name
+						if auth.EnforceSiteScope(r.Context(), h.Q, caller, p.SiteID, "inventory:racks:update") != nil {
+							name = "an asset at another site"
+						}
+						offenders = append(offenders, name)
 					}
 				}
 				if len(offenders) > 0 {

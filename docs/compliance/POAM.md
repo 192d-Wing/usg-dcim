@@ -1,8 +1,8 @@
 # Plan of action and milestones
 
 Gaps in the LIR service, its ARIN worker and web app, the organization records they
-use, and the shared mechanisms they rely on. This is not a list for the whole system; see the
-[scope note](README.md).
+use, and the shared mechanisms they rely on. POAM-029 and POAM-030 are about the asset
+inventory. This is not a list for the whole system; see the [scope note](README.md).
 
 - **Origin:** *Existing* gaps were there before the LIR service was added.
   *Extended* ones also existed, and now apply to one more component. *New* ones
@@ -31,7 +31,7 @@ use, and the shared mechanisms they rely on. This is not a list for the whole sy
 | LIR-18 | AU-10 | Embedded in the console, `wren` asks who is signed in before every change. A change of user between that answer and the change itself is not noticed. Tested against a stub console only | New; reduced | Let the client name the expected user and the API compare; test with the real console | TBD | Before embedded use |
 | LIR-19 | SI-10 | Choosing a free block and saving it are not one step, so approvals at the same time can overlap | Existing | Lock per pool, or a database constraint against overlaps | TBD | Before the worker is enabled |
 | LIR-20 | IA-5 | `otter-go` and other existing components get the database login in the pod definition. `lir` and `lir-worker` read it from a Secret | Existing | Move it to a Secret everywhere | TBD | TBD |
-| LIR-21 | SI-11, SC-5 | Error texts for single rows of an import can contain database details. `heron` has no request size limit, and `otter-go` does not limit how many large uploads run at the same time | Existing | Use the fixed texts for import rows; add the limits | TBD | TBD |
+| LIR-21 | SI-11, SC-5 | Error texts for single rows of an address, subnet or DNS zone import can contain database details. `heron` has no request size limit, and `otter-go` does not limit how many large uploads run at the same time | Existing; reduced: asset imports give fixed texts | Use the fixed texts for the other imports; add the limits | TBD | TBD |
 | LIR-22 | AC-3 | ASNs, and the organization a site belongs to, are not checked against the caller's organizations. Lists of ASNs, role mappings and role assignments can show IDs or names of other organizations, but no contacts | Existing; reduced: clearing an ASN owner that the caller cannot see is refused, but replacing it or deleting the ASN is not | Check the organization when it is set or changed; filter the lists | TBD | TBD |
 | LIR-23 | AC-3, AC-6 | Older direct role assignments can have a limit without a target, or have lost their limit. Such a role counts as unlimited | Existing; reduced: a role and its limits are now saved together, and new limits need a valid target | Correct existing assignments with the queries in [DEPLOYMENT.md](../DEPLOYMENT.md#upgrading-role-assignments-need-a-valid-target), then treat a limit without a target as matching nothing | TBD | TBD |
 | LIR-24 | PT-2, PT-3, RA-8, AC-3(14) | Organizations hold names, email addresses and phone numbers of contacts. Whoever may see an organization sees all of them, and reading them is not audited. Purpose, authority and retention are not documented | Existing; reduced: limited users see only their organizations | Privacy assessment by the system owner; then decide whether to show contacts only with `inventory:organizations:read` | TBD | TBD |
@@ -39,6 +39,8 @@ use, and the shared mechanisms they rely on. This is not a list for the whole sy
 | LIR-26 | AC-3 | For each request, the capabilities of a user's directly assigned roles and their limits are read in two steps. A change to the user's roles at that moment can be applied only in part | Existing | Read both in one step | TBD | TBD |
 | LIR-27 | AC-3 | Whoever may change all LIR pools can add a supernet by its ID from a fabric that they cannot read in IPAM, and then sees its prefix, name, description and site | Existing | Decide whether pool administration covers all fabrics; if not, check the fabric when a block is added | TBD | TBD |
 | POAM-028 | IA-2(12) | The production `acr` value for CAC/PIV sign-in through the console is not settled | Existing | Set and test the production value | TBD | TBD |
+| POAM-029 | AU-3, AU-12 | `otter-go`: the audit row of an asset import does not name the assets, or why rows were refused, and has no `site_id`, so auditors limited to sites do not see it. Rows for changed assets name only a changed rack | Existing; reduced: import rows hold counts and sites, and rows for deleted cables name both ends | Write one row for each changed asset with its site; name all changed fields | TBD | TBD |
+| POAM-030 | SI-10 | `otter-go`: creating or changing a single asset with an unknown value for a field such as `kind` or `face` gives a server error instead of the allowed values. No database text is returned | Existing; reduced: asset imports check these values | Use the check of the import for single assets too | TBD | TBD |
 
 ## Closed entries
 

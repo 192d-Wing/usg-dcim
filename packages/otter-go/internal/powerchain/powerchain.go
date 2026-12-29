@@ -7,6 +7,8 @@ package powerchain
 
 import (
 	"context"
+	"maps"
+	"slices"
 
 	"github.com/google/uuid"
 
@@ -31,15 +33,17 @@ type AssetEntry struct {
 
 // Connection mirrors Python's _connection_row — id+name of the PDU,
 // the side label, the outlet identity, and the psu_index of the
-// attached asset.
+// attached asset. A restricted connection has only pdu_id and psu_index;
+// see Result.Restrict.
 type Connection struct {
 	PduID          string  `json:"pdu_id"`
-	PduName        string  `json:"pdu_name"`
+	PduName        *string `json:"pdu_name"`
 	PduSide        *string `json:"pdu_side"`
-	OutletID       string  `json:"outlet_id"`
-	OutletPosition int32   `json:"outlet_position"`
+	OutletID       *string `json:"outlet_id"`
+	OutletPosition *int32  `json:"outlet_position"`
 	OutletLabel    *string `json:"outlet_label"`
 	PsuIndex       int32   `json:"psu_index"`
+	Restricted     bool    `json:"restricted"`
 }
 
 // PduSummary mirrors Python's _pdu_summary_row.
@@ -109,6 +113,21 @@ func Compute(ctx context.Context, q Querier, assets []dbq.Asset) (Result, error)
 		pduSummary = append(pduSummary, buildPduSummary(p, outletsByPdu[p.ID], usedOutletIDs))
 	}
 	return Result{PerAsset: perAsset, PDUs: pduSummary}, nil
+}
+
+// Restrict removes what the caller may not see: the assets and PDUs whose
+// ID is not in visible, and the PDU and outlet at the other end of the
+// connections that stay. The verdict of an asset still counts those.
+func (r *Result) Restrict(visible map[string]bool) {
+	maps.DeleteFunc(r.PerAsset, func(id string, _ AssetEntry) bool { return !visible[id] })
+	r.PDUs = slices.DeleteFunc(r.PDUs, func(p PduSummary) bool { return !visible[p.ID] })
+	for _, entry := range r.PerAsset {
+		for i, c := range entry.Connections {
+			if !visible[c.PduID] {
+				entry.Connections[i] = Connection{PduID: c.PduID, PsuIndex: c.PsuIndex, Restricted: true}
+			}
+		}
+	}
 }
 
 // ClassifyRedundancy is the pure classifier — given a device's kind
@@ -210,12 +229,13 @@ func emptyEntry() AssetEntry {
 }
 
 func buildConnection(pdu dbq.Asset, outlet dbq.ListOutletsByPduIDsRow, c dbq.PowerConnection) Connection {
+	outletID := outlet.ID.String()
 	return Connection{
 		PduID:          pdu.ID.String(),
-		PduName:        pdu.Name,
+		PduName:        &pdu.Name,
 		PduSide:        pdu.PduSide,
-		OutletID:       outlet.ID.String(),
-		OutletPosition: outlet.Position,
+		OutletID:       &outletID,
+		OutletPosition: &outlet.Position,
 		OutletLabel:    outlet.Label,
 		PsuIndex:       c.PsuIndex,
 	}

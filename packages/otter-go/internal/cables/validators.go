@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
+	"github.com/usg-dcim/packages/otter-go/internal/auth"
 )
 
 // validateEndpoints refuses self-cables and verifies both ends exist
@@ -49,9 +50,10 @@ func validatePortInRange(assetName string, portCount *int32, port *string, end s
 }
 
 // validatePortNotInUse — refuses if (asset_id, port) is already
-// claimed by another cable. excludeID lets a PATCH skip its own row.
+// claimed by another cable. excludeID lets a PATCH skip its own row. A
+// cable at a site outside the caller's scope for capCode is not named.
 func (h *Handler) validatePortNotInUse(
-	ctx context.Context, assetID uuid.UUID, port *string, excludeID uuid.UUID, end string,
+	ctx context.Context, assetID uuid.UUID, port *string, excludeID uuid.UUID, end, capCode string,
 ) error {
 	if port == nil || *port == "" {
 		return nil
@@ -60,6 +62,10 @@ func (h *Handler) validatePortNotInUse(
 		AssetID: assetID, Port: port, ExcludeID: excludeID,
 	})
 	if err == nil {
+		p, _ := auth.From(ctx)
+		if auth.EnforceSiteScope(ctx, h.Q, p, row.SiteID, capCode) != nil {
+			return fmt.Errorf("%s-end port %s is already in use", end, *port)
+		}
 		label := ""
 		if row.Label != nil {
 			label = *row.Label

@@ -42,15 +42,22 @@ type Fabric = { id: string; slug: string; name: string };
 type Supernet = { id: string; prefix: string; name: string | null; fabric_id: string };
 type Subnet = { id: string; prefix: string; name: string | null; supernet_id: string };
 
-type Issue = { row: number; message: string };
+export type Issue = { row: number; message: string };
 type BulkRequest = { url: string; payload: Record<string, unknown>[] };
-type BulkResult = {
+export type BulkResult = {
   inserted: number;
   updated?: number;
   skipped?: number;
   failed: number;
   errors: { row?: number; error: string }[];
 };
+
+/** Row in the file, as a spreadsheet counts it: from 1, with the header first.
+ *  Data rows here, and the rows in the server's answer, count from 0. */
+export const fileRow = (index: number) => index + 2;
+
+export const bulkErrorText = (e: BulkResult['errors'][number]) =>
+  `${e.row !== undefined ? `row ${fileRow(e.row)}: ` : ''}${e.error}`;
 
 // ----------------------- Top-level page -----------------------
 
@@ -143,8 +150,7 @@ function ImportRunner({ config }: Readonly<{ config: ImportConfig }>) {
     const bodies: Record<string, unknown>[] = [];
     const issues: Issue[] = [];
     rows.forEach((r, idx) => {
-      const rowNum = idx + 2;  // +2: 1-indexed + skip header
-      const body = config.mapRow(r, rowNum, issues, config.ctx);
+      const body = config.mapRow(r, fileRow(idx), issues, config.ctx);
       if (body) bodies.push(body);
     });
     return { bodies, issues };
@@ -166,7 +172,8 @@ function ImportRunner({ config }: Readonly<{ config: ImportConfig }>) {
       const updated = r.data.updated ?? 0;
       const skipped = r.data.skipped ?? 0;
       const failed = r.data.failed;
-      toast.success(`Imported: ${inserted} inserted, ${updated} updated, ${skipped} skipped, ${failed} failed`);
+      const notify = failed > 0 ? toast.warning : toast.success;
+      notify(`Imported: ${inserted} inserted, ${updated} updated, ${skipped} skipped, ${failed} failed`);
     } catch (err: any) {
       toast.error(err?.message ?? 'import failed');
     } finally {
@@ -306,7 +313,7 @@ function ImportRunner({ config }: Readonly<{ config: ImportConfig }>) {
                 {
                   id: 'rowIdx', header: '#',
                   cell: (r: Record<string, string>) => (
-                    <Box variant="span" color="text-status-inactive">{Number(r._idx) + 1}</Box>
+                    <Box variant="span" color="text-status-inactive">{fileRow(Number(r._idx))}</Box>
                   ),
                 },
                 ...header.map((h) => ({
@@ -344,9 +351,7 @@ function ImportRunner({ config }: Readonly<{ config: ImportConfig }>) {
                   <Alert type="warning" header="Errors">
                     <ul style={{ marginTop: 4, paddingLeft: 20 }}>
                       {result.errors.slice(0, 12).map((e, idx) => (
-                        <li key={`err-${idx}`}>
-                          {e.row !== undefined ? `row ${e.row}: ` : ''}{e.error}
-                        </li>
+                        <li key={`err-${idx}`}>{bulkErrorText(e)}</li>
                       ))}
                       {result.errors.length > 12 && (
                         <li>…and {result.errors.length - 12} more</li>
@@ -370,6 +375,14 @@ const ASSET_KINDS = [
   'storage', 'chassis', 'blade', 'patch_panel', 'other',
 ];
 
+// The database enums asset_face, asset_mount, pdu_side and lifecycle_state.
+const ASSET_ENUMS = {
+  face: ['front', 'rear'],
+  mount: ['rack', 'vertical-left', 'vertical-right'],
+  pdu_side: ['A', 'B', 'C'],
+  lifecycle_state: ['planned', 'staged', 'active', 'maintenance', 'decommissioned', 'retired'],
+};
+
 const ASSET_REQUIRED = ['name', 'kind'] as const;
 const ASSET_SUPPORTED = [
   'name', 'kind', 'hostname', 'manufacturer', 'model', 'serial', 'firmware',
@@ -384,7 +397,7 @@ R01-sw1,switch,Cisco,Catalyst 9300,DEF456,r01-sw1.dc1.local,R01,3,1,2
 R01-pdu-A,pdu,APC,AP8941,GHI789,,R01,,,
 `;
 
-function mapAssetRow(
+export function mapAssetRow(
   r: Record<string, string>,
   rowNum: number,
   issues: Issue[],
@@ -398,6 +411,13 @@ function mapAssetRow(
   }
   if (!ASSET_KINDS.includes(kind)) {
     issues.push({ row: rowNum, message: `FATAL unknown kind "${kind}"` });
+    return null;
+  }
+  const invalid = Object.entries(ASSET_ENUMS).filter(([col, allowed]) => r[col] && !allowed.includes(r[col]));
+  if (invalid.length > 0) {
+    for (const [col, allowed] of invalid) {
+      issues.push({ row: rowNum, message: `FATAL ${col} "${r[col]}" is not one of: ${allowed.join(', ')}` });
+    }
     return null;
   }
   const body: Record<string, unknown> = {
@@ -467,7 +487,7 @@ function AssetsTab() {
     parentSelector: (
       <FormField
         label="Site"
-        description="All rows will be assigned to this site."
+        description="New assets are assigned to this site. A row whose manufacturer and serial match an existing asset updates that asset, which stays at its own site."
       >
         <Select
           placeholder="Pick a site"

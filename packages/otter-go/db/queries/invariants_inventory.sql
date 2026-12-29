@@ -6,7 +6,7 @@
 -- MUST sit outside the OR group — otherwise it only applies to the
 -- b-end branch and a PATCH that repeats its own (a-end, port) self-
 -- conflicts.
-SELECT id, label
+SELECT id, label, site_id
 FROM cables
 WHERE id != sqlc.arg(exclude_id)
   AND (
@@ -19,7 +19,7 @@ LIMIT 1;
 -- Placed assets in the rack on the requested face, excluding the
 -- asset being created/updated. Used by the asset POST/PATCH handlers
 -- to check u-grid collisions.
-SELECT id, name, rack_position_u, rack_units
+SELECT id, name, site_id, rack_position_u, rack_units
 FROM assets
 WHERE rack_id = sqlc.arg(rack_id)::uuid
   AND id != sqlc.arg(exclude_id)

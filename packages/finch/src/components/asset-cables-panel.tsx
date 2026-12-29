@@ -16,6 +16,7 @@ import {
 } from '@cloudscape-design/design-tokens';
 
 import { http } from '@/lib/http';
+import { getVisibleAssets } from '@/lib/visible-assets';
 
 type Cable = {
   id: string;
@@ -78,12 +79,7 @@ export function AssetCablesPanel({
 
   const remoteRes = useQuery({
     queryKey: ['asset-cables-remotes', remoteIds.sort().join(',')],
-    queryFn: async () => {
-      if (remoteIds.length === 0) return [] as RemoteAsset[];
-      return Promise.all(
-        remoteIds.map((id) => http.get<RemoteAsset>(`/inventory/assets/${id}`).then((r) => r.data)),
-      );
-    },
+    queryFn: () => getVisibleAssets<RemoteAsset>(remoteIds),
     enabled: remoteIds.length > 0,
   });
   const remoteById = useMemo(() => {
