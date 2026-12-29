@@ -321,6 +321,12 @@ const checks = {
     await page.goto(`${stub.console}/request`);
     const app = page.frameLocator('iframe');
     const reason = app.getByLabel('Why you need it');
+    await reason.waitFor();
+    // Focus in the frame asks who the user is. The session must not end before
+    // the answer, or the app says so before the click below.
+    const asked = page.waitForResponse((r) => new URL(r.url()).pathname.endsWith('/auth/me'));
+    await reason.focus();
+    await asked;
     await app.getByLabel('Organization').selectOption({ index: 0 });
     await reason.fill('Half a page of reasons');
     Object.assign(state, { gate: false, consoleRefresh: 'refused' });
