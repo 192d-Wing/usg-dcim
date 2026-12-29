@@ -15,7 +15,7 @@ import StatusIndicator, { type StatusIndicatorProps } from '@cloudscape-design/c
 import Table from '@cloudscape-design/components/table';
 import Tabs from '@cloudscape-design/components/tabs';
 
-import { http } from '@/lib/http';
+import { http, isAccessLost } from '@/lib/http';
 import { formatDate } from '@/lib/utils';
 import {
   driftStatus, isLeaseOnly, isSyncable,
@@ -42,7 +42,7 @@ export function ScopeDetail({ scopeId, server, caps, onBack }: {
   const [dialog, setDialog] = useState<'edit' | 'push' | 'delete' | 'restore' | null>(null);
   const close = () => setDialog(null);
 
-  if (scope.isLoadingError) return <LoadError what="the scope" error={scope.error} onRetry={() => scope.refetch()} />;
+  if (scope.isLoadingError || isAccessLost(scope.error)) return <LoadError what="the scope" error={scope.error} onRetry={() => scope.refetch()} />;
   const s = scope.data;
   if (!s) return <StatusIndicator type="loading">Loading scope…</StatusIndicator>;
   const deleted = s.deleted_at !== null;
@@ -221,7 +221,7 @@ function Reconcile({ scope, canSync }: { scope: DhcpScope; canSync: boolean }) {
   if (!linked) {
     return <Alert type="info">Link this scope to an IPAM subnet to check its reservations.</Alert>;
   }
-  if (report.isLoadingError) return <LoadError what="the IPAM check" error={report.error} onRetry={() => report.refetch()} />;
+  if (report.isLoadingError || isAccessLost(report.error)) return <LoadError what="the IPAM check" error={report.error} onRetry={() => report.refetch()} />;
   const entries = report.data?.entries ?? [];
   const syncable = entries.some(isSyncable);
   return (

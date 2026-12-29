@@ -109,3 +109,16 @@ http.interceptors.response.use(
     return Promise.reject(err);
   },
 );
+
+/**
+ * True when the API answered 403 or 404: the caller may no longer see the item,
+ * or it is gone, so data loaded earlier must not stay on screen. Any other
+ * failure (5xx, network, timeout) says nothing about the data.
+ */
+export function isAccessLost(error: unknown): boolean {
+  // The interceptor sets statusCode on the errors it rewrites; an axios error
+  // that it passes through only has response.status.
+  const e = error as { statusCode?: number; response?: { status?: number } } | null | undefined;
+  const status = e?.statusCode ?? e?.response?.status;
+  return status === 403 || status === 404;
+}

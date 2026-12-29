@@ -24,7 +24,7 @@ import SpaceBetween from '@cloudscape-design/components/space-between';
 import Spinner from '@cloudscape-design/components/spinner';
 import Table from '@cloudscape-design/components/table';
 
-import { http } from '@/lib/http';
+import { http, isAccessLost } from '@/lib/http';
 import { LoadError } from '@/components/dhcp/shared';
 import { hasCapability } from '@/lib/access-control-provider';
 
@@ -111,7 +111,7 @@ export function VrfShowPage() {
       </ContentLayout>
     );
   }
-  if (!vrfQ.data) {
+  if (!vrfQ.data || isAccessLost(vrfQ.error)) {
     return (
       <ContentLayout header={<Header variant="h1">VRF</Header>}>
         <Box color="text-status-error">Failed to load VRF.</Box>

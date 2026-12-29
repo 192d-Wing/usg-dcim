@@ -8,7 +8,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useList } from '@refinedev/core';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { http } from '@/lib/http';
+import { LoadError } from '@/components/dhcp/shared';
+import { http, isAccessLost } from '@/lib/http';
 import { useFabricScope } from '@/contexts/fabric-scope';
 import { toast } from 'sonner';
 
@@ -5095,6 +5096,11 @@ function CatalogZonesPanel({ fabricId, canWrite }: { fabricId: string; canWrite:
   if ((catalogQ.isLoading && !catalogQ.isFetched) || (fabricQ.isLoading && !fabricQ.isFetched)) {
     return <Spinner />;
   }
+
+  // Only when there is loaded data to hide: a user who may never read the
+  // fabric or the servers still gets the rest of the panel.
+  const lost = [catalogQ, fabricQ, serversQ].find((q) => q.isRefetchError && isAccessLost(q.error));
+  if (lost) return <LoadError what="the catalog zone" error={lost.error} onRetry={() => lost.refetch()} />;
 
   if (!catalog) {
     return (

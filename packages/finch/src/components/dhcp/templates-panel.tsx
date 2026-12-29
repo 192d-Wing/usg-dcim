@@ -14,7 +14,7 @@ import Select from '@cloudscape-design/components/select';
 import SpaceBetween from '@cloudscape-design/components/space-between';
 import Table from '@cloudscape-design/components/table';
 
-import { http } from '@/lib/http';
+import { http, isAccessLost } from '@/lib/http';
 import {
   changedFields, templateBody, templateToForm, validateTemplate,
   type DhcpScopeTemplate, type FormErrors, type IpFamily, type TemplateForm,
@@ -34,7 +34,7 @@ export function TemplatesPanel({ caps, fabrics, defaultFabricId }: {
   const [editing, setEditing] = useState<DhcpScopeTemplate | 'new' | null>(null);
   const [deleting, setDeleting] = useState<DhcpScopeTemplate | null>(null);
 
-  if (templates.isLoadingError) {
+  if (templates.isLoadingError || isAccessLost(templates.error)) {
     return <LoadError what="scope templates" error={templates.error} onRetry={() => templates.refetch()} />;
   }
   const items = templates.data ?? [];

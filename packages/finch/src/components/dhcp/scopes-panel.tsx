@@ -15,7 +15,7 @@ import Table from '@cloudscape-design/components/table';
 import TextFilter from '@cloudscape-design/components/text-filter';
 import Toggle from '@cloudscape-design/components/toggle';
 
-import { http } from '@/lib/http';
+import { http, isAccessLost } from '@/lib/http';
 import { driftStatus, type BulkResult, type DhcpScope, type DhcpServer, type DiffResult } from '@/lib/dhcp';
 import { BulkPushDialog, type BulkPushKind } from './push-dialogs';
 import { ScopeDetail } from './scope-detail';
@@ -55,7 +55,7 @@ export function ScopesPanel({ server, caps, onBack }: {
   if (scopeId) {
     return <ScopeDetail scopeId={scopeId} server={server} caps={caps} onBack={() => setScopeId(null)} />;
   }
-  if (scopes.isLoadingError) return <LoadError what="scopes" error={scopes.error} onRetry={() => scopes.refetch()} />;
+  if (scopes.isLoadingError || isAccessLost(scopes.error)) return <LoadError what="scopes" error={scopes.error} onRetry={() => scopes.refetch()} />;
 
   const all = scopes.data ?? [];
   const live = all.filter((s) => s.deleted_at === null);
