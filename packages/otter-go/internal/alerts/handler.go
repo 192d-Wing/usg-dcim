@@ -32,6 +32,7 @@ type Querier interface {
 	GetMaintenanceWindow(ctx context.Context, id uuid.UUID) (dbq.MaintenanceWindow, error)
 
 	// Mutations (PR 45)
+	GetAlert(ctx context.Context, id uuid.UUID) (dbq.Alert, error)
 	AckAlert(ctx context.Context, arg dbq.AckAlertParams) (dbq.Alert, error)
 	CreateAlertRule(ctx context.Context, arg dbq.CreateAlertRuleParams) (dbq.AlertRule, error)
 	UpdateAlertRule(ctx context.Context, arg dbq.UpdateAlertRuleParams) (dbq.AlertRule, error)

@@ -15,11 +15,14 @@ import (
 	"github.com/google/uuid"
 
 	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
+	"github.com/usg-dcim/packages/otter-go/internal/auth"
+	"github.com/usg-dcim/packages/otter-go/internal/httpx"
 )
 
 // validateUGridFit walks the rack's placed assets on the given face
 // (minus excludeID for PATCH) and refuses overflow or overlap. assetID
-// uuid.Nil signals a create (no row to exclude).
+// uuid.Nil signals a create (no row to exclude). Assets at sites outside
+// the caller's scope for capCode are not named.
 func (h *Handler) validateUGridFit(
 	ctx context.Context,
 	rackID uuid.UUID,
@@ -27,6 +30,7 @@ func (h *Handler) validateUGridFit(
 	positionU int32,
 	units int32,
 	face string,
+	capCode string,
 ) error {
 	if units < 1 {
 		units = 1
@@ -43,8 +47,10 @@ func (h *Handler) validateUGridFit(
 		RackID: rackID, ExcludeID: excludeID, Face: face,
 	})
 	if err != nil {
-		return fmt.Errorf("rack placement lookup failed: %w", err)
+		_, msg := httpx.Mapped(err)
+		return fmt.Errorf("rack placement lookup failed: %s", msg)
 	}
+	p, _ := auth.From(ctx)
 	var collisions []string
 	for _, o := range others {
 		if o.RackPositionU == nil {
@@ -57,7 +63,11 @@ func (h *Handler) validateUGridFit(
 		oTop := *o.RackPositionU + oUnits - 1
 		// Overlap iff requested top >= other start AND requested start <= other top.
 		if top >= *o.RackPositionU && positionU <= oTop {
-			collisions = append(collisions, fmt.Sprintf("%s (U%d, size=%d)", o.Name, *o.RackPositionU, oUnits))
+			name := o.Name
+			if auth.EnforceSiteScope(ctx, h.Q, p, o.SiteID, capCode) != nil {
+				name = "an asset at another site"
+			}
+			collisions = append(collisions, fmt.Sprintf("%s (U%d, size=%d)", name, *o.RackPositionU, oUnits))
 		}
 	}
 	if len(collisions) > 0 {

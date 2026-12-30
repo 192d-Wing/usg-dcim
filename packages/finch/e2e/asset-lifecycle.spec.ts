@@ -96,6 +96,7 @@ test('move the device to a new U position', async ({ page }) => {
   await page.getByRole('button', { name: `Move ${assetName}` }).click();
   const modal = page.getByRole('dialog');
   await expect(modal.getByText(`Move ${assetName}`)).toBeVisible();
+  await expect(modal.getByTestId('move-asset-site')).toContainText(FIXTURES.siteCode);
 
   await modal.getByLabel('Position U', { exact: true }).fill('5');
   await expect(modal.getByText('Will occupy U5–U6 on front.')).toBeVisible();

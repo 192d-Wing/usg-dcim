@@ -247,13 +247,18 @@ ORDER BY metric;
 -- ORDER BY role asc, address asc matches Python. host(address)
 -- strips the prefix length so finch gets the bare host string
 -- (same trick the search handler uses).
-SELECT id, subnet_id,
-       host(address) AS address,
-       role::text AS role, status::text AS status, source::text AS source,
-       dns_name, description, dhcp_lease_expires_at
-FROM ip_addresses
-WHERE asset_id = sqlc.arg(asset_id)::uuid
-ORDER BY role, address;
+-- scope_fabric_ids is the caller's ABAC fabric filter (NULL = no limit).
+-- The asset decides whether an address is shown; subnet_id is NULL when
+-- the subnet is in a fabric outside the filter.
+SELECT ip.id, s.id AS subnet_id,
+       host(ip.address) AS address,
+       ip.role::text AS role, ip.status::text AS status, ip.source::text AS source,
+       ip.dns_name, ip.description, ip.dhcp_lease_expires_at
+FROM ip_addresses ip
+LEFT JOIN subnets s ON s.id = ip.subnet_id
+  AND (sqlc.narg(scope_fabric_ids)::uuid[] IS NULL OR s.fabric_id = ANY(sqlc.narg(scope_fabric_ids)::uuid[]))
+WHERE ip.asset_id = sqlc.arg(asset_id)::uuid
+ORDER BY ip.role, ip.address;
 
 -- name: ListRecentAssetAlerts :many
 -- 10 most-recent alerts on the asset, ordered by last_seen_at desc.

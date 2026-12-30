@@ -77,9 +77,11 @@ func (f *fakeMutQ) ListSiteIDsForExpansion(_ context.Context, _ dbq.ListSiteIDsF
 	return nil, nil
 }
 
-func mountMut(f *fakeMutQ) http.Handler {
+func mountMut(f *fakeMutQ) http.Handler { return mountQ(f) }
+
+func mountQ(q Querier) http.Handler {
 	r := chi.NewRouter()
-	(&Handler{Q: f}).Mount(r)
+	(&Handler{Q: q}).Mount(r)
 	return r
 }
 

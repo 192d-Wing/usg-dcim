@@ -18,6 +18,7 @@ import Table from '@cloudscape-design/components/table';
 import { colorBorderDividerDefault } from '@cloudscape-design/design-tokens';
 
 import { http } from '@/lib/http';
+import { getVisibleAssets } from '@/lib/visible-assets';
 import { hasCapability } from '@/lib/access-control-provider';
 
 type Cable = {
@@ -101,13 +102,7 @@ export function CablePanel({ rackId, siteId, rackAssets }: Props) {
 
   const remoteRes = useQuery({
     queryKey: ['cable-remote-endpoints', otherEndIds.sort().join(',')],
-    queryFn: async () => {
-      if (otherEndIds.length === 0) return [] as Asset[];
-      const results = await Promise.all(
-        otherEndIds.map((id) => http.get<Asset>(`/inventory/assets/${id}`).then((r) => r.data)),
-      );
-      return results;
-    },
+    queryFn: () => getVisibleAssets<Asset>(otherEndIds),
     enabled: otherEndIds.length > 0,
   });
 

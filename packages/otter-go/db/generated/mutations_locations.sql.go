@@ -334,16 +334,17 @@ func (q *Queries) GetBuilding(ctx context.Context, id uuid.UUID) (Building, erro
 }
 
 const getRackAssetsForShrinkCheck = `-- name: GetRackAssetsForShrinkCheck :many
-SELECT name, rack_position_u, rack_units
+SELECT name, site_id, rack_position_u, rack_units
 FROM assets
 WHERE rack_id = $1::uuid
   AND rack_position_u IS NOT NULL
 `
 
 type GetRackAssetsForShrinkCheckRow struct {
-	Name          string `json:"name"`
-	RackPositionU *int32 `json:"rack_position_u"`
-	RackUnits     *int32 `json:"rack_units"`
+	Name          string    `json:"name"`
+	SiteID        uuid.UUID `json:"site_id"`
+	RackPositionU *int32    `json:"rack_position_u"`
+	RackUnits     *int32    `json:"rack_units"`
 }
 
 // Used by the rack PATCH handler to refuse shrinking u_height below
@@ -357,7 +358,12 @@ func (q *Queries) GetRackAssetsForShrinkCheck(ctx context.Context, rackID uuid.U
 	var items []GetRackAssetsForShrinkCheckRow
 	for rows.Next() {
 		var i GetRackAssetsForShrinkCheckRow
-		if err := rows.Scan(&i.Name, &i.RackPositionU, &i.RackUnits); err != nil {
+		if err := rows.Scan(
+			&i.Name,
+			&i.SiteID,
+			&i.RackPositionU,
+			&i.RackUnits,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

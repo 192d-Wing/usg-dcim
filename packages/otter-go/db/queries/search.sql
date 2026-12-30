@@ -62,11 +62,14 @@ LIMIT sqlc.arg(result_limit);
 -- name: SearchSubnetsByIDs :many
 -- Bulk fetch for the IP-search enrichment. Projects the columns the
 -- response shape exposes (subnet_id, subnet_prefix, plus the FK keys
--- the handler walks to fetch vrf+fabric in the same fan-out).
+-- the handler walks to fetch vrf+fabric in the same fan-out). An address
+-- can be found through its asset alone, so subnets in a fabric outside
+-- scope_fabric_ids are left out, and their VRF and fabric with them.
 SELECT id, fabric_id, vrf_id,
        (host(prefix) || '/' || masklen(prefix))::text AS prefix
 FROM subnets
-WHERE id = ANY($1::uuid[]);
+WHERE id = ANY(sqlc.arg(ids)::uuid[])
+  AND (sqlc.narg(scope_fabric_ids)::uuid[] IS NULL OR fabric_id = ANY(sqlc.narg(scope_fabric_ids)::uuid[]));
 
 -- name: SearchVrfsByIDs :many
 SELECT id, name FROM vrfs WHERE id = ANY($1::uuid[]);

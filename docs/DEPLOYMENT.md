@@ -303,6 +303,7 @@ See `deploy/helm/dcim/values.yaml` for the full surface.
 |---|---|
 | 0.7.0; **newer images also affect older charts** | [Only `lir` serves the LIR API](#upgrading-to-chart-070-only-lir-serves-the-lir-api) |
 | Images newer than 0.7.0's first ones, only with the database role `dcim_lir` | Run [`lir-role.sql`](#restricted-database-roles) again before the new images; without that, the LIR app cannot list the blocks a pool can use |
+| Images newer than 0.7.0's first ones | [Racks and assets must be at the same site; acknowledging alerts works](#upgrading-racks-and-assets-must-be-at-the-same-site) |
 | 0.6.1, and later images for 0.6.0 | [Limited users see only their organizations and cannot change pools](#upgrading-to-chart-061-limited-users-see-only-their-organizations) |
 | 0.6.1, and later images for 0.6.0 | [Role assignments need a valid target](#upgrading-role-assignments-need-a-valid-target) |
 | 0.6.0 | [LIR has its own service and web app](#upgrading-to-chart-060-lir-has-its-own-service-and-web-app) |
@@ -1271,6 +1272,130 @@ ORDER BY u.email, r.name;
 To correct one, remove the assignment and create it again with the right target. Also
 check that every assignment without any limit is meant to be unlimited. On the Admin
 page these show "no scope (role default)". There is no schema change.
+
+### Upgrading: racks and assets must be at the same site
+
+**Some requests that used to work are now refused.** This comes with the images; there
+is no schema change, and no data is changed.
+
+Deploy `finch` and `otter-go` together. With an older `otter-go`, the new Move dialog
+lists no racks. An older `finch` shows assets that are hidden from the user on a rack
+page without a name. Reload pages that were open during the upgrade.
+
+#### Alerts: update `magpie` with `otter-go`, or before it
+
+Acknowledging an alert used to fail with an error for everyone. It works now, and
+`magpie` keeps an acknowledged alert open until its cause is gone. An older `magpie`
+does not know acknowledged alerts: it raises the same alert again and never resolves
+the acknowledged one. A normal `helm upgrade` updates both. Do not acknowledge alerts
+until the new `magpie` runs:
+
+```bash
+kubectl -n dcim rollout status deploy/dcim-magpie
+```
+
+- **First check after the upgrade:** "collector down" alerts used to stay open after
+  the collector came back. `magpie` now resolves them, also the old ones, and queues one
+  "resolve" notification for each. That can be many at once. Channels with
+  `notify_on_resolve` off do not send them. Alerts of a collector that was
+  decommissioned or disabled while it was silent stay open.
+- Only a firing alert can be acknowledged. If it is already acknowledged or resolved,
+  the answer is 409.
+- An acknowledgement can have a `note` of up to 1000 characters. It is kept in the
+  audit log only. A longer one gets 400.
+- Dashboards count firing alerts only. Acknowledging one lowers these counts, and a
+  site can leave "sites at risk" while the fault is still there.
+
+#### Racks, rows and parent assets at another site
+
+These are now refused with 400, for example `rack not found at this site`, for all
+users:
+
+- creating a rack in a row of another site;
+- creating an asset in a rack, or under a parent asset, of another site;
+- moving an asset to a rack of another site. The Move dialog now offers only racks of
+  the asset's own site.
+
+Older versions accepted these links, so such records can exist. They stay as they are and can
+still be edited. This lists them. It only reads:
+
+```sql
+SELECT x.finding, x.id, x.name, s.code AS own_site, o.code AS other_site
+FROM (
+  SELECT 'asset in a rack of another site' AS finding, a.id, a.name, a.site_id,
+         r.site_id AS other_site_id
+  FROM assets a JOIN racks r ON r.id = a.rack_id
+  UNION ALL
+  SELECT 'asset under a parent of another site', a.id, a.name, a.site_id, p.site_id
+  FROM assets a JOIN assets p ON p.id = a.parent_asset_id
+  UNION ALL
+  SELECT 'rack in a row of another site', r.id, r.name, r.site_id, b.site_id
+  FROM racks r
+  JOIN rows w ON w.id = r.row_id
+  JOIN rooms m ON m.id = w.room_id
+  JOIN buildings b ON b.id = m.building_id
+) x
+JOIN sites s ON s.id = x.site_id
+JOIN sites o ON o.id = x.other_site_id
+WHERE x.site_id <> x.other_site_id
+ORDER BY x.finding, own_site, x.name;
+```
+
+No rows means there is nothing to correct. Otherwise find out where the item really is:
+
+- **Asset in a rack of another site, and `own_site` is right:** move it to a rack of
+  that site, or take it out of the rack with `PATCH /api/v1/inventory/assets/{id}` and
+  `{"rack_id": null}`.
+- **Asset whose `own_site` is wrong:** the site of an asset cannot be changed. Delete
+  the asset and create it again at the right site. Deleting also deletes its alerts and
+  releases its IP addresses. It is refused with 409 while the asset has child assets,
+  cables or telemetry.
+- **Asset under a parent of another site:** the parent cannot be changed either. Delete
+  the asset and create it again.
+- **Rack in a row of another site:** the site and row of a rack cannot be changed.
+  Create a new rack in the right row, move the assets there, and delete the old rack.
+
+The server does not check whether the rack units are free when an asset is moved, only
+when a single asset is created. The Move dialog checks this itself; API clients must do
+the same.
+
+#### Users limited to sites
+
+- **Cables:** creating a cable, or changing an end or a port, needs both ends in the
+  user's scope. Deleting one needs the cable's site in scope.
+- **Alerts:** they can acknowledge only alerts of their sites. An alert without a site
+  needs the capability without a scope.
+- **Search and asset pages:** an IP address of an asset in scope is still shown. Its
+  subnet, VRF and fabric are shown only if the user's scope also covers the fabric.
+- **Rack pages:** an asset of another site in the rack shows only as a taken place. The
+  power chain leaves out PDUs of other sites. The sums for the rack still count
+  everything in it.
+
+#### API clients: new fields and refusals
+
+- `PATCH /api/v1/inventory/cables/{id}` answers 409 if someone else changed or deleted
+  the cable at the same moment. Load it again and repeat the change.
+- `GET /api/v1/dashboards/racks/{id}` has new fields: `site_id` and `restricted` for
+  each asset, and `restricted` for each power connection. For users limited to sites,
+  an asset of another site has `restricted: true`. Then only `id`, `rack_position_u`,
+  `rack_units`, `face` and `mount` are filled. All other fields are null, also `name`,
+  `kind`, `lifecycle_state` and `open_alerts`, which were never null before. In a
+  restricted power connection only `pdu_id` and `psu_index` are filled.
+- `subnet_id` in `GET /api/v1/dashboards/assets/{id}` can be null. The addresses there
+  are now sorted by role and then by number, not as text.
+- `POST /api/v1/inventory/assets/bulk` has new messages for refused rows, without
+  database details. The other rows are still saved. Scripts must not depend on the old
+  texts:
+  - A wrong `kind`, `face`, `mount`, `pdu_side` or `lifecycle_state` gives the list of
+    allowed values. Upper and lower case matter.
+  - If manufacturer and serial match an asset at another site, the row is refused when
+    that site is outside the user's scope, or when the row names a different rack.
+    Otherwise the asset is updated, and stays at its site and in its place.
+
+#### Going back to older images
+
+Older images remove the checks again, and acknowledging fails again. Alerts that are
+acknowledged at that time stay open, and are raised again if the cause is still there.
 
 ### Cilium BGP exposure (optional)
 

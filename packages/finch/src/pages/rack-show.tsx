@@ -29,6 +29,9 @@ import Table from '@cloudscape-design/components/table';
 
 import { http, isAccessLost } from '@/lib/http';
 import { LoadError } from '@/components/dhcp/shared';
+import {
+  RESTRICTED_LABEL, rackAssetLabel, type RackPlace, type RestrictedAsset,
+} from '@/lib/rack-assets';
 import { hasCapability } from '@/lib/access-control-provider';
 import { RackVisualization } from '@/components/rack-visualization';
 import { RackHeightPicker } from '@/components/rack-height-picker';
@@ -39,25 +42,25 @@ import { MoveAssetDialog } from '@/components/move-asset-dialog';
 import { CablePanel } from '@/components/cable-panel';
 import { ForecastPanel } from '@/components/forecast-panel';
 
-type RackDetail = {
+type RackAsset = RackPlace & {
+  restricted?: false;
+  site_id: string; name: string; hostname: string | null; kind: string;
+  manufacturer: string | null; model: string | null; serial: string | null;
+  pdu_side?: 'A' | 'B' | 'C' | null;
+  psu_count?: number | null;
+  port_count?: number | null;
+  redundancy?: 'redundant' | 'single' | 'unpowered' | 'n/a';
+  lifecycle_state: string; open_alerts: number;
+};
+
+export type RackDetail = {
   rack: {
     id: string; site_id: string; row_id: string; name: string; code: string;
     u_height: number; max_kw: number | null; serial: string | null;
   };
   capacity: Capacity;
   power_chain: { per_asset: Record<string, PerAsset>; pdus: PduSummary[] };
-  assets: Array<{
-    id: string; name: string; hostname: string | null; kind: string;
-    manufacturer: string | null; model: string | null; serial: string | null;
-    rack_position_u: number | null; rack_units: number;
-    face?: 'front' | 'rear';
-    mount?: 'rack' | 'vertical-left' | 'vertical-right';
-    pdu_side?: 'A' | 'B' | 'C' | null;
-    psu_count?: number | null;
-    port_count?: number | null;
-    redundancy?: 'redundant' | 'single' | 'unpowered' | 'n/a';
-    lifecycle_state: string; open_alerts: number;
-  }>;
+  assets: (RackAsset | RestrictedAsset)[];
 };
 
 export function RackShowPage() {
@@ -68,7 +71,7 @@ export function RackShowPage() {
   const [editOpen, setEditOpen] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
-  const [moving, setMoving] = useState<RackDetail['assets'][number] | null>(null);
+  const [moving, setMoving] = useState<RackAsset | null>(null);
   const canWrite = hasCapability('inventory:racks:update');
   const canDelete = hasCapability('inventory:racks:delete');
 
@@ -96,6 +99,7 @@ export function RackShowPage() {
 
   const r = detail.data.rack;
   const assets = detail.data.assets ?? [];
+  const visible = assets.filter((a) => !a.restricted);
   const occupied = new Set<number>();
   for (const a of assets) {
     if (a.rack_position_u && a.rack_position_u >= 1) {
@@ -148,7 +152,7 @@ export function RackShowPage() {
         <ForecastPanel rackId={id} />
 
         <Container header={<Header variant="h2">Layout</Header>}>
-          <RackVisualization rackId={id} uHeight={r.u_height} assets={assets as any} mode={mode} />
+          <RackVisualization rackId={id} uHeight={r.u_height} assets={assets} mode={mode} />
         </Container>
 
         {detail.data.power_chain && (
@@ -156,7 +160,7 @@ export function RackShowPage() {
             rackId={id}
             pdus={detail.data.power_chain.pdus}
             perAsset={detail.data.power_chain.per_asset}
-            assets={assets.map((a) => ({
+            assets={visible.map((a) => ({
               id: a.id, name: a.name, kind: a.kind,
               pdu_side: a.pdu_side, psu_count: a.psu_count,
               redundancy: a.redundancy,
@@ -167,7 +171,7 @@ export function RackShowPage() {
         <CablePanel
           rackId={id}
           siteId={r.site_id}
-          rackAssets={assets.map((a) => ({
+          rackAssets={visible.map((a) => ({
             id: a.id, name: a.name, kind: a.kind,
             port_count: a.port_count ?? null,
           }))}
@@ -178,42 +182,44 @@ export function RackShowPage() {
           header={<Header variant="h2" counter={`(${assets.length})`}>Devices</Header>}
           items={assets}
           trackBy="id"
-          onRowClick={({ detail }) => nav(`/assets/${detail.item.id}`)}
+          onRowClick={({ detail }) => { if (!detail.item.restricted) nav(`/assets/${detail.item.id}`); }}
           columnDefinitions={[
             {
               id: 'u', header: 'U',
               cell: (a) => <span style={{ fontVariantNumeric: 'tabular-nums' }}>{a.rack_position_u ?? '—'}</span>,
               width: 60,
             },
-            { id: 'name', header: 'Name', cell: (a) => <span style={{ fontWeight: 500 }}>{a.name}</span> },
+            { id: 'name', header: 'Name', cell: (a) => a.restricted
+              ? <Box variant="span" color="text-status-inactive">{RESTRICTED_LABEL}</Box>
+              : <span style={{ fontWeight: 500 }}>{a.name}</span> },
             {
               id: 'host', header: 'Hostname',
-              cell: (a) => <Box variant="span" color="text-status-inactive">{a.hostname ?? '—'}</Box>,
+              cell: (a) => <Box variant="span" color="text-status-inactive">{a.restricted ? '—' : a.hostname ?? '—'}</Box>,
             },
-            { id: 'kind', header: 'Kind', cell: (a) => <Badge>{a.kind}</Badge>, width: 100 },
-            { id: 'mfr', header: 'Manufacturer', cell: (a) => a.manufacturer ?? '—' },
-            { id: 'model', header: 'Model', cell: (a) => a.model ?? '—' },
+            { id: 'kind', header: 'Kind', cell: (a) => a.restricted ? '—' : <Badge>{a.kind}</Badge>, width: 100 },
+            { id: 'mfr', header: 'Manufacturer', cell: (a) => a.restricted ? '—' : a.manufacturer ?? '—' },
+            { id: 'model', header: 'Model', cell: (a) => a.restricted ? '—' : a.model ?? '—' },
             {
               id: 'serial', header: 'Serial',
-              cell: (a) => <span style={{ fontFamily: 'ui-monospace, monospace', fontSize: 12 }}>{a.serial ?? '—'}</span>,
+              cell: (a) => <span style={{ fontFamily: 'ui-monospace, monospace', fontSize: 12 }}>{a.restricted ? '—' : a.serial ?? '—'}</span>,
             },
             {
               id: 'alerts', header: 'Alerts',
-              cell: (a) => a.open_alerts > 0
+              cell: (a) => a.restricted ? '—' : a.open_alerts > 0
                 ? <Badge color="red">{String(a.open_alerts)}</Badge>
                 : <Box variant="span" color="text-status-inactive">0</Box>,
               width: 90,
             },
             {
               id: 'state', header: 'State',
-              cell: (a) => a.lifecycle_state === 'active'
+              cell: (a) => a.restricted ? '—' : a.lifecycle_state === 'active'
                 ? <StatusIndicator type="success">{a.lifecycle_state}</StatusIndicator>
                 : <StatusIndicator type="warning">{a.lifecycle_state}</StatusIndicator>,
               width: 120,
             },
             ...(canWrite ? [{
               id: 'actions', header: '',
-              cell: (a: RackDetail['assets'][number]) => (
+              cell: (a: RackDetail['assets'][number]) => a.restricted ? null : (
                 <Button
                   iconName="copy"
                   variant="inline-icon"
@@ -231,7 +237,8 @@ export function RackShowPage() {
           asset={moving ? {
             id: moving.id,
             name: moving.name,
-            site_id: r.site_id,
+            // Not r.site_id: old data can hold an asset of another site.
+            site_id: moving.site_id,
             rack_id: r.id,
             rack_position_u: moving.rack_position_u,
             rack_units: moving.rack_units,
@@ -239,7 +246,7 @@ export function RackShowPage() {
           } : null}
           open={moving !== null}
           onOpenChange={(o) => { if (!o) setMoving(null); }}
-          onMoved={() => qc.invalidateQueries({ queryKey: ['rack-detail', id] })}
+          onMoved={() => qc.invalidateQueries({ queryKey: ['rack-detail'] })}
         />
 
         {canWrite && (
@@ -410,7 +417,7 @@ function EditRackForm({
               <ul style={{ marginTop: 4, paddingLeft: 20 }}>
                 {orphans.slice(0, 5).map((a) => (
                   <li key={a.id}>
-                    {a.name} (U{a.rack_position_u}{(a.rack_units || 1) > 1 ? `–U${(a.rack_position_u || 0) + (a.rack_units || 1) - 1}` : ''})
+                    {rackAssetLabel(a)} (U{a.rack_position_u}{(a.rack_units || 1) > 1 ? `–U${(a.rack_position_u || 0) + (a.rack_units || 1) - 1}` : ''})
                   </li>
                 ))}
                 {orphans.length > 5 && <li>…and {orphans.length - 5} more</li>}

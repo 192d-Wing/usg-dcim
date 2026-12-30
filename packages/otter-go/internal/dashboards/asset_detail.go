@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
+	"github.com/usg-dcim/packages/otter-go/internal/auth"
 	"github.com/usg-dcim/packages/otter-go/internal/httpx"
 )
 
@@ -18,7 +19,7 @@ import (
 type AssetDetailQuerier interface {
 	GetAsset(ctx context.Context, id uuid.UUID) (dbq.Asset, error)
 	ListAssetTelemetrySources(ctx context.Context, assetID uuid.UUID) ([]dbq.ListAssetTelemetrySourcesRow, error)
-	ListAssetIPAddresses(ctx context.Context, assetID uuid.UUID) ([]dbq.ListAssetIPAddressesRow, error)
+	ListAssetIPAddresses(ctx context.Context, arg dbq.ListAssetIPAddressesParams) ([]dbq.ListAssetIPAddressesRow, error)
 	ListRecentAssetAlerts(ctx context.Context, assetID uuid.UUID) ([]dbq.ListRecentAssetAlertsRow, error)
 }
 
@@ -72,7 +73,7 @@ type telemetrySource struct {
 
 type ipAddressRow struct {
 	ID                 string  `json:"id"`
-	SubnetID           string  `json:"subnet_id"`
+	SubnetID           *string `json:"subnet_id"` // null when its fabric is outside the caller's scope
 	Address            string  `json:"address"`
 	Role               string  `json:"role"`
 	Status             string  `json:"status"`
@@ -123,7 +124,9 @@ func (h *Handler) assetDetail(w http.ResponseWriter, r *http.Request) {
 		mapErr(w, err)
 		return
 	}
-	ips, err := q.ListAssetIPAddresses(ctx, id)
+	p, _ := auth.From(ctx)
+	fabricIDs, _ := auth.ScopedFabricFilter(p, capDashboardsRead)
+	ips, err := q.ListAssetIPAddresses(ctx, dbq.ListAssetIPAddressesParams{AssetID: id, ScopeFabricIds: fabricIDs})
 	if err != nil {
 		mapErr(w, err)
 		return
@@ -200,9 +203,14 @@ func buildTelemetrySources(rows []dbq.ListAssetTelemetrySourcesRow) []telemetryS
 func buildIPAddressRows(rows []dbq.ListAssetIPAddressesRow) []ipAddressRow {
 	out := make([]ipAddressRow, 0, len(rows))
 	for _, r := range rows {
+		var subnetID *string
+		if r.SubnetID != nil {
+			s := r.SubnetID.String()
+			subnetID = &s
+		}
 		out = append(out, ipAddressRow{
 			ID:                 r.ID.String(),
-			SubnetID:           r.SubnetID.String(),
+			SubnetID:           subnetID,
 			Address:            r.Address,
 			Role:               r.Role,
 			Status:             r.Status,

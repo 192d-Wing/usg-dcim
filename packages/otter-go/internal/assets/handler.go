@@ -51,6 +51,7 @@ type Querier interface {
 	DeleteAsset(ctx context.Context, id uuid.UUID) (int64, error)
 
 	// Placement invariants (PR 51)
+	GetAssetSiteID(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
 	GetRack(ctx context.Context, id uuid.UUID) (dbq.Rack, error)
 	ListRackAssetsForPlacement(ctx context.Context, arg dbq.ListRackAssetsForPlacementParams) ([]dbq.ListRackAssetsForPlacementRow, error)
 

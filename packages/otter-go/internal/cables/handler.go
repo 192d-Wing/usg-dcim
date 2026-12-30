@@ -46,9 +46,9 @@ func (h *Handler) Mount(r chi.Router) {
 	// why ScopedSiteFilter alone doesn't keep cap-less principals out.
 	r.With(auth.RequireCapability(capCablesRead)).Get("/cables", h.list)
 	r.With(auth.RequireCapability(capCablesRead)).Get(cableByID, h.get)
-	r.With(auth.RequireCapability("inventory:cables:create")).Post("/cables", h.create)
-	r.With(auth.RequireCapability("inventory:cables:update")).Patch(cableByID, h.update)
-	r.With(auth.RequireCapability("inventory:cables:delete")).Delete(cableByID, h.delete)
+	r.With(auth.RequireCapability(capCablesCreate)).Post("/cables", h.create)
+	r.With(auth.RequireCapability(capCablesUpdate)).Patch(cableByID, h.update)
+	r.With(auth.RequireCapability(capCablesDelete)).Delete(cableByID, h.delete)
 }
 
 const (

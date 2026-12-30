@@ -24,7 +24,7 @@ import { http } from '@/lib/http';
 import { formatDate } from '@/lib/utils';
 
 type Alert = {
-  id: string; site_id: string; severity: string; state: string;
+  id: string; site_id: string | null; severity: string; state: string;
   summary: string; first_seen_at: string;
 };
 
@@ -43,6 +43,14 @@ function sevType(s: string): StatusIndicatorProps.Type {
   if (s === 'minor' || s === 'warning') return 'warning';
   if (s === 'info') return 'info';
   return 'success';
+}
+
+/** Toast text for a bulk ack that failed in part, with each different reason
+ *  of the server once. */
+export function ackFailureText(results: PromiseSettledResult<unknown>[]): string {
+  const rejected = results.filter((r) => r.status === 'rejected');
+  const reasons = [...new Set(rejected.map((r) => r.reason?.message || 'request failed'))];
+  return `Acknowledged ${results.length - rejected.length}, ${rejected.length} failed: ${reasons.join('; ')}`;
 }
 
 export function AlertsPage() {
@@ -69,10 +77,8 @@ export function AlertsPage() {
     const results = await Promise.allSettled(
       selected.map((a) => http.post(`/alerts/${a.id}/ack`, { note: null })),
     );
-    const ok = results.filter((r) => r.status === 'fulfilled').length;
-    const failed = results.length - ok;
-    if (failed === 0) toast.success(`Acknowledged ${ok}`);
-    else toast.error(`Acknowledged ${ok}, ${failed} failed`);
+    if (results.every((r) => r.status === 'fulfilled')) toast.success(`Acknowledged ${results.length}`);
+    else toast.error(ackFailureText(results));
     setSelected([]);
     setAcking(false);
     tableQuery.refetch();
@@ -160,7 +166,7 @@ export function AlertsPage() {
             header: 'Site',
             cell: (a) => (
               <span style={{ fontFamily: 'ui-monospace, monospace', fontSize: 12 }}>
-                {a.site_id.slice(0, 8)}…
+                {a.site_id ? `${a.site_id.slice(0, 8)}…` : '—'}
               </span>
             ),
             width: 140,

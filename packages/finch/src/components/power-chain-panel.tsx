@@ -45,11 +45,14 @@ export type PduSummary = {
 
 export type PerAsset = {
   sides_covered: string[];
-  connections: {
-    pdu_id: string; pdu_name: string; pdu_side: string | null;
+  connections: ({ pdu_id: string; psu_index: number } & ({
+    restricted?: false;
+    pdu_name: string; pdu_side: string | null;
     outlet_id: string; outlet_position: number; outlet_label: string | null;
-    psu_index: number;
-  }[];
+  } | {
+    /** The PDU is at a site the user may not see. */
+    restricted: true;
+  }))[];
   redundancy: 'redundant' | 'single' | 'unpowered' | 'n/a';
 };
 
@@ -232,7 +235,9 @@ function FeedsCell({
     <SpaceBetween size="xxs" direction="horizontal">
       {[...chain.connections]
         .sort((a, b) => a.psu_index - b.psu_index)
-        .map((c) => (
+        .map((c, i) => (c.restricted ? (
+          <Badge key={`restricted-${i}`} color="grey">PSU{c.psu_index} → PDU at another site</Badge>
+        ) : (
           <SpaceBetween key={c.outlet_id} size="xxs" direction="horizontal">
             <Badge color={sideBadgeColor(c.pdu_side)}>
               PSU{c.psu_index} → {c.pdu_name} · U{String(c.outlet_label ?? c.outlet_position).padStart(2, '0')}
@@ -246,7 +251,7 @@ function FeedsCell({
               />
             )}
           </SpaceBetween>
-        ))}
+        )))}
     </SpaceBetween>
   );
 }
