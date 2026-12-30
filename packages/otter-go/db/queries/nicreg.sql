@@ -54,6 +54,16 @@ SET status = 'submitted', submitted_at = NOW(), updated_at = NOW()
 WHERE id = $1 AND status = 'draft'
 RETURNING *;
 
+-- name: GetNicRegistrationSubmitter :one
+-- Whether it is known who submitted the form after its creation, and whether
+-- it was this user. Only the audit row that is written together with the
+-- submission says so; the form names its creator.
+SELECT count(actor_user_id) > 0 AS known,
+       COALESCE(bool_or(actor_user_id = sqlc.arg(user_id)::uuid), false)::bool AS is_user
+FROM audit_log
+WHERE target_type = 'nic_registration' AND target_id = sqlc.arg(id)::uuid::text
+  AND action = 'nicreg.submit';
+
 -- name: CancelNicRegistration :one
 -- Atomic cancel of a not-yet-decided row (draft or submitted). decided_* stay
 -- NULL — the cancelled status carries the audit signal, and

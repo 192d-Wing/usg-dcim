@@ -15,23 +15,36 @@ import (
 	"github.com/usg-dcim/packages/otter-go/internal/httpx"
 )
 
+const (
+	capSitesCreate = "inventory:sites:create"
+	capSitesUpdate = "inventory:sites:update"
+
+	// Who a site belongs to decides who can see it.
+	msgOwnerNeeds = "setting organization_id needs "
+)
+
 type createReq struct {
-	RegionID       uuid.UUID  `json:"region_id"`
-	Name           string     `json:"name"`
-	Code           string     `json:"code"`
-	Address        *string    `json:"address"`
-	Latitude       *string    `json:"latitude"`
-	Longitude      *string    `json:"longitude"`
-	Timezone       *string    `json:"timezone"`
-	Majcom         *string    `json:"majcom"`
-	OrganizationID *uuid.UUID `json:"organization_id"`
-	MissionOwner   *string    `json:"mission_owner"`
-	Enclave        *string    `json:"enclave"`
-	Classification *string    `json:"classification"`
-	LifecycleState string     `json:"lifecycle_state"`
+	RegionID       uuid.UUID       `json:"region_id"`
+	Name           string          `json:"name"`
+	Code           string          `json:"code"`
+	Address        *string         `json:"address"`
+	Latitude       *string         `json:"latitude"`
+	Longitude      *string         `json:"longitude"`
+	Timezone       *string         `json:"timezone"`
+	Majcom         *string         `json:"majcom"`
+	OrganizationID *uuid.UUID      `json:"organization_id"`
+	MissionOwner   *string         `json:"mission_owner"`
+	Enclave        *string         `json:"enclave"`
+	Classification *string         `json:"classification"`
+	LifecycleState string          `json:"lifecycle_state"`
 	MetadataJson   json.RawMessage `json:"metadata_json"`
 }
 
+// create adds a site. A limited caller does so in its own regions and
+// without an organization.
+//
+// COMPLIANCE MAPPING:
+// - NIST 800-53: AC-3 (Access Enforcement) — region in scope; the owner needs an unlimited grant
 func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 	var req createReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Name == "" || req.Code == "" || req.RegionID == uuid.Nil {
@@ -42,12 +55,20 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 	// tagging the site with. Nil/empty values are gated to global per the
 	// "unlabeled = needs global scope" policy in auth.EnforceEnclave.
 	p, _ := auth.From(r.Context())
-	if err := auth.EnforceEnclave(p, req.Enclave, "inventory:sites:create"); err != nil {
+	if err := auth.EnforceEnclave(p, req.Enclave, capSitesCreate); err != nil {
 		httpx.Error(w, http.StatusForbidden, err.Error())
 		return
 	}
-	if err := auth.EnforceClassification(p, req.Classification, "inventory:sites:create"); err != nil {
+	if err := auth.EnforceClassification(p, req.Classification, capSitesCreate); err != nil {
 		httpx.Error(w, http.StatusForbidden, err.Error())
+		return
+	}
+	if s := auth.FindScope(p, capSitesCreate); s != nil && !s.RegionMatches(req.RegionID) {
+		httpx.Error(w, http.StatusForbidden, auth.ErrOutsideScope.Error())
+		return
+	}
+	if req.OrganizationID != nil && !auth.HoldsGlobally(p, capSitesCreate) {
+		httpx.Error(w, http.StatusForbidden, msgOwnerNeeds+capSitesCreate+" without a scope limit")
 		return
 	}
 	if req.LifecycleState == "" {
@@ -58,7 +79,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 		Address: req.Address, Latitude: req.Latitude, Longitude: req.Longitude,
 		Timezone: req.Timezone, Majcom: req.Majcom,
 		OrganizationID: req.OrganizationID,
-		MissionOwner: req.MissionOwner, Enclave: req.Enclave, Classification: req.Classification,
+		MissionOwner:   req.MissionOwner, Enclave: req.Enclave, Classification: req.Classification,
 		LifecycleState: req.LifecycleState, MetadataJson: req.MetadataJson,
 	})
 	if err != nil {
@@ -143,6 +164,29 @@ func (u *updateReq) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+func updateErr(w http.ResponseWriter, err error) {
+	if errors.Is(err, pgx.ErrNoRows) {
+		httpx.Error(w, http.StatusNotFound, "site not found")
+		return
+	}
+	status, msg := httpx.Mapped(err)
+	httpx.Error(w, status, msg)
+}
+
+// deref returns the ID, or uuid.Nil for none.
+func deref(id *uuid.UUID) uuid.UUID {
+	if id == nil {
+		return uuid.Nil
+	}
+	return *id
+}
+
+// update changes a site in the caller's scope. Its organization changes only
+// with an unlimited grant.
+//
+// COMPLIANCE MAPPING:
+// - NIST 800-53: AC-3 (Access Enforcement) — the owner needs an unlimited grant
+// - NIST 800-53: AU-3 (Content of Audit Records) — the row shows the old and new owner
 func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 	id, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
@@ -150,7 +194,7 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, _ := auth.From(r.Context())
-	if serr := auth.EnforceSiteScope(r.Context(), h.Q, p, id, "inventory:sites:update"); serr != nil {
+	if serr := auth.EnforceSiteScope(r.Context(), h.Q, p, id, capSitesUpdate); serr != nil {
 		httpx.Error(w, http.StatusForbidden, serr.Error())
 		return
 	}
@@ -163,10 +207,25 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 	// own. Classification isn't currently updatable via this endpoint
 	// (set-once at create), so no classification check here.
 	if req.enclaveSet {
-		if err := auth.EnforceEnclave(p, req.Enclave, "inventory:sites:update"); err != nil {
+		if err := auth.EnforceEnclave(p, req.Enclave, capSitesUpdate); err != nil {
 			httpx.Error(w, http.StatusForbidden, err.Error())
 			return
 		}
+	}
+	var before *uuid.UUID
+	if req.organizationIDSet {
+		if before, err = h.Q.GetSiteOrganizationID(r.Context(), id); err != nil {
+			updateErr(w, err)
+			return
+		}
+	}
+	if req.organizationIDSet && !auth.HoldsGlobally(p, capSitesUpdate) {
+		if deref(req.OrganizationID) != deref(before) {
+			httpx.Error(w, http.StatusForbidden, msgOwnerNeeds+capSitesUpdate+" without a scope limit")
+			return
+		}
+		// Unchanged. Writing it could undo a change made meanwhile.
+		req.organizationIDSet = false
 	}
 	out, err := h.Q.UpdateSite(r.Context(), dbq.UpdateSiteParams{
 		ID: id, Name: req.Name,
@@ -178,16 +237,15 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 		LifecycleState: req.LifecycleState, MetadataJson: req.MetadataJson,
 	})
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			httpx.Error(w, http.StatusNotFound, "site not found")
-			return
-		}
-		status, msg := httpx.Mapped(err)
-		httpx.Error(w, status, msg)
+		updateErr(w, err)
 		return
 	}
+	var diff map[string]any
+	if req.organizationIDSet && deref(before) != deref(out.OrganizationID) {
+		diff = map[string]any{"organization_id": map[string]any{"old": before, "new": out.OrganizationID}}
+	}
 	audit.Record(r.Context(), h.Audit, nil, audit.Event{
-		Action: "site.update", TargetType: "site", TargetID: id.String(), SiteID: &id,
+		Action: "site.update", TargetType: "site", TargetID: id.String(), SiteID: &id, Diff: diff,
 	})
 	httpx.JSON(w, http.StatusOK, out)
 }

@@ -75,6 +75,7 @@ func TestAPITokenCheckCapability(t *testing.T) {
 
 func TestIngestScope(t *testing.T) {
 	a, b := uuid.New(), uuid.New()
+	region := "region"
 	limited := func(code, kind, target string) ownerGrant {
 		return ownerGrant{code: code, scopeType: &kind, targetID: &target}
 	}
@@ -104,6 +105,18 @@ func TestIngestScope(t *testing.T) {
 		}, siteScope{sites: []uuid.UUID{a}}},
 		{"limit that selects no site", []ownerGrant{limited(requiredCap, "enclave", "NIPR")}, siteScope{}},
 		{"bad ID", []ownerGrant{limited(requiredCap, "site", "nope")}, siteScope{}},
+		// A limit without a target gives nothing, and hides no other grant.
+		{"no target", []ownerGrant{limited(requiredCap, "site", ""), {code: requiredCap, scopeType: &region}}, siteScope{}},
+		{"global needs no target", []ownerGrant{limited(requiredCap, "global", "")}, siteScope{global: true}},
+		{"no target beside a valid limit", []ownerGrant{
+			limited(requiredCap, "site", ""), limited(requiredCap, "site", a.String()),
+		}, siteScope{sites: []uuid.UUID{a}}},
+		{"no target beside everything", []ownerGrant{
+			{code: "*"}, limited(requiredCap, "site", ""),
+		}, siteScope{global: true}},
+		{"exact enclave limit still beats everything", []ownerGrant{
+			{code: "*"}, limited(requiredCap, "enclave", "NIPR"),
+		}, siteScope{}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

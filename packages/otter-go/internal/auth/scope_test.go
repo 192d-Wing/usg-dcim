@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -207,6 +208,49 @@ func TestResolveUserScopes_UnknownDimensionFailsClosed(t *testing.T) {
 	}
 	if len(s.RegionIDs)+len(s.SiteIDs)+len(s.FabricIDs)+len(s.SiteGroupIDs) != 0 {
 		t.Error("unknown dimension should not populate any set")
+	}
+}
+
+// A limit without a target gives access to nothing. It takes nothing away
+// either: the other limits and roles still count.
+func TestScopeWithoutTarget(t *testing.T) {
+	const code = "inventory:sites:read"
+	site := uuid.New()
+	type row = dbq.GetUserScopedCapabilitiesRow
+	onSite := row{Code: code, ScopeType: ptr("site"), TargetID: ptr(site.String())}
+	for _, dim := range []string{"region", "site", "site_group", "organization", "fabric", "enclave", "classification"} {
+		none, empty := row{Code: code, ScopeType: ptr(dim)}, row{Code: code, ScopeType: ptr(dim), TargetID: ptr("")}
+		for name, tc := range map[string]struct {
+			rows   []row
+			global bool
+			want   Scope
+		}{
+			"NULL target":               {rows: []row{none}},
+			"empty target":              {rows: []row{empty}},
+			"beside a valid limit":      {rows: []row{none, onSite}, want: Scope{SiteIDs: singletonUUID(site)}},
+			"beside an unlimited role":  {rows: []row{none, {Code: code}}, global: true, want: GlobalScope()},
+			"beside an unlimited *":     {rows: []row{none, {Code: "*"}}, global: true, want: GlobalScope()},
+			"* without, exact with":     {rows: []row{{Code: "*", ScopeType: ptr(dim)}, onSite}, want: Scope{SiteIDs: singletonUUID(site)}},
+			"beside a limited *":        {rows: []row{none, {Code: "*", ScopeType: ptr("site"), TargetID: ptr(site.String())}}, want: Scope{SiteIDs: singletonUUID(site)}},
+			"beside unlimited wildcard": {rows: []row{none, {Code: "inventory:*:*"}}, global: true, want: GlobalScope()},
+			"both without":              {rows: []row{none, {Code: "*", ScopeType: ptr(dim)}}},
+		} {
+			var caps []string
+			for _, r := range tc.rows {
+				caps = append(caps, r.Code)
+			}
+			p := Principal{Capabilities: caps, Scopes: resolveUserScopes(tc.rows)}
+			if got := FindScope(p, code); got == nil || !reflect.DeepEqual(*got, tc.want) {
+				t.Errorf("%s, %s: scope = %+v, want %+v", dim, name, got, tc.want)
+			}
+			if got := HoldsGlobally(p, code); got != tc.global {
+				t.Errorf("%s, %s: unlimited = %v, want %v", dim, name, got, tc.global)
+			}
+		}
+	}
+	// "global" is the one kind that needs no target.
+	if s := resolveUserScopes([]row{{Code: code, ScopeType: ptr("global")}})[code]; !s.IsGlobal {
+		t.Errorf("global scope = %+v", s)
 	}
 }
 

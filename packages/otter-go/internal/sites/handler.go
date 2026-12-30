@@ -55,8 +55,8 @@ func (h *Handler) Mount(r chi.Router) {
 	// verified user enumerate every site.
 	r.With(auth.RequireCapability(capSitesRead)).Get("/sites", h.list)
 	r.With(auth.RequireCapability(capSitesRead)).Get("/sites/{id}", h.get)
-	r.With(auth.RequireCapability("inventory:sites:create")).Post("/sites", h.create)
-	r.With(auth.RequireCapability("inventory:sites:update")).Patch("/sites/{id}", h.update)
+	r.With(auth.RequireCapability(capSitesCreate)).Post("/sites", h.create)
+	r.With(auth.RequireCapability(capSitesUpdate)).Patch("/sites/{id}", h.update)
 }
 
 // listResponse mirrors the FastAPI Page[SiteOut] shape so finch

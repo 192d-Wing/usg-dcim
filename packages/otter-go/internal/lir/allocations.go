@@ -89,7 +89,9 @@ func (h *Handler) getAllocation(w http.ResponseWriter, r *http.Request) {
 // right now and finish with a hold ("check ARIN before retrying") that
 // must be read before anyone overrides it.
 func (h *Handler) retryAllocationArin(w http.ResponseWriter, r *http.Request) {
-	p, _ := auth.From(r.Context())
+	if _, ok := mayDecide(w, r, capAllocationsArinRetry); !ok {
+		return
+	}
 	id, ok := parseUUIDParam(w, r, "id")
 	if !ok {
 		return
@@ -97,10 +99,6 @@ func (h *Handler) retryAllocationArin(w http.ResponseWriter, r *http.Request) {
 	alloc, err := h.Q.GetLirAllocation(r.Context(), id)
 	if err != nil {
 		mapErr(w, err, msgAllocationNotFound)
-		return
-	}
-	if scope := auth.FindScope(p, capAllocationsArinRetry); scope != nil && !scope.OrganizationMatches(alloc.OrganizationID) {
-		httpx.Error(w, http.StatusNotFound, msgAllocationNotFound)
 		return
 	}
 	if alloc.ArinStatus != "failed" && alloc.ArinStatus != "none" {

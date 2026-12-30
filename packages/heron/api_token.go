@@ -155,28 +155,32 @@ func ingestScope(grants []ownerGrant) siteScope {
 }
 
 // scopeFor unions the limits of the grants whose code matches. ok is false
-// when none does.
+// when none of them can match anything.
 func scopeFor(grants []ownerGrant, match func(string) bool) (s siteScope, ok bool) {
 	for _, g := range grants {
 		if match(g.code) {
-			s.add(g)
-			ok = true
+			ok = s.add(g) || ok
 		}
 	}
 	return s, ok
 }
 
 // add applies otter-go's scopeRowToDimension. Limits that cannot select a
-// site (enclave, classification, fabric, or an unparsable ID) add nothing.
-func (s *siteScope) add(g ownerGrant) {
-	if g.scopeType == nil || *g.scopeType == "" || *g.scopeType == "global" ||
-		g.targetID == nil || *g.targetID == "" {
+// site (enclave, classification, fabric) add nothing. It reports false for a
+// limit without a usable target, which matches nothing at all and so must not
+// hide another grant.
+func (s *siteScope) add(g ownerGrant) bool {
+	if g.scopeType == nil || *g.scopeType == "" || *g.scopeType == "global" {
 		s.global = true
-		return
+		return true
+	}
+	if g.targetID == nil || *g.targetID == "" {
+		return false
 	}
 	id, err := uuid.Parse(*g.targetID)
 	if err != nil {
-		return
+		// Labels are not IDs, and older organization limits hold a name.
+		return *g.scopeType == "enclave" || *g.scopeType == "classification" || *g.scopeType == "organization"
 	}
 	switch *g.scopeType {
 	case "site":
@@ -188,6 +192,7 @@ func (s *siteScope) add(g ownerGrant) {
 	case "organization":
 		s.orgs = append(s.orgs, id)
 	}
+	return true
 }
 
 // refuseBatch reports why an API token may not send the batch, or "" if it

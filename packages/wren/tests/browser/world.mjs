@@ -173,7 +173,8 @@ export function memory(options) {
     const p = url.pathname.replace('/api/v1/', '');
     const [area, kind, one, verb, sub] = p.split('/');
     const need = (cap) => !has(user, cap) && no(403, `missing capability: ${cap}`);
-    // Pools belong to all organizations, so a limit rules out every change.
+    // Pools belong to all organizations, and only the registry decides
+    // requests, returns and ARIN retries: a limit rules all of these out.
     const needUnlimited = (cap) => need(cap) || (isLimited(user) && no(403, `${cap} is limited by scope; this change needs it without a limit`));
     const status = url.searchParams.get('status');
     const byStatus = (r) => !status || r.status === status;
@@ -241,7 +242,9 @@ export function memory(options) {
     if (kind === 'requests') {
       if (method === 'GET') return need('lir:requests:read') || page(w.requests.filter(inScope(user)).filter(byStatus), url, 'submitted_at');
       const cap = `lir:requests:${verb ?? 'create'}`;
-      if (need(cap)) return need(cap);
+      // Asked before the lookup, so a refusal does not tell what exists.
+      const refused = ['approve', 'reject'].includes(verb) ? needUnlimited(cap) : need(cap);
+      if (refused) return refused;
       if (!one) {
         if (!mayUse(user, body.organization_id)) return no(403, 'organization is outside your lir:requests:create scope');
         const r = { pool_id: null, purpose: null, site_id: null, classification: null, ...body, id: id(7, 1000 + (made += 1)), requester_user_id: user.id, status: 'pending_approval', submitted_at: now(), decided_at: null, decided_by_user_id: null, decision_notes: null, approved_pool_id: null, created_at: now(), updated_at: now() };
@@ -250,6 +253,7 @@ export function memory(options) {
       }
       const r = w.requests.filter(inScope(user)).find((x) => x.id === one);
       if (!r) return no(404, 'request not found');
+      if (verb === 'approve' && r.requester_user_id === user.id) return no(403, 'you made this request; another person must approve it');
       if (r.status !== 'pending_approval') return no(409, `request is not in pending_approval; cannot ${verb}`);
       if (verb === 'cancel') return [200, Object.assign(r, { status: 'cancelled', decision_notes: body?.notes ?? null })];
       const decided = { decided_at: now(), decided_by_user_id: user.id };
@@ -274,10 +278,11 @@ export function memory(options) {
 
     if (kind === 'allocations') {
       const a = w.allocations.filter(inScope(user)).find((x) => x.id === one);
-      if (one && !a) return no(404, 'allocation not found');
-      if (method === 'GET') return need('lir:allocations:read') || (one ? [200, a] : page(w.allocations.filter(inScope(user)).filter(byStatus), url, 'allocated_at'));
+      const missing = one && !a && no(404, 'allocation not found');
+      if (method === 'GET') return need('lir:allocations:read') || missing || (one ? [200, a] : page(w.allocations.filter(inScope(user)).filter(byStatus), url, 'allocated_at'));
       const cap = `lir:allocations:${verb === 'arin' ? 'arin-retry' : verb}`;
-      if (need(cap)) return need(cap);
+      const refused = (verb === 'return-request' ? need(cap) : needUnlimited(cap)) || missing;
+      if (refused) return refused;
       if (verb === 'arin') {
         if (!['failed', 'none'].includes(a.arin_status)) return no(409, "allocation arin_status must be 'failed' or 'none' to retry");
         if (a.status === 'returned' && !a.arin_net_handle) return no(409, 'allocation was returned before ARIN registered it; there is nothing to retry');

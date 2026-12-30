@@ -302,7 +302,8 @@ See `deploy/helm/dcim/values.yaml` for the full surface.
 | Chart version | Note |
 |---|---|
 | 0.7.0; **newer images also affect older charts** | [Only `lir` serves the LIR API](#upgrading-to-chart-070-only-lir-serves-the-lir-api) |
-| Images newer than 0.7.0's first ones, only with the database role `dcim_lir` | Run [`lir-role.sql`](#restricted-database-roles) again before the new images; without that, the LIR app cannot list the blocks a pool can use |
+| Images newer than 0.7.0's first ones | [Only unlimited grants decide, and a scope needs a target](#upgrading-only-unlimited-grants-decide-and-a-scope-needs-a-target). **Can lock out administrators** |
+| Images newer than 0.7.0's first ones, only with the database role `dcim_lir` | Run [`lir-role.sql`](#restricted-database-roles) again before the new images; without that, the LIR app cannot list the blocks a pool can use, and refuses requests of limited users that name a site |
 | Images newer than 0.7.0's first ones | [Racks and assets must be at the same site; acknowledging alerts works](#upgrading-racks-and-assets-must-be-at-the-same-site) |
 | 0.6.1, and later images for 0.6.0 | [Limited users see only their organizations and cannot change pools](#upgrading-to-chart-061-limited-users-see-only-their-organizations) |
 | 0.6.1, and later images for 0.6.0 | [Role assignments need a valid target](#upgrading-role-assignments-need-a-valid-target) |
@@ -310,6 +311,386 @@ See `deploy/helm/dcim/values.yaml` for the full surface.
 | 0.5.0 | [Source addresses and API answers](#upgrading-to-chart-050-source-addresses-and-api-answers) |
 | 0.5.0, and later images for 0.4.0 | [Limited administrators can no longer change admin records](#upgrading-limited-administrators-can-no-longer-change-admin-records) |
 | 0.4.0, and later images for 0.3.0 | [Scoped role mappings now apply](#upgrading-scoped-role-mappings-now-apply) |
+
+### Upgrading: only unlimited grants decide, and a scope needs a target
+
+**Security fix; some users lose access, possibly your last administrator, and a few can
+gain some.** Run the queries below before you upgrade. There is no schema change. "Limited" means that a role
+was given with a scope: an organization, site, region, site group, fabric, enclave or
+classification.
+
+- **A scope without a target now gives access to nothing.** Until now, a directly assigned
+  role with such a scope was unlimited. Other scopes of the assignment and the user's
+  other roles still count. A role without any scope stays unlimited. Role mappings
+  already worked this way. A directly assigned scope whose target is not a valid ID gave
+  access to nothing before too, but it also hid the user's wider roles. It no longer does,
+  so these users can **gain** access. API tokens and collectors that send with an API token follow
+  the directly assigned roles of the token's owner.
+- **Only the registry decides.** Approving and rejecting LIR requests and NIC forms,
+  confirming a return and retrying ARIN need the capability without a scope. Limited
+  users get 403, also for their own organization. They can still submit, cancel, ask
+  to return a block and read their own. One role without a scope is enough. Someone who
+  also has a limited role for the same decision was held to that limit until now, and can
+  **gain** decisions on all organizations.
+- **Nobody approves what they asked for.** Approving a LIR request or NIC form gives 403 to
+  the person who made it, also to an administrator. For a NIC form, that is the person who
+  created it and the one who submitted it. There is no setting to turn this off, so you need
+  [at least two people who can approve](#before-make-sure-that-two-people-can-approve).
+  Rejecting one's own is still allowed.
+- **Name and ARIN handle of an organization, and the organization of a site,** change only
+  with `inventory:organizations:update` or `inventory:sites:update` without a scope.
+  Sending the current value is allowed.
+- **New sites:** limited users create sites only in regions that their role names as a
+  scope, and cannot set the organization.
+- **LIR requests:** limited users can name only a site in their scope. If you use the
+  database role `dcim_lir`, run [`lir-role.sql`](#restricted-database-roles) again before
+  the new images. Until then, a limited user's request that names a site gives 500.
+- **API tokens:** creating a token with a `scope_json` gives 400. It was stored but never
+  applied. Leave it out, or send `{}`.
+
+#### Before: make sure an administrator remains
+
+This lists who has every capability (`*`) after the upgrade: active users with a directly
+assigned role, and identity provider roles. It only reads:
+
+```sql
+SELECT 'user ' || u.email AS who, u.last_login_at
+FROM user_roles ur
+JOIN users u ON u.id = ur.user_id AND u.is_active
+JOIN roles r ON r.id = ur.role_id
+WHERE r.permission_codes::jsonb ? '*'
+  AND (NOT EXISTS (SELECT 1 FROM role_scopes s WHERE s.assignment_id = ur.id)
+       OR EXISTS (SELECT 1 FROM role_scopes s WHERE s.assignment_id = ur.id AND s.scope_type::text = 'global'))
+UNION
+SELECT 'identity provider role ' || m.idp_role, NULL
+FROM oidc_role_mappings m
+JOIN roles r ON r.id = m.dcim_role_id
+WHERE r.permission_codes::jsonb ? '*'
+  AND (m.scope_dimension::text = 'global' OR (m.scope_dimension IS NULL AND COALESCE(m.scope_target, '') = ''))
+ORDER BY who;
+```
+
+At least one row must be someone who can sign in now. DCIM does not know who holds an
+identity provider role; check there. If you are not sure, or if the result is empty, add
+an administrator with [`bootstrap-admin`](#first-administrator). It also works after the
+upgrade, when nobody can sign in as an administrator anymore. Use an identity provider
+role that has no mapping yet, or the email address of a new local account: the command
+does not change existing mappings or accounts.
+
+#### Before: make sure that two people can approve
+
+Every installation that uses LIR requests or NIC forms needs at least two people who can
+approve. If a NIC form is created by one of them and submitted by the other, it needs a third.
+
+Run the [query for administrators](#before-make-sure-an-administrator-remains) again: everyone
+it lists can approve. You are ready if it shows two different people who can sign in. Count
+people, not rows: one person can have two accounts, or an account and an identity provider
+role. For an identity provider role, look up its members there.
+
+The query shows only roles with every capability. People with a narrower role count too, if it
+has `lir:requests:approve` for LIR requests, or `nicreg:requests:approve` for NIC forms, and is
+assigned or mapped without a scope. Check these on the Admin page.
+
+If there is only one person, give a second one such a role before you upgrade. Do not give the
+first person another account: the rule is there so that two people look at each request.
+
+Requests and forms that a sole approver made and that are still waiting stay as they are after
+the upgrade. The second person can approve them. If the first person rejects or cancels one
+instead, someone else can make it again. What was approved before stays approved.
+
+#### Before: find people with two accounts
+
+The rule compares accounts, not people. One person can end up with two: a local account and
+one for SSO or the console.
+
+- **SSO** links to an existing account with the same email only if the provider confirms the
+  email and the account has no password and no other identity. With another email, it creates
+  a second account. With the same email but a password on the account, sign-in is refused.
+- **The console** never links by email. It uses the account that SSO already linked to the
+  same identity, and otherwise creates a new one at the first sign-in. Its email ends in
+  `@users.invalid`.
+
+Compare the names on the Admin page. If someone has only a local account so far, link it to their
+SSO sign-in **before** they first use the console:
+
+1. Check that another administrator can sign in.
+2. Check that the account's email is exactly the one the provider confirms, also in upper and
+   lower case. If it is not, leave the password as it is: SSO would create a second account, and
+   the first could no longer be used. This is usual for an account made with `bootstrap-admin`.
+   Use the steps for two accounts below.
+3. Clear the password as described in
+   [Which account an SSO login uses](dev/sso-roles.md#which-account-an-sso-login-uses), and have
+   the person sign in with SSO right away. Until then, the account goes to the first identity for
+   which the provider confirms this email.
+4. Check that `sso_subject` of the account is set and is theirs.
+
+Without direct SSO, DCIM cannot link the accounts. It cannot merge two existing accounts either.
+
+If there are two accounts, keep the one for SSO or the console:
+
+1. Check that the person can sign in with it and has the roles they need.
+2. Check that another administrator can still get in.
+3. Replace the API tokens of the local account that collectors or scripts use. Then sign in with
+   that account and revoke its tokens: the page lists only one's own.
+4. Disable the local account on the Admin page. This also stops its sessions, and any token that
+   is left for as long as the account stays disabled.
+
+Nobody should approve a request that they made with their other account.
+
+**Keep a way back in.** Someone with database access can always add an administrator with
+[`bootstrap-admin`](#first-administrator): through an identity provider role without a mapping, or
+as a local account with a new email address. It does not enable a disabled account. A local
+account helps only where local sign-in works, so not with `DCIM_LOCAL_LOGIN_DISABLED` or
+`OTTER_AUTH_MODE=console`. If you keep a local account for emergencies, do not use it for requests.
+
+#### Before: find NIC forms that nobody can approve
+
+A form that was saved as a draft and submitted later can be approved only if the audit log says
+who submitted it. In older versions, that row could be missing. Approving such a form gives 409.
+Reject it and make it again. This lists the waiting ones. It only reads:
+
+```sql
+SELECT n.id, n.template_type, o.name AS organization, u.email AS created_by, n.created_at, n.submitted_at
+FROM nic_registrations n
+JOIN organizations o ON o.id = n.organization_id
+JOIN users u ON u.id = n.requester_user_id
+WHERE n.status = 'submitted'
+  AND n.submitted_at IS DISTINCT FROM n.created_at
+  AND NOT EXISTS (SELECT 1 FROM audit_log a
+                  WHERE a.target_type = 'nic_registration' AND a.target_id = n.id::text
+                    AND a.action = 'nicreg.submit' AND a.actor_user_id IS NOT NULL)
+ORDER BY n.submitted_at;
+```
+
+Run it again when all old pods are gone. Do not empty `audit_log` while forms are waiting, or
+those that were submitted later can no longer be approved.
+
+#### Before: find who loses access
+
+This query only reads:
+
+```sql
+WITH needed(code, kind) AS (VALUES
+    ('lir:requests:approve', 'decision'),
+    ('lir:requests:reject', 'decision'),
+    ('lir:allocations:return-confirm', 'decision'),
+    ('lir:allocations:arin-retry', 'decision'),
+    ('nicreg:requests:approve', 'decision'),
+    ('nicreg:requests:reject', 'decision'),
+    ('inventory:organizations:update', 'change'),
+    ('inventory:sites:update', 'change'),
+    -- Here a limited role for exactly this capability comes before a wider one.
+    ('inventory:sites:create', 'exact first'),
+    ('lir:requests:create', 'exact first')
+),
+scopes AS (
+    SELECT assignment_id,
+           bool_or(scope_type::text = 'global') AS is_global,
+           bool_or(scope_type::text <> 'global' AND COALESCE(target_id, '') = '') AS no_target,
+           bool_or(CASE WHEN scope_type::text IN ('organization', 'enclave', 'classification') THEN COALESCE(target_id, '') <> ''
+                        ELSE COALESCE(target_id, '') ~* '^([0-9a-f]{32}|(urn:uuid:)?[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|\{[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\})$' END) AS counts
+    FROM role_scopes GROUP BY assignment_id
+),
+grants(who, user_id, role_id, unlimited, counts, broken) AS (
+    SELECT 'user ' || u.email, u.id, ur.role_id, COALESCE(s.is_global, true), COALESCE(s.is_global OR s.counts, true),
+           CASE WHEN s.no_target AND NOT s.is_global THEN
+                r.name || CASE WHEN s.counts THEN ': only its other limits' ELSE ': nothing left' END END
+    FROM user_roles ur
+    JOIN users u ON u.id = ur.user_id AND u.is_active
+    JOIN roles r ON r.id = ur.role_id
+    LEFT JOIN scopes s ON s.assignment_id = ur.id
+    UNION ALL
+    SELECT 'identity provider role ' || m.idp_role, NULL, m.dcim_role_id,
+           COALESCE(m.scope_dimension::text = 'global', COALESCE(m.scope_target, '') = ''), true, NULL
+    FROM oidc_role_mappings m
+),
+role_codes AS (
+    SELECT DISTINCT r.id AS role_id, n.*, CASE c.pattern WHEN n.code THEN 1 WHEN '*' THEN 2 ELSE 3 END AS place
+    FROM roles r
+    CROSS JOIN LATERAL jsonb_array_elements_text(r.permission_codes::jsonb) c(pattern)
+    CROSS JOIN LATERAL string_to_array(c.pattern, ':') p(part)
+    JOIN needed n ON c.pattern = '*'
+        OR (cardinality(p.part) = 3 AND p.part[1] IN ('*', split_part(n.code, ':', 1))
+            AND p.part[2] IN ('*', split_part(n.code, ':', 2)) AND p.part[3] IN ('*', split_part(n.code, ':', 3)))
+),
+ranked AS (
+    SELECT g.who, c.code, c.kind, g.unlimited, x.place, min(x.place) OVER (PARTITION BY g.who, c.code) AS first_place
+    FROM grants g JOIN role_codes c USING (role_id)
+    CROSS JOIN LATERAL (SELECT CASE WHEN c.kind <> 'exact first' OR g.user_id IS NULL THEN 0
+                                    WHEN g.counts THEN c.place ELSE 9 END) x(place)
+),
+limited AS (
+    SELECT who, code, kind FROM ranked
+    WHERE place = first_place
+    GROUP BY who, code, kind
+    HAVING NOT bool_or(unlimited)
+),
+result AS (
+    SELECT w.who, w.roles_without_target,
+           (SELECT string_agg(code, ', ' ORDER BY code) FROM limited l WHERE l.who = w.who AND kind = 'decision') AS decisions_lost,
+           (SELECT string_agg(code, ', ' ORDER BY code) FROM limited l WHERE l.who = w.who AND kind <> 'decision') AS changes_limited,
+           (SELECT string_agg(t.name, ', ' ORDER BY t.name) FROM api_tokens t
+            WHERE t.owner_user_id = w.user_id AND NOT t.revoked
+              AND (t.expires_at IS NULL OR t.expires_at > now())) AS api_tokens
+    FROM (SELECT who, user_id, string_agg(broken, ', ' ORDER BY broken) AS roles_without_target
+          FROM grants GROUP BY who, user_id) w
+)
+SELECT * FROM result
+WHERE roles_without_target IS NOT NULL OR decisions_lost IS NOT NULL OR changes_limited IS NOT NULL
+ORDER BY who;
+```
+
+Each row is an active user with directly assigned roles, or an identity provider role
+that is mapped to DCIM roles. Everyone who creates API tokens with a `scope_json` is
+affected too; the query cannot show that.
+
+| Column | Meaning |
+|---|---|
+| `roles_without_target` | Assigned roles that have a scope without a target. `nothing left`: the role gives no access anymore. `only its other limits`: it is limited to the scopes that have a target, which [must be valid](#assignments-to-correct) |
+| `decisions_lost` | Decisions that this user can no longer make |
+| `changes_limited` | `inventory:organizations:update`: no longer the name and ARIN handle. `inventory:sites:update`: no longer the organization of a site. `inventory:sites:create`: only in regions of the scope, without an organization. `lir:requests:create`: names only sites in the scope |
+| `api_tokens` | Usable API tokens of this user. They lose the same, as far as they have the capabilities |
+
+- `decisions_lost` and `changes_limited` also show what was limited before. If a tenant
+  has a decision capability, take it out of the role: it does nothing there anymore.
+- Someone with directly assigned and identity provider roles gets the access of both
+  rows together.
+- For `inventory:sites:create` and `lir:requests:create`, a directly assigned limited role
+  counts even if the user also has a wider role without a scope, such as `*`. Remove the
+  limited role if it is not wanted.
+- Every organization that requests space is normally listed with `lir:requests:create`.
+  That is as intended. Look for people who request space for sites outside their scope.
+
+For everyone who must keep access:
+
+1. **NIC staff who decide:** have an unlimited administrator assign them a role with the
+   capabilities and no scope.
+2. **Roles without a target:** remove the assignment and create it again with the right
+   target, or without a scope if it is meant to be unlimited. See
+   [Assignments to correct](#assignments-to-correct).
+3. Run both queries again.
+
+#### Before: find who gains access
+
+This query only reads:
+
+```sql
+WITH decisions(code) AS (VALUES
+    ('lir:requests:approve'), ('lir:requests:reject'),
+    ('lir:allocations:return-confirm'), ('lir:allocations:arin-retry'),
+    ('nicreg:requests:approve'), ('nicreg:requests:reject')
+),
+scopes AS (
+    SELECT assignment_id,
+           bool_or(scope_type::text = 'global') AS is_global,
+           bool_or(scope_type::text <> 'global' AND COALESCE(target_id, '') = '') AS no_target,
+           bool_or(CASE WHEN scope_type::text IN ('organization', 'enclave', 'classification') THEN COALESCE(target_id, '') <> ''
+                        ELSE COALESCE(target_id, '') ~* '^([0-9a-f]{32}|(urn:uuid:)?[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|\{[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\})$' END) AS counts
+    FROM role_scopes GROUP BY assignment_id
+),
+held AS (
+    SELECT ur.user_id, c.pattern, string_to_array(c.pattern, ':') AS parts,
+           bool_or(COALESCE(s.is_global OR s.no_target, true)) AS was_unlimited,
+           bool_or(COALESCE(s.is_global, true)) AS unlimited,
+           bool_or(COALESCE(s.is_global OR s.counts, true)) AS counts,
+           string_agg(DISTINCT r.name, ', ') AS roles
+    FROM user_roles ur
+    JOIN roles r ON r.id = ur.role_id
+    CROSS JOIN LATERAL jsonb_array_elements_text(r.permission_codes::jsonb) c(pattern)
+    LEFT JOIN scopes s ON s.assignment_id = ur.id
+    GROUP BY ur.user_id, c.pattern
+),
+gained AS (
+    -- A limit without a valid target hid every wider role.
+    SELECT n.user_id, CASE n.pattern WHEN '*' THEN w.pattern ELSE n.pattern END AS code, n.roles AS limited_by, w.roles AS wider
+    FROM held n
+    JOIN held w ON w.user_id = n.user_id AND w.pattern <> n.pattern AND w.counts
+    WHERE NOT n.was_unlimited AND NOT n.counts
+      AND n.pattern NOT IN (SELECT code FROM decisions)
+      AND CASE WHEN n.pattern = '*' THEN w.pattern LIKE '%*%'
+               ELSE n.pattern NOT LIKE '%*%' AND (w.pattern = '*' OR (cardinality(w.parts) = cardinality(n.parts)
+                    AND NOT EXISTS (SELECT 1 FROM unnest(w.parts, n.parts) p(wide, narrow) WHERE wide NOT IN ('*', narrow)))) END
+    UNION ALL
+    -- Decisions: a limited role, of the capability itself or else of *, came before an unlimited one.
+    SELECT n.user_id, d.code, n.roles, w.roles
+    FROM decisions d
+    JOIN held n ON n.pattern IN (d.code, '*') AND NOT n.was_unlimited
+    JOIN held w ON w.user_id = n.user_id AND w.pattern <> n.pattern AND w.unlimited
+        AND (w.pattern = '*' OR (cardinality(w.parts) = 3
+             AND NOT EXISTS (SELECT 1 FROM unnest(w.parts, string_to_array(d.code, ':')) p(wide, narrow) WHERE wide NOT IN ('*', narrow))))
+    WHERE n.pattern = d.code
+       OR NOT EXISTS (SELECT 1 FROM held x WHERE x.user_id = n.user_id AND x.pattern = d.code)
+)
+SELECT 'user ' || u.email AS who,
+       string_agg(DISTINCT g.code, ', ') AS capabilities,
+       string_agg(DISTINCT g.limited_by, ', ') AS limited_roles,
+       string_agg(DISTINCT g.wider, ', ') AS wider_roles,
+       (SELECT string_agg(t.name, ', ' ORDER BY t.name) FROM api_tokens t
+        WHERE t.owner_user_id = u.id AND NOT t.revoked
+          AND (t.expires_at IS NULL OR t.expires_at > now())) AS api_tokens
+FROM gained g
+JOIN users u ON u.id = g.user_id AND u.is_active
+GROUP BY u.id, u.email
+ORDER BY who;
+```
+
+Each row is an active user with directly assigned roles. Identity provider roles never hid
+one another, so none is listed. Someone who already has the wider access through an
+identity provider role gains nothing.
+
+| Column | Meaning |
+|---|---|
+| `capabilities` | What the user can do more widely after the upgrade. A pattern such as `inventory:*:*` stands for all its capabilities |
+| `limited_roles` | The roles whose limit hid the wider access until now |
+| `wider_roles` | The roles that apply after the upgrade, with their own limits if they have any |
+| `api_tokens` | Usable API tokens of this user. They gain the same, as far as they have the capabilities |
+
+If someone is meant to have only the narrow access, take the wider role away before you
+upgrade. For a role with an invalid target, also
+[correct the assignment](#assignments-to-correct).
+
+#### Before: find API tokens with a `scope_json`
+
+This lists API tokens that have a `scope_json`. They keep working, with all the access of
+their owner that their capabilities allow. If a token was meant to be narrower, create a
+new one for an owner whose roles are limited, and revoke the old one. It only reads:
+
+```sql
+SELECT t.name, u.email AS owner, t.scope_json::text AS scope_json, t.created_at, t.expires_at, t.last_used_at
+FROM api_tokens t
+JOIN users u ON u.id = t.owner_user_id
+WHERE t.scope_json::jsonb NOT IN ('{}', '[]', 'null') AND NOT t.revoked
+ORDER BY u.email, t.name;
+```
+
+#### After: check
+
+1. Sign in as an administrator and open the Admin page.
+2. Sign in as someone who decides on requests, and approve or reject one that
+   someone else made, in `/lir/`.
+3. If limited users could approve before, review `audit_log` for `lir.request.approve`,
+   `lir.request.reject`, `lir.allocation.return-confirm`, `lir.allocation.arin.retry`,
+   `nicreg.approve` and `nicreg.reject`.
+
+Ask users to reload pages that were open during the upgrade; until then they show the old
+buttons. After that, finch and wren show the decisions only to people with an unlimited role for them,
+and do not offer to approve what the user made.
+In finch, limited users no longer see **New site**, and see the name and ARIN handle of an
+organization read-only. Three cases are left where finch offers an action that the API refuses:
+
+- **New site**, for someone with an unlimited role and also a directly assigned limited
+  role for exactly `inventory:sites:create`: 403.
+- **Edit** of an organization or site that the user can see, but that their role for
+  changes does not cover: 404 for an organization, 403 for a site.
+- **Approve**, for a NIC form that the user submitted but someone else created: 403.
+
+In finch, the buttons under **IPAM > Organizations** now follow
+`inventory:organizations:create`, `inventory:organizations:update` and
+`inventory:organizations:delete`, as the API does. Before, they followed
+`ipam:subnets:create`. Some users therefore lose buttons that never worked for them, and
+others get buttons for rights they already had.
+
+Rolling back brings the wider access back.
 
 ### Upgrading to chart 0.7.0: only `lir` serves the LIR API
 
@@ -522,7 +903,9 @@ change LIR pools, which all organizations share. There is no schema change.
 
 "Limited" means that the role was given with a scope: an organization, site, region,
 site group, fabric, enclave or classification. A directly assigned role whose scope has
-no target is **not** limited. From this release:
+no target gives access to nothing in current images; in older ones it was
+[unlimited](#upgrading-only-unlimited-grants-decide-and-a-scope-needs-a-target). The
+queries below show what applies in current images. From this release:
 
 - **LIR pools:** creating, changing or deleting a pool, and attaching or detaching its
   supernets, needs the capability without a scope. Limited administrators can still
@@ -571,7 +954,6 @@ WITH needed(code, is_pool, is_view, is_org_change) AS (VALUES
 scopes AS (
     SELECT s.assignment_id,
            bool_or(s.scope_type::text = 'global') AS is_global,
-           bool_or(s.scope_type::text <> 'global' AND COALESCE(s.target_id, '') = '') AS no_target,
            array_agg(o.name::text) FILTER (WHERE o.id IS NOT NULL) AS own
     FROM role_scopes s
     LEFT JOIN organizations o ON s.scope_type::text = 'organization' AND o.id =
@@ -579,14 +961,14 @@ scopes AS (
              THEN replace(lower(s.target_id), 'urn:uuid:', '')::uuid END
     GROUP BY s.assignment_id
 ),
-grants(who, role_id, unlimited, no_target, own) AS (
-    SELECT 'user ' || u.email, ur.role_id, COALESCE(s.is_global, true), COALESCE(s.no_target, false), s.own
+grants(who, role_id, unlimited, own) AS (
+    SELECT 'user ' || u.email, ur.role_id, COALESCE(s.is_global, true), s.own
     FROM user_roles ur
     JOIN users u ON u.id = ur.user_id AND u.is_active
     LEFT JOIN scopes s ON s.assignment_id = ur.id
     UNION ALL
     SELECT 'identity provider role ' || m.idp_role, m.dcim_role_id,
-           COALESCE(m.scope_dimension::text = 'global', COALESCE(m.scope_target, '') = ''), false,
+           COALESCE(m.scope_dimension::text = 'global', COALESCE(m.scope_target, '') = ''),
            ARRAY(SELECT min(o.name)::text FROM organizations o
                  WHERE m.scope_dimension::text = 'organization'
                    AND (o.name = m.scope_target OR o.id::text = lower(m.scope_target))
@@ -605,8 +987,7 @@ role_codes AS (
 ),
 held AS (
     SELECT g.who, c.code, c.is_pool, c.is_view, c.is_org_change,
-           bool_or(g.unlimited OR g.no_target) AS unlimited,
-           NOT bool_or(g.unlimited) AND bool_or(g.no_target) AS by_mistake
+           bool_or(g.unlimited) AS unlimited
     FROM grants g JOIN role_codes c USING (role_id)
     GROUP BY g.who, c.code, c.is_pool, c.is_view, c.is_org_change
 ),
@@ -614,8 +995,7 @@ summary AS (
     SELECT who,
            string_agg(code, ', ' ORDER BY code) FILTER (WHERE is_pool AND NOT unlimited) AS pools_lost,
            string_agg(code, ', ' ORDER BY code) FILTER (WHERE is_org_change AND NOT unlimited) AS org_changes_limited,
-           bool_or(is_view AND unlimited) AS sees_all,
-           bool_or(by_mistake) AS by_mistake
+           bool_or(is_view AND unlimited) AS sees_all
     FROM held GROUP BY who
 ),
 visible AS (
@@ -626,8 +1006,7 @@ visible AS (
 ),
 result AS (
     SELECT w.who, s.pools_lost AS pool_changes_lost, s.org_changes_limited AS organization_changes_limited,
-           CASE WHEN s.sees_all THEN 'all' ELSE COALESCE(v.names, 'NONE') END
-             || CASE WHEN s.by_mistake THEN '; UNLIMITED by a scope without a target' ELSE '' END AS organizations_seen
+           CASE WHEN s.sees_all THEN 'all' ELSE COALESCE(v.names, 'NONE') END AS organizations_seen
     FROM (SELECT DISTINCT who FROM grants) w
     LEFT JOIN summary s USING (who)
     LEFT JOIN visible v USING (who)
@@ -639,21 +1018,16 @@ ORDER BY who;
 <!-- limited-access-query:end -->
 
 Each row is an active user with directly assigned roles, or an identity provider role
-that is mapped to DCIM roles. It means that they lose access, or that a role of theirs
-is unlimited, probably by mistake.
+that is mapped to DCIM roles. It means that they lose access.
 
 | Column | Meaning |
 |---|---|
 | `pool_changes_lost` | Pool changes that stop working. Empty: none |
 | `organization_changes_limited` | `update` works only for their own organizations; `create` and `delete` stop working. Empty: no change |
-| `organizations_seen` | `all`, `only:` with names, or `NONE`. With `; UNLIMITED by a scope without a target` at the end, see below |
+| `organizations_seen` | `all`, `only:` with names, or `NONE` |
 
 - `NONE` is right for users who do not work with organizations. If someone should see
   one, [check how their role is limited](#assignments-to-correct).
-- `UNLIMITED by a scope without a target`: a directly assigned role has a scope without
-  a target, so at least one of its capabilities counts as unlimited. This need not be
-  one that shows organizations: `NONE; UNLIMITED ...` can be someone who can change all
-  pools. [Correct the assignment](#assignments-to-correct).
 - Whoever has any one of the nine capabilities without a scope still sees every
   organization with its contacts. If they lose nothing, they are not in the result.
   Check who has `routing:asns:read`, and limit those roles if that is not wanted.
@@ -681,7 +1055,7 @@ inactive users. It only reads:
 
 ```sql
 SELECT u.email, r.name AS dcim_role, s.scope_type, s.target_id AS current_target, o.id AS organization_id,
-       CASE WHEN COALESCE(s.target_id, '') = '' THEN 'no target: the role is unlimited'
+       CASE WHEN COALESCE(s.target_id, '') = '' THEN 'no target: matches nothing'
             ELSE 'not the ID of an organization: matches nothing' END AS problem
 FROM role_scopes s
 JOIN user_roles ur ON ur.id = s.assignment_id
@@ -702,8 +1076,8 @@ The column `problem` shows one of two things:
   organizations and allows no LIR requests. Often it holds the name instead of the ID;
   `organization_id` is then the right one. If that column is empty, no organization has
   exactly that name: find the right one first.
-- **No target.** The role is unlimited, whatever the type of the scope. Decide what it
-  should be limited to.
+- **No target.** The scope matches nothing, whatever its type. If the assignment has no
+  other scope, the role gives no access. Decide what it should be limited to.
 
 You can correct assignments before the upgrade:
 
@@ -1207,8 +1581,7 @@ scope. This lists the directly assigned roles with admin capabilities. It only r
 
 ```sql
 SELECT u.email, u.is_active, r.name AS dcim_role, ur.created_at AS assigned_at,
-       CASE WHEN count(s.id) = 0
-              OR bool_or(s.scope_type::text = 'global' OR COALESCE(s.target_id, '') = '')
+       CASE WHEN count(s.id) = 0 OR bool_or(s.scope_type::text = 'global')
             THEN 'unlimited' ELSE 'LIMITED: view only after upgrade' END AS admin_access
 FROM user_roles ur
 JOIN users u ON u.id = ur.user_id
@@ -1248,7 +1621,7 @@ empty target or one that matches nothing. It only reads:
 ```sql
 SELECT u.email, u.is_active, r.name AS dcim_role, ur.created_at AS assigned_at,
        s.scope_type, s.target_id,
-       CASE WHEN COALESCE(s.target_id, '') = '' THEN 'UNLIMITED: no target'
+       CASE WHEN COALESCE(s.target_id, '') = '' THEN 'NO MATCH: no target'
             ELSE 'NO MATCH: not the ID of an existing item' END AS finding
 FROM role_scopes s
 JOIN user_roles ur ON ur.id = s.assignment_id
@@ -1266,8 +1639,9 @@ WHERE s.scope_type::text <> 'global'
 ORDER BY u.email, r.name;
 ```
 
-- `UNLIMITED`: the user holds the role everywhere.
-- `NO MATCH`: the limit gives access to nothing.
+`NO MATCH` means that the limit gives access to nothing. Without a target, that is so only
+[in current images](#upgrading-only-unlimited-grants-decide-and-a-scope-needs-a-target);
+in older ones the role is unlimited.
 
 To correct one, remove the assignment and create it again with the right target. Also
 check that every assignment without any limit is meant to be unlimited. On the Admin

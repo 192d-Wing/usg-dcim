@@ -19,6 +19,7 @@ package audit
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 
 	"github.com/google/uuid"
@@ -56,6 +57,16 @@ type Event struct {
 func Record(ctx context.Context, q Recorder, log *slog.Logger, ev Event) {
 	if q == nil {
 		return
+	}
+	_ = Write(ctx, q, log, ev) // logged; the mutation has already committed
+}
+
+// Write is Record for a change that must not happen without its row: it also
+// returns the error, and having no recorder is one. Call it in the
+// transaction of the change and roll back when it fails.
+func Write(ctx context.Context, q Recorder, log *slog.Logger, ev Event) error {
+	if q == nil {
+		return errors.New("no audit recorder")
 	}
 	params := dbq.InsertAuditLogParams{
 		Action:    ev.Action,
@@ -110,9 +121,9 @@ func Record(ctx context.Context, q Recorder, log *slog.Logger, ev Event) {
 			params.MetadataJson = b
 		}
 	}
-	if err := q.InsertAuditLog(ctx, params); err != nil {
-		// Loud-fail to logs; never return to caller. The mutation has
-		// already committed. Fall back to slog.Default() when callers
+	err := q.InsertAuditLog(ctx, params)
+	if err != nil {
+		// Loud-fail to logs. Fall back to slog.Default() when callers
 		// omit the logger (passing nil) — handlers don't need to thread
 		// a logger field through to call Record.
 		if log == nil {
@@ -124,6 +135,7 @@ func Record(ctx context.Context, q Recorder, log *slog.Logger, ev Event) {
 			"target_id", ev.TargetID,
 			"err", err.Error())
 	}
+	return err
 }
 
 func optString(s string) *string {

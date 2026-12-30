@@ -139,8 +139,13 @@ GRANT UPDATE (last_used_at) ON api_tokens TO dcim_lir;
 
 -- The scope on an identity provider role mapping names its target by id,
 -- code or name. Sign-in looks it up; fabrics are further down.
-GRANT SELECT (id, code) ON regions, sites TO dcim_lir;
+GRANT SELECT (id, code) ON regions TO dcim_lir;
+GRANT SELECT (id, code, region_id, organization_id) ON sites TO dcim_lir;
 GRANT SELECT (id, name) ON site_groups, organizations TO dcim_lir;
+
+-- Whether a site named in a request is in the caller's scope, with the
+-- region and organization of a site above.
+GRANT SELECT (site_id, group_id) ON site_group_memberships TO dcim_lir;
 
 -- First and later sign-ins through the console. Installs that only use
 -- OTTER_AUTH_MODE=standalone can leave these two out. password_hash is

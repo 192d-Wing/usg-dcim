@@ -94,6 +94,23 @@ func (s Scope) Union(other Scope) Scope {
 	return out
 }
 
+// matchesNothing reports whether s is empty: not global, and no target in
+// any dimension.
+func (s Scope) matchesNothing() bool {
+	return !s.IsGlobal && len(s.RegionIDs)+len(s.SiteIDs)+len(s.SiteGroupIDs)+len(s.Enclaves)+
+		len(s.Organizations)+len(s.OrganizationIDs)+len(s.Classifications)+len(s.FabricIDs) == 0
+}
+
+// RegionMatches reports whether the region itself is in scope. Unlike
+// EnforceRegionScope, a site in the region is not enough.
+func (s Scope) RegionMatches(regionID uuid.UUID) bool {
+	if s.IsGlobal {
+		return true
+	}
+	_, ok := s.RegionIDs[regionID]
+	return ok
+}
+
 // FabricMatches reports whether fabric_id is reachable under s. Pure:
 // no DB query. Fabric is a leaf dimension with no hierarchy expansion
 // (unlike Site, which can be reached via region or site-group).
@@ -536,11 +553,13 @@ func directScope(scopes map[string]Scope, code string) *Scope {
 	//      site binding and serving fleet-wide data. Now the
 	//      `audit:*` scope is correctly applied to
 	//      FindScope(p, "audit:events:read").
-	if s, ok := scopes[code]; ok {
-		return &s
-	}
-	if s, ok := scopes["*"]; ok {
-		return &s
+	//
+	// An entry that matches nothing (its limits have no usable target) does
+	// not count in 1 and 2: it must not hide a role that does give access.
+	for _, key := range []string{code, "*"} {
+		if s, ok := scopes[key]; ok && !s.matchesNothing() {
+			return &s
+		}
 	}
 	return matchingScope(scopes, code)
 }
@@ -589,6 +608,16 @@ func HoldsGlobally(p Principal, code string) bool {
 		}
 	}
 	return false
+}
+
+// MsgOwnRequest refuses the approval of a request by the person who made it.
+// The web apps show it as it is.
+const MsgOwnRequest = "you made this request; another person must approve it"
+
+// Is reports whether the caller is this user, however they signed in: an API
+// token counts as its owner. No ID matches nobody.
+func (p Principal) Is(user uuid.UUID) bool {
+	return p.Subject != uuid.Nil && p.Subject == user
 }
 
 // patternMatches reports whether `pattern` grants the cap code whose
@@ -723,31 +752,30 @@ func resolveUserScopes(rows []dbq.GetUserScopedCapabilitiesRow) map[string]Scope
 }
 
 // resolveIdpScopes is resolveUserScopes for identity provider role
-// mappings. Unlike there, a scope without a target matches nothing: the
-// query clears targets it can't resolve.
+// mappings, whose scope has no NULLs. The query clears targets it can't
+// resolve, so those match nothing.
 func resolveIdpScopes(rows []dbq.GetIdpRoleScopedCapabilitiesRow) map[string]Scope {
 	out := make(map[string]Scope, len(rows))
 	for _, r := range rows {
-		var add Scope // matches nothing
-		if r.ScopeType == "" || r.ScopeType == "global" {
-			add = GlobalScope()
-		} else if r.TargetID != "" {
-			add = scopeRowToDimension(&r.ScopeType, &r.TargetID)
-		}
-		out[r.Code] = out[r.Code].Union(add)
+		out[r.Code] = out[r.Code].Union(scopeRowToDimension(&r.ScopeType, &r.TargetID))
 	}
 	return out
 }
 
 // scopeRowToDimension turns a single (scope_type, target_id) pair
 // into the corresponding Scope. Empty/NULL scope_type means the
-// assignment is unrestricted — returns GlobalScope.
+// assignment is unrestricted — returns GlobalScope. Any other type needs a
+// target; without one it matches nothing. heron's siteScope.add follows the
+// same rules; keep them in step.
+//
+// COMPLIANCE MAPPING:
+// - NIST 800-53: AC-3 (Access Enforcement) — an incomplete limit gives no access
 func scopeRowToDimension(scopeType, targetID *string) Scope {
 	if scopeType == nil || *scopeType == "" || *scopeType == "global" {
 		return GlobalScope()
 	}
 	if targetID == nil || *targetID == "" {
-		return GlobalScope() // dimension declared but no target → permissive
+		return Scope{}
 	}
 	switch *scopeType {
 	case "region":

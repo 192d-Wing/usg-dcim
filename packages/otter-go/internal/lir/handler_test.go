@@ -54,6 +54,8 @@ type fakeQ struct {
 	requestCountByPool       map[uuid.UUID]int64
 	poolGone                 bool // DeleteLirPool finds no pool
 	audit                    []dbq.InsertAuditLogParams
+	sites                    []uuid.UUID // sites in the caller's scope
+	lastSites                *dbq.ListSiteIDsForExpansionParams
 }
 
 func newFake() *fakeQ {

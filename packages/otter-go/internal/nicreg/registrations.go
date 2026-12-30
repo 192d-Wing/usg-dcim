@@ -5,9 +5,10 @@
 //   - list/get: nicreg:requests:read; non-global scope filters to its orgs.
 //   - submit:  nicreg:requests:update (draft -> submitted).
 //   - cancel:  nicreg:requests:cancel (draft|submitted -> cancelled).
-//   - approve: nicreg:requests:approve (submitted -> approved); records the
+//   - approve: nicreg:requests:approve, unlimited (submitted -> approved), by
+//     someone who neither created nor submitted the form; records the
 //     push_to_arin upstream-routing decision.
-//   - reject:  nicreg:requests:reject (submitted -> rejected).
+//   - reject:  nicreg:requests:reject, unlimited (submitted -> rejected).
 package nicreg
 
 import (
@@ -193,9 +194,22 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 // principal's org-scope for capCode. On any failure it writes the response and
 // returns ok=false — a bad id is 400, a missing row 404, and an out-of-scope
 // row is masked as 404 so it leaks nothing about orgs the caller can't see.
-// Shared by get/submit/cancel/approve/reject so the load+scope preamble lives
-// in one place.
+// Shared by get/submit/cancel; approve and reject use load, as their routes
+// need an unlimited grant.
 func (h *Handler) loadScoped(w http.ResponseWriter, r *http.Request, capCode string) (auth.Principal, dbq.NicRegistration, bool) {
+	p, reg, ok := h.load(w, r)
+	if !ok {
+		return p, dbq.NicRegistration{}, false
+	}
+	if scope := auth.FindScope(p, capCode); scope != nil && !scope.OrganizationMatches(reg.OrganizationID) {
+		httpx.Error(w, http.StatusNotFound, msgNotFound)
+		return p, dbq.NicRegistration{}, false
+	}
+	return p, reg, true
+}
+
+// load is loadScoped without the scope check.
+func (h *Handler) load(w http.ResponseWriter, r *http.Request) (auth.Principal, dbq.NicRegistration, bool) {
 	p, _ := auth.From(r.Context())
 	id, ok := parseUUIDParam(w, r, "id")
 	if !ok {
@@ -204,10 +218,6 @@ func (h *Handler) loadScoped(w http.ResponseWriter, r *http.Request, capCode str
 	reg, err := h.Q.GetNicRegistration(r.Context(), id)
 	if err != nil {
 		mapErr(w, err, msgNotFound)
-		return p, dbq.NicRegistration{}, false
-	}
-	if scope := auth.FindScope(p, capCode); scope != nil && !scope.OrganizationMatches(reg.OrganizationID) {
-		httpx.Error(w, http.StatusNotFound, msgNotFound)
 		return p, dbq.NicRegistration{}, false
 	}
 	return p, reg, true
@@ -252,13 +262,58 @@ func (h *Handler) submit(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	out, err := h.Q.SubmitNicRegistration(r.Context(), reg.ID)
+	out, err := h.runSubmit(r, reg.ID)
 	if err != nil {
 		conflictOr409(w, err, "registration is not a draft; cannot submit")
 		return
 	}
-	auditEvent(r, h, "nicreg.submit", out.ID.String(), nil)
 	httpx.JSON(w, http.StatusOK, out)
+}
+
+// errNotRecorded gives 500, whatever refused the audit row: the caller did
+// nothing wrong. audit.Write has logged the cause.
+var errNotRecorded = errors.New("the submission could not be recorded in the audit log")
+
+// runSubmit submits the form together with its audit row: approve asks that
+// row who the submitter was, so neither may exist without the other. When
+// Pool is nil (tests) there is no transaction to undo the first.
+//
+// COMPLIANCE MAPPING:
+// - NIST 800-53: AU-12 (Audit Record Generation) — no submission without its audit row
+func (h *Handler) runSubmit(r *http.Request, id uuid.UUID) (dbq.NicRegistration, error) {
+	run := func(q Querier, rec audit.Recorder) (dbq.NicRegistration, error) {
+		out, err := q.SubmitNicRegistration(r.Context(), id)
+		if err != nil {
+			return dbq.NicRegistration{}, err
+		}
+		if err := audit.Write(r.Context(), rec, nil, audit.Event{
+			Action: "nicreg.submit", TargetType: "nic_registration", TargetID: id.String(),
+		}); err != nil {
+			return dbq.NicRegistration{}, errNotRecorded
+		}
+		return out, nil
+	}
+	if h.Pool == nil {
+		return run(h.Q, h.Audit)
+	}
+	tx, err := h.Pool.BeginTx(r.Context(), pgx.TxOptions{})
+	if err != nil {
+		return dbq.NicRegistration{}, err
+	}
+	defer func() {
+		rbCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = tx.Rollback(rbCtx)
+	}()
+	q := dbq.New(tx)
+	out, err := run(q, q)
+	if err != nil {
+		return dbq.NicRegistration{}, err
+	}
+	if err := tx.Commit(r.Context()); err != nil {
+		return dbq.NicRegistration{}, err
+	}
+	return out, nil
 }
 
 // ---- cancel (draft|submitted -> cancelled) ----
@@ -292,9 +347,56 @@ type approveReq struct {
 	Notes      *string `json:"notes"`
 }
 
+// refuseOwn answers the approval of a form that the caller created or
+// submitted, that is still a draft, or whose submitter is unknown. Nobody can
+// edit a draft, but someone else can submit it.
+//
+// A draft is refused before asking for the submitter, so submitting at the
+// same moment is no way around this.
+//
+// POAM: POAM-031 — the submitter is known only from the audit log. A column on
+// nic_registrations would be better.
+func (h *Handler) refuseOwn(w http.ResponseWriter, r *http.Request, p auth.Principal, reg dbq.NicRegistration) bool {
+	if p.Is(reg.RequesterUserID) {
+		httpx.Error(w, http.StatusForbidden, auth.MsgOwnRequest)
+		return true
+	}
+	if reg.Status == "draft" {
+		httpx.Error(w, http.StatusConflict, msgNotSubmitted)
+		return true
+	}
+	submitter, err := h.Q.GetNicRegistrationSubmitter(r.Context(), dbq.GetNicRegistrationSubmitterParams{ID: reg.ID, UserID: p.Subject})
+	if err != nil {
+		mapErr(w, err, msgNotFound)
+		return true
+	}
+	if submitter.IsUser && p.Subject != uuid.Nil {
+		httpx.Error(w, http.StatusForbidden, auth.MsgOwnRequest)
+		return true
+	}
+	// One INSERT sets both times of a form that is submitted on creation, so
+	// they are the same. Otherwise someone submitted it later.
+	atCreation := reg.SubmittedAt != nil && reg.SubmittedAt.Equal(reg.CreatedAt)
+	if reg.Status == "submitted" && !atCreation && !submitter.Known {
+		httpx.Error(w, http.StatusConflict, msgUnknownSubmitter)
+		return true
+	}
+	return false
+}
+
+const (
+	msgNotSubmitted     = "registration is not submitted; cannot approve"
+	msgUnknownSubmitter = "it is not known who submitted this form, so it cannot be approved; reject it and make it again"
+)
+
+// approve accepts a form. Nobody approves a form they created or submitted,
+// and there is no way around that.
+//
+// COMPLIANCE MAPPING:
+// - NIST 800-53: AC-5 (Separation of Duties), in part — the account that created or submitted a form cannot approve it, and nobody can if the submitter is unknown; one person with two accounts is not detected
 func (h *Handler) approve(w http.ResponseWriter, r *http.Request) {
-	p, reg, ok := h.loadScoped(w, r, capApprove)
-	if !ok {
+	p, reg, ok := h.load(w, r)
+	if !ok || h.refuseOwn(w, r, p, reg) {
 		return
 	}
 	var body approveReq
@@ -314,7 +416,7 @@ func (h *Handler) approve(w http.ResponseWriter, r *http.Request) {
 		ID: reg.ID, PushToArin: body.PushToArin, DecidedBy: p.Subject, Notes: body.Notes,
 	})
 	if err != nil {
-		conflictOr409(w, err, "registration is not submitted; cannot approve")
+		conflictOr409(w, err, msgNotSubmitted)
 		return
 	}
 	auditEvent(r, h, "nicreg.approve", out.ID.String(), map[string]any{"push_to_arin": body.PushToArin})
@@ -324,7 +426,7 @@ func (h *Handler) approve(w http.ResponseWriter, r *http.Request) {
 // ---- reject (submitted -> rejected) ----
 
 func (h *Handler) reject(w http.ResponseWriter, r *http.Request) {
-	p, reg, ok := h.loadScoped(w, r, capReject)
+	p, reg, ok := h.load(w, r)
 	if !ok {
 		return
 	}

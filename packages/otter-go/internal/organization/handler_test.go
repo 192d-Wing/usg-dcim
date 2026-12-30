@@ -25,10 +25,13 @@ type fakeQ struct {
 	queries int // calls of any kind
 	changes int // calls that write
 	audit   int
+	diff    string // of the last audit row
+	updated dbq.UpdateOrganizationParams
 }
 
-func (f *fakeQ) InsertAuditLog(context.Context, dbq.InsertAuditLogParams) error {
+func (f *fakeQ) InsertAuditLog(_ context.Context, a dbq.InsertAuditLogParams) error {
 	f.audit++
+	f.diff = string(a.DiffJson)
 	return nil
 }
 func (f *fakeQ) inScope(scope []uuid.UUID) []dbq.Organization {
@@ -67,7 +70,15 @@ func (f *fakeQ) CreateOrganization(_ context.Context, a dbq.CreateOrganizationPa
 }
 func (f *fakeQ) UpdateOrganization(_ context.Context, a dbq.UpdateOrganizationParams) (dbq.Organization, error) {
 	f.changes++
-	return f.find(a.ID)
+	f.updated = a
+	o, err := f.find(a.ID)
+	if a.Name != nil {
+		o.Name = *a.Name
+	}
+	if a.ArinSet {
+		o.ArinOrgID = a.ArinOrgID
+	}
+	return o, err
 }
 func (f *fakeQ) CountAsnsForOrganization(context.Context, uuid.UUID) (int64, error) {
 	f.queries++
@@ -279,6 +290,77 @@ func TestUpdate_OwnOrganization(t *testing.T) {
 		if rec.Code != http.StatusOK || f.changes != 1 || f.audit != 1 {
 			t.Errorf("%s: %d %s, %d changes, %d audit rows", name, rec.Code, rec.Body, f.changes, f.audit)
 		}
+	}
+}
+
+// Role mappings find an organization by its name, and ARIN by its handle, so
+// a limited administrator can send both back but not change them.
+func TestUpdate_NameAndArinNeedUnlimited(t *testing.T) {
+	const update = "inventory:organizations:update"
+	f := seeded(1)
+	f.rows[0].Name = "Acme"
+	own, handle, empty := f.rows[0].ID, "ACME-1", ""
+	limited := limitedTo([]string{update}, own)
+	mixed := limitedTo([]string{update}, own)
+	mixed.Capabilities = append(mixed.Capabilities, "*")
+	mixed.Scopes["*"] = auth.GlobalScope()
+	for _, tc := range []struct {
+		name string
+		p    auth.Principal
+		arin *string // stored
+		body string
+		want int
+	}{
+		{"rename", limited, nil, `{"name":"Globex"}`, 403},
+		{"rename, other case", limited, nil, `{"name":"acme"}`, 403},
+		{"set handle", limited, nil, `{"arin_org_id":"ACME-2"}`, 403},
+		{"change handle", limited, &handle, `{"arin_org_id":"ACME-2"}`, 403},
+		{"clear handle", limited, &handle, `{"arin_org_id":null}`, 403},
+		{"clear handle with a wrong type", limited, &handle, `{"arin_org_id":5}`, 403},
+		{"rename with an allowed change", limited, nil, `{"name":"Globex","city":"x"}`, 403},
+		{"form without a change", limited, &handle, `{"name":"Acme","arin_org_id":"ACME-1","city":"x"}`, 200},
+		{"form without a handle", limited, nil, `{"name":"Acme","arin_org_id":null,"city":"x"}`, 200},
+		{"form, empty handle stored", limited, &empty, `{"name":"Acme","arin_org_id":null,"city":"x"}`, 200},
+		{"unlimited", unlimited, &handle, `{"name":"Globex","arin_org_id":null}`, 200},
+		{"unlimited with a narrower role", mixed, &handle, `{"name":"Globex","arin_org_id":null}`, 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f.rows[0].ArinOrgID, f.changes, f.audit = tc.arin, 0, 0
+			rec := send(mountAs(f, tc.p), "PATCH", "/organizations/"+own.String(), tc.body)
+			changed := 0
+			if tc.want == 200 {
+				changed = 1
+			}
+			if rec.Code != tc.want || f.changes != changed || f.audit != changed {
+				t.Fatalf("%d %s, %d changes, %d audit rows; want %d", rec.Code, rec.Body, f.changes, f.audit, tc.want)
+			}
+			// Unchanged values are not written: that could undo a change made meanwhile.
+			if writes := f.updated.Name != nil || f.updated.ArinSet; changed == 1 && writes != (tc.name[:4] == "unli") {
+				t.Errorf("writes name or handle = %v", writes)
+			}
+		})
+	}
+}
+
+// The row shows who an organization was before, and only when that changed.
+func TestUpdate_AuditsIdentity(t *testing.T) {
+	handle := "ACME-1"
+	for body, want := range map[string]string{
+		`{"name":"Globex"}`:                               `{"name":{"new":"Globex","old":"Acme"}}`,
+		`{"arin_org_id":"ACME-2"}`:                        `{"arin_org_id":{"new":"ACME-2","old":"ACME-1"}}`,
+		`{"arin_org_id":null,"name":"Acme"}`:              `{"arin_org_id":{"new":null,"old":"ACME-1"}}`,
+		`{"arin_org_id":"ACME-1","name":"Acme"}`:          ``,
+		`{"city":"x","admin_poc_email":"a@example.test"}`: ``,
+	} {
+		f := seeded(1)
+		f.rows[0].Name, f.rows[0].ArinOrgID = "Acme", &handle
+		if rec := send(mount(f), "PATCH", "/organizations/"+f.rows[0].ID.String(), body); rec.Code != 200 || f.audit != 1 || f.diff != want {
+			t.Errorf("%s: %d, %d audit rows, diff %s; want %s", body, rec.Code, f.audit, f.diff, want)
+		}
+	}
+	f := seeded(1)
+	if rec := send(mount(f), "PATCH", "/organizations/"+uuid.NewString(), `{"name":"x"}`); rec.Code != 404 || f.audit != 0 {
+		t.Errorf("missing: %d, %d audit rows", rec.Code, f.audit)
 	}
 }
 

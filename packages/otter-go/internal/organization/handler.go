@@ -1,6 +1,7 @@
 // Package organization serves /api/v1/organizations. Callers limited by
 // scope see and update only their own organizations; creating and deleting
-// one needs the capability without a limit.
+// one, and changing its name or ARIN handle, needs the capability without a
+// limit.
 package organization
 
 import (

@@ -8,6 +8,7 @@ import Box from '@cloudscape-design/components/box';
 import Spinner from '@cloudscape-design/components/spinner';
 import Alert from '@cloudscape-design/components/alert';
 
+import { heldCaps } from '@/lib/caps';
 import { http, TOKEN_KEY } from '@/lib/http';
 import { takeReturnTo } from '@/lib/return-to';
 
@@ -60,7 +61,7 @@ export async function completeSignIn(params: URLSearchParams): Promise<string> {
     localStorage.setItem(IDENTITY_KEY, JSON.stringify({
       id: me.data.user.id,
       email: me.data.user.email,
-      capabilities: me.data.capabilities ?? [],
+      ...heldCaps(me.data),
     }));
   } catch (err: unknown) {
     // The API explains a refusal (disabled account, email already

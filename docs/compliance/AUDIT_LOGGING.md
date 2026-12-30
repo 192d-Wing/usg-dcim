@@ -1,6 +1,6 @@
 # Audit logging
 
-Scope: the `audit_log` table, the events of LIR, organizations and sign-in, and
+Scope: the `audit_log` table, the events of LIR, NIC forms, organizations and sign-in, and
 [four inventory and alert events](#inventory-and-alert-events). Other parts of DCIM write
 to the same table; their events are not listed here yet. See the [scope note](README.md).
 
@@ -12,6 +12,8 @@ to the same table; their events are not listed here yet. See the [scope note](RE
 - The row is a separate statement after the change. If it fails, the change stands
   and the service logs `audit_write_failed` with the action and target
   ([LIR-09](POAM.md#open-entries)).
+- `nicreg.submit` is the exception: the submission and its row are one transaction. If the
+  row cannot be written, the form stays a draft (`TestSubmitForm_NeedsAuditRow_Live`).
 - Sign-in events are written by `internal/auth`.
 
 ## Record fields
@@ -25,8 +27,8 @@ to the same table; their events are not listed here yet. See the [scope note](RE
 | `actor_ip` | Filled for failed sign-ins and for console sign-in events only. The address the nearest proxy reported, or, with `global.config.trustedProxies` set, the first one before the listed proxies ([LIR-08](POAM.md#open-entries)). In the console this is the gateway's address, not the user's |
 | `action` | Event name, see below |
 | `target_type`, `target_id` | The object changed |
-| `site_id` | The site, if the event has one. LIR events have none |
-| `request_id` | Not filled for LIR events |
+| `site_id` | The site, if the event has one. LIR and NIC form events have none |
+| `request_id` | Not filled for LIR and NIC form events |
 | `success` | False for refused sign-ins, and for an asset import in which rows failed and none was saved |
 | `diff_json` | Changed fields, on some updates; for LIR, those of pools; for assets, the rack only |
 | `metadata_json` | Extra details. For requests signed in through usg-ops-console also `console_sid` and `console_jti`, which match the console gateway's own records |
@@ -78,13 +80,32 @@ router and checks that each leaves a row with an actor.
 
 A refused pool delete changes nothing and leaves no row (`TestPoolDelete_Live`).
 
+## NIC form events
+
+`otter-go` writes these, with the target type `nic_registration`:
+
+| Action | When | Extra details |
+|---|---|---|
+| `nicreg.create` | A form is saved as a draft or submitted at once | `template_type`, `organization_id`, `status` |
+| `nicreg.submit` | A draft is submitted. Approval reads this row to refuse the submitter. Without it, approval of the form gives 409 ([POAM-031](POAM.md#open-entries)) | |
+| `nicreg.cancel` | A form is cancelled | |
+| `nicreg.approve` | A form is approved | `push_to_arin`, empty if not chosen |
+| `nicreg.reject` | A form is rejected | |
+
+Notes on a decision or cancellation are not in the row. `TestDecisionScope_Live` checks
+that each approval and rejection writes one row with the actor, and `push_to_arin` for an
+approval. `TestSubmitForm_NeedsAuditRow_Live` checks the row of a submission. No test
+checks the rows of `nicreg.create` and `nicreg.cancel`.
+
 ## Organization events
 
 `otter-go` writes `organization.create`, `organization.update` and
-`organization.delete`, with the organization as target. Rows for updates do not name
-the changed fields ([LIR-11](POAM.md#open-entries)). Unit tests check that each change
-writes one row (`TestUpdate_OwnOrganization`, `TestCreateDelete_NeedUnlimited`), but not
-its content.
+`organization.delete`, with the organization as target. Rows for updates show
+the old and new name and ARIN handle if they changed, and `site.update` the old and new
+organization of a site. Other changed fields are not named
+([LIR-11](POAM.md#open-entries)). Tests check that each change writes one row
+(`TestUpdate_OwnOrganization`, `TestCreateDelete_NeedUnlimited`) and the old and new values
+(`TestUpdate_AuditsIdentity`, `TestUpdate_AuditsOwner`, `TestOwnerFields_Live`).
 
 ## Inventory and alert events
 
@@ -142,7 +163,7 @@ recorded too, but not described here yet.
   delete them (`TestRestrictedRole_RefusesTheRest_Live`). By default `lir` uses the
   owner's login instead ([LIR-01](POAM.md#open-entries)).
 - `GET /api/v1/audit/log` needs `audit:events:read`. Users limited to certain sites
-  see only rows of those sites, so they see no LIR events.
+  see only rows of those sites, so they see no LIR or NIC form events.
 
 ## Retention and export
 

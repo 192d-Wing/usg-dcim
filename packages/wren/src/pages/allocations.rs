@@ -1,7 +1,7 @@
 //! Allocations: the blocks organizations hold, from hand-out to return.
 
 use super::paging::{range_note, use_paged};
-use super::parts::{Clip, NOTES_MAX, PageHead, show, text, use_names};
+use super::parts::{Clip, LimitNote, NOTES_MAX, PageHead, limited_actions, show, text, use_names};
 use crate::api::types::{Allocation, AllocationStatus, ArinStatus};
 use crate::api::{Api, ApiError, Load, use_action, use_resource};
 use crate::components::{
@@ -21,6 +21,17 @@ enum Step {
 #[component]
 pub fn Allocations() -> Html {
     let session = use_session();
+    let me = &session.identity;
+    let can_return = session.can("lir:allocations:return-request");
+    let can_confirm = me.can_unlimited("lir:allocations:return-confirm");
+    let can_retry = me.can_unlimited("lir:allocations:arin-retry");
+    let limited = limited_actions(
+        me,
+        &[
+            ("lir:allocations:return-confirm", "confirm returns"),
+            ("lir:allocations:arin-retry", "retry ARIN"),
+        ],
+    );
     let paged = use_paged((), |api, (), offset| async move {
         api.allocations(None, offset).await
     });
@@ -49,9 +60,6 @@ pub fn Allocations() -> Html {
                 </Button>
             }
         };
-        let can_return = session.can("lir:allocations:return-request");
-        let can_confirm = session.can("lir:allocations:return-confirm");
-        let can_retry = session.can("lir:allocations:arin-retry");
         Row {
             key: a.id.clone(),
             cells: vec![
@@ -140,6 +148,9 @@ pub fn Allocations() -> Html {
                 title="Allocations" lead="Address blocks the registry has given out, newest first."
                 onrefresh={allocations.reload.clone()} refreshing={allocations.loading}
             />
+            if let Some(change) = limited {
+                <LimitNote {change} />
+            }
             { paged.pager("Last") }
             { list }
             { paged.end_pager() }

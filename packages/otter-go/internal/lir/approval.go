@@ -26,6 +26,27 @@ import (
 	"github.com/usg-dcim/packages/otter-go/internal/httpx"
 )
 
+// ---- who may decide ----
+
+// mayDecide is the one place that says who decides on requests, returns and
+// ARIN retries: NIC staff, who hold capCode without a scope limit. A limit to
+// an organization is not enough, or a limited tenant could approve its own
+// request. Who made a request is checked in loadApprovableRequest.
+// Ask it before loading anything, so that a refusal does not tell whether the
+// request or allocation exists. It writes the refusal itself.
+//
+// COMPLIANCE MAPPING:
+// - NIST 800-53: AC-3 (Access Enforcement) — decisions need an unlimited grant
+// - NIST 800-53: AC-5 (Separation of Duties), in part — a grant limited to an organization cannot decide; see approveRequest for one's own request
+func mayDecide(w http.ResponseWriter, r *http.Request, capCode string) (auth.Principal, bool) {
+	p, _ := auth.From(r.Context())
+	if !auth.HoldsGlobally(p, capCode) {
+		httpx.Error(w, http.StatusForbidden, capCode+" is limited by scope; this change needs it without a limit")
+		return p, false
+	}
+	return p, true
+}
+
 // ---- approve ----
 
 type approveReq struct {
@@ -38,8 +59,16 @@ type approveResponse struct {
 	Allocation dbq.LirAllocation `json:"allocation"`
 }
 
+// approveRequest gives the requested space. Nobody approves a request they
+// made, and there is no way around that.
+//
+// COMPLIANCE MAPPING:
+// - NIST 800-53: AC-5 (Separation of Duties), in part — the account that made a request cannot approve it; one person with two accounts is not detected, and confirming a return is not covered
 func (h *Handler) approveRequest(w http.ResponseWriter, r *http.Request) {
-	p, _ := auth.From(r.Context())
+	p, ok := mayDecide(w, r, capRequestsApprove)
+	if !ok {
+		return
+	}
 	requestID, ok := parseUUIDParam(w, r, "id")
 	if !ok {
 		return
@@ -194,10 +223,10 @@ func splitApprovalRow(r dbq.ApproveLirRequestRow) (dbq.LirRequest, dbq.LirAlloca
 	return req, alloc
 }
 
-// loadApprovableRequest fetches the request, org-scope checks against
-// lir:requests:approve, and verifies it's still pending. Returns
-// (request, true) on success or writes the appropriate error and
-// returns (_, false).
+// loadApprovableRequest fetches the request and verifies that someone else
+// made it and that it's still pending. No query changes the requester, so
+// this holds until the write. Returns (request, true) on success or writes the appropriate
+// error and returns (_, false).
 func (h *Handler) loadApprovableRequest(
 	r *http.Request, w http.ResponseWriter, p auth.Principal, requestID uuid.UUID,
 ) (dbq.LirRequest, bool) {
@@ -206,9 +235,8 @@ func (h *Handler) loadApprovableRequest(
 		mapErr(w, err, msgRequestNotFound)
 		return dbq.LirRequest{}, false
 	}
-	if scope := auth.FindScope(p, capRequestsApprove); scope != nil && !scope.OrganizationMatches(existing.OrganizationID) {
-		// Out-of-scope: 404 not 403 to mirror the get/cancel posture.
-		httpx.Error(w, http.StatusNotFound, msgRequestNotFound)
+	if p.Is(existing.RequesterUserID) {
+		httpx.Error(w, http.StatusForbidden, auth.MsgOwnRequest)
 		return dbq.LirRequest{}, false
 	}
 	if existing.Status != "pending_approval" {
@@ -325,7 +353,10 @@ type rejectReq struct {
 }
 
 func (h *Handler) rejectRequest(w http.ResponseWriter, r *http.Request) {
-	p, _ := auth.From(r.Context())
+	p, ok := mayDecide(w, r, capRequestsReject)
+	if !ok {
+		return
+	}
 	requestID, ok := parseUUIDParam(w, r, "id")
 	if !ok {
 		return
@@ -341,10 +372,6 @@ func (h *Handler) rejectRequest(w http.ResponseWriter, r *http.Request) {
 	existing, err := h.Q.GetLirRequest(r.Context(), requestID)
 	if err != nil {
 		mapErr(w, err, msgRequestNotFound)
-		return
-	}
-	if scope := auth.FindScope(p, capRequestsReject); scope != nil && !scope.OrganizationMatches(existing.OrganizationID) {
-		httpx.Error(w, http.StatusNotFound, msgRequestNotFound)
 		return
 	}
 	if existing.Status != "pending_approval" {

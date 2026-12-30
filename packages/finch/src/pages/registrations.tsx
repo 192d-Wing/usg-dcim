@@ -9,13 +9,16 @@
 //   nicreg:requests:read    → Registrations list
 //   nicreg:requests:update  → Submit a draft
 //   nicreg:requests:cancel  → Cancel
-//   nicreg:requests:approve → Approve (+ push_to_arin)
-//   nicreg:requests:reject  → Reject
+//   nicreg:requests:approve → Approve (+ push_to_arin), only without a scope limit
+//   nicreg:requests:reject  → Reject, only without a scope limit
+//
+// Nobody approves a registration they made; rejecting or cancelling it is fine.
 import { useMemo, useState } from 'react';
 import { useGetIdentity } from '@refinedev/core';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 
+import Alert from '@cloudscape-design/components/alert';
 import Badge from '@cloudscape-design/components/badge';
 import Box from '@cloudscape-design/components/box';
 import Button from '@cloudscape-design/components/button';
@@ -38,7 +41,7 @@ import {
   getTemplate,
   templateOptions,
 } from '@/nic/templates';
-import { hasCap } from '@/lib/caps';
+import { hasCap, hasUnlimitedCap, type HeldCaps } from '@/lib/caps';
 import { http } from '@/lib/http';
 
 type Organization = { id: string; name: string };
@@ -58,17 +61,22 @@ type NicRegistration = {
   updated_at: string;
 };
 
+/** The signed-in user, as far as these screens need it. */
+type Me = HeldCaps & { id?: string | null };
+
 const LIST_KEY = ['nic-registrations'];
 
+const DONE = { submit: 'submitted', cancel: 'cancelled', approve: 'approved', reject: 'rejected' } as const;
+
 export function RegistrationsPage() {
-  const { data: identity } = useGetIdentity<{ email: string | null; capabilities: string[] }>();
+  const { data: identity } = useGetIdentity<Me>();
   const caps = identity?.capabilities ?? [];
   const canCreate = hasCap(caps, 'nicreg:requests:create');
   const canRead = hasCap(caps, 'nicreg:requests:read');
 
   const tabs: { id: string; label: string; content: React.ReactNode }[] = [];
   if (canCreate) tabs.push({ id: 'new', label: 'New registration', content: <NewRegistrationTab /> });
-  if (canRead) tabs.push({ id: 'list', label: 'Registrations', content: <RegistrationsListTab caps={caps} /> });
+  if (canRead) tabs.push({ id: 'list', label: 'Registrations', content: <RegistrationsListTab me={identity} /> });
 
   if (tabs.length === 0) {
     return (
@@ -208,7 +216,7 @@ function NewRegistrationTab() {
 
 // ---------- Registrations list + review ----------
 
-function RegistrationsListTab({ caps }: { caps: string[] }) {
+function RegistrationsListTab({ me }: { me: Me | undefined }) {
   const orgsQ = useOrgs();
   const orgName = useMemo(() => {
     const m = new Map<string, string>();
@@ -248,7 +256,7 @@ function RegistrationsListTab({ caps }: { caps: string[] }) {
       />
       {active && (
         <ReviewModal
-          caps={caps}
+          me={me}
           registration={active}
           orgLabel={orgName(active.organization_id)}
           onClose={() => setActive(null)}
@@ -258,13 +266,13 @@ function RegistrationsListTab({ caps }: { caps: string[] }) {
   );
 }
 
-function ReviewModal({
-  caps,
+export function ReviewModal({
+  me,
   registration,
   orgLabel,
   onClose,
 }: {
-  caps: string[];
+  me: Me | undefined;
   registration: NicRegistration;
   orgLabel: string;
   onClose: () => void;
@@ -285,16 +293,25 @@ function ReviewModal({
 
   const isDraft = registration.status === 'draft';
   const isSubmitted = registration.status === 'submitted';
-  const canUpdate = hasCap(caps, 'nicreg:requests:update');
-  const canCancel = hasCap(caps, 'nicreg:requests:cancel');
-  const canApprove = hasCap(caps, 'nicreg:requests:approve');
-  const canReject = hasCap(caps, 'nicreg:requests:reject');
+  const canUpdate = hasCap(me?.capabilities, 'nicreg:requests:update');
+  const canCancel = hasCap(me?.capabilities, 'nicreg:requests:cancel');
+  const holdsApprove = hasUnlimitedCap(me, 'nicreg:requests:approve');
+  // Without both IDs this is unknown: offer Approve and let the API decide.
+  const isOwn = !!me?.id && me.id === registration.requester_user_id;
+  const canApprove = holdsApprove && !isOwn;
+  const canReject = hasUnlimitedCap(me, 'nicreg:requests:reject');
 
-  async function act(path: string, body?: Record<string, unknown>) {
+  // The note goes with a decision and with a cancellation.
+  const mayCancel = (isDraft || isSubmitted) && canCancel;
+  const mayDecide = isSubmitted && (canApprove || canReject);
+  let noteLabel = 'Decision notes';
+  if (mayCancel) noteLabel = mayDecide ? 'Decision or cancellation notes' : 'Cancellation note';
+
+  async function act(path: keyof typeof DONE, body?: Record<string, unknown>) {
     setBusy(true);
     try {
       await http.post(`/nic-registrations/${registration.id}/${path}`, body ?? null);
-      toast.success(`Registration ${path}d`);
+      toast.success(`Registration ${DONE[path]}`);
       await qc.invalidateQueries({ queryKey: LIST_KEY });
       onClose();
     } catch (err: any) {
@@ -321,7 +338,7 @@ function ReviewModal({
             {isDraft && canUpdate && (
               <Button disabled={busy} onClick={() => act('submit')}>Submit</Button>
             )}
-            {(isDraft || isSubmitted) && canCancel && (
+            {mayCancel && (
               <Button disabled={busy} onClick={() => act('cancel', { notes })}>Cancel registration</Button>
             )}
             {isSubmitted && canReject && (
@@ -351,15 +368,18 @@ function ReviewModal({
             readOnly
           />
         )}
-        {isSubmitted && (canApprove || canReject) && (
-          <Container header={<Header variant="h3">Decision</Header>}>
+        {isSubmitted && holdsApprove && isOwn && (
+          <Alert type="info">You made this request. Another person must approve it.</Alert>
+        )}
+        {(mayDecide || mayCancel) && (
+          <Container header={<Header variant="h3">{mayDecide ? 'Decision' : 'Cancellation'}</Header>}>
             <SpaceBetween size="m">
-              {canApprove && tmpl?.arinEligible && (
+              {isSubmitted && canApprove && tmpl?.arinEligible && (
                 <Checkbox checked={pushToArin} onChange={({ detail }) => setPushToArin(detail.checked)}>
                   Flow this registration up to ARIN on approval
                 </Checkbox>
               )}
-              <FormField label="Decision notes">
+              <FormField label={noteLabel}>
                 <Textarea value={notes} onChange={({ detail }) => setNotes(detail.value)} />
               </FormField>
             </SpaceBetween>

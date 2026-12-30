@@ -229,10 +229,6 @@ const (
 	assignmentsQuery = "testdata/assignment-targets-query.sql"
 )
 
-// noTarget ends organizations_seen for someone who is unlimited only because
-// a scope of a direct role has no target.
-const noTarget = "; UNLIMITED by a scope without a target"
-
 // upgradeRow is what the query reports; the zero value is "no row".
 type upgradeRow struct{ poolsLost, orgChangesLimited, seen string }
 
@@ -241,12 +237,12 @@ func (e *scopeEnv) checkUpgradeRow(t *testing.T, cred credential, row upgradeRow
 	t.Helper()
 	seen := e.list(t, cred, "/organizations", "name")
 	want := ""
-	switch reported := strings.TrimSuffix(row.seen, noTarget); reported {
+	switch row.seen {
 	case "", "all":
 		want = "Acme Globex"
 	case "NONE":
 	default:
-		want = strings.ReplaceAll(strings.TrimPrefix(reported, "only: "), ", ", " ")
+		want = strings.ReplaceAll(strings.TrimPrefix(row.seen, "only: "), ", ", " ")
 	}
 	if seen != want {
 		t.Errorf("sees %q, query says %q", seen, row.seen)
@@ -342,24 +338,24 @@ func TestUpgradeQuery_Live(t *testing.T) {
 		}
 		mapped(tc.name, tc.want, tc.codes, tc.dim, tc.target)
 	}
-	// Direct roles and mappings treat these differently.
+	// Direct roles need an ID; mappings take a name as well.
 	tenant := []string{"lir:requests:create"}
 	direct("name instead of ID", none, tenant, scopeRow{"organization", "Acme"})
 	mapped("name instead of ID", onlyAcme, tenant, "organization", "Acme")
 	mapped("unknown name", none, tenant, "organization", "Initech")
-	mistake := upgradeRow{seen: "all" + noTarget}
-	direct("scope without target", mistake, star, scopeRow{"organization", ""})
-	direct("site scope without target", mistake, star, scopeRow{"site", ""})
-	direct("one scope with a target, one without", mistake, star, acme, scopeRow{"organization", ""})
-	direct("pools, scope without target", upgradeRow{seen: "NONE" + noTarget}, []string{"lir:pools:*"}, scopeRow{"organization", ""})
+	nothing := upgradeRow{pools, orgChanges, "NONE"}
+	direct("scope without target", nothing, star, scopeRow{"organization", ""})
+	direct("site scope without target", nothing, star, scopeRow{"site", ""})
+	direct("one scope with a target, one without", upgradeRow{pools, orgChanges, "only: Acme"}, star, acme, scopeRow{"organization", ""})
+	direct("pools, scope without target", upgradeRow{pools, "", "NONE"}, []string{"lir:pools:*"}, scopeRow{"organization", ""})
 	direct("unrelated right, scope without target", none, []string{"dns:zones:read"}, scopeRow{"organization", ""})
 	direct("global scope and one without target", upgradeRow{}, star, scopeRow{"global", ""}, scopeRow{"site", ""})
-	mixed := direct("pools for Acme, tenant without target", upgradeRow{pools, "", "all" + noTarget}, []string{"lir:pools:*"}, acme)
+	mixed := direct("pools for Acme, tenant without target", upgradeRow{pools, "", "NONE"}, []string{"lir:pools:*"}, acme)
 	e.grant(mixed, e.newRole(tenant...), scopeRow{"organization", ""})
 	unlimitedToo := direct("scope without target and an unlimited role", upgradeRow{}, star, scopeRow{"organization", ""})
 	e.grant(unlimitedToo, e.newRole("*:*:*"))
-	mapped("scope without target", upgradeRow{pools, orgChanges, "NONE"}, star, "organization", "")
-	mapped("target without scope", upgradeRow{pools, orgChanges, "NONE"}, star, "", "Acme")
+	mapped("scope without target", nothing, star, "organization", "")
+	mapped("target without scope", nothing, star, "", "Acme")
 	// Every spelling of an ID that the API accepts, and one it does not.
 	for _, id := range []string{"{" + orgAcme + "}", "urn:uuid:" + orgAcme, "URN:UUID:" + strings.ToUpper(orgAcme), strings.ReplaceAll(orgAcme, "-", "")} {
 		direct("ID written "+id, onlyAcme, tenant, scopeRow{"organization", id})
@@ -424,7 +420,7 @@ func TestAssignmentTargetsQuery_Live(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const notID, unlimited = "not the ID of an organization: matches nothing", "no target: the role is unlimited"
+	const notID, noTarget = "not the ID of an organization: matches nothing", "no target: matches nothing"
 	want := map[string]string{}
 	for _, tc := range []struct {
 		scope scopeRow
@@ -436,8 +432,8 @@ func TestAssignmentTargetsQuery_Live(t *testing.T) {
 		{scopeRow{"organization", "Acme"}, orgAcme + " " + notID},
 		{scopeRow{"organization", "acme"}, "none " + notID},
 		{scopeRow{"organization", unused}, "none " + notID},
-		{scopeRow{"organization", ""}, "none " + unlimited},
-		{scopeRow{"site", ""}, "none " + unlimited},
+		{scopeRow{"organization", ""}, "none " + noTarget},
+		{scopeRow{"site", ""}, "none " + noTarget},
 		{scopeRow{"site", siteEast}, ""},
 		{scopeRow{"global", ""}, ""},
 	} {

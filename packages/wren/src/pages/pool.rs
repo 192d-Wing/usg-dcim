@@ -1,9 +1,9 @@
 //! One pool: its settings and the blocks it gives out space from.
 
 use super::paging::{range_note, use_paged};
-use super::parts::{none, range, show, use_form};
+use super::parts::{LimitNote, none, range, show, use_form};
 use super::pool_form::{PoolFields, PoolText};
-use super::pools::{LimitNote, PoolState};
+use super::pools::PoolState;
 use super::source_block::Attach;
 use crate::api::types::{Pool, PoolPatch, PoolSupernet};
 use crate::api::{use_action, use_resource};
@@ -27,8 +27,8 @@ pub fn PoolPage(p: &PoolPageProps) -> Html {
     let can_update = me.can_unlimited("lir:pools:update");
     let can_delete = me.can_unlimited("lir:pools:delete");
     let limited = [
-        ("lir:pools:update", "change"),
-        ("lir:pools:delete", "delete"),
+        ("lir:pools:update", "change pools"),
+        ("lir:pools:delete", "delete pools"),
     ]
     .into_iter()
     .find_map(|(capability, change)| me.is_limited(capability).then_some(change));

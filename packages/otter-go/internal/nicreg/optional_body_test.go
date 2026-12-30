@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -23,6 +24,8 @@ type fakeQ struct {
 	decided bool
 	notes   *string
 	push    *bool
+
+	submitter uuid.UUID // who submitted the draft of someone else
 }
 
 func (f *fakeQ) GetNicRegistration(_ context.Context, id uuid.UUID) (dbq.NicRegistration, error) {
@@ -30,6 +33,13 @@ func (f *fakeQ) GetNicRegistration(_ context.Context, id uuid.UUID) (dbq.NicRegi
 		return dbq.NicRegistration{}, pgx.ErrNoRows
 	}
 	return f.reg, nil
+}
+func (f *fakeQ) SubmitNicRegistration(context.Context, uuid.UUID) (dbq.NicRegistration, error) {
+	return f.reg, nil
+}
+func (f *fakeQ) GetNicRegistrationSubmitter(_ context.Context, a dbq.GetNicRegistrationSubmitterParams) (dbq.GetNicRegistrationSubmitterRow, error) {
+	known := a.ID == f.reg.ID && f.submitter != uuid.Nil
+	return dbq.GetNicRegistrationSubmitterRow{Known: known, IsUser: known && a.UserID == f.submitter}, nil
 }
 func (f *fakeQ) CancelNicRegistration(_ context.Context, a dbq.CancelNicRegistrationParams) (dbq.NicRegistration, error) {
 	f.decided, f.notes = true, a.Notes
@@ -77,7 +87,7 @@ func TestOptionalBodies(t *testing.T) {
 		return resp.StatusCode, strings.TrimSpace(string(got))
 	}
 	newFake := func() *fakeQ {
-		return &fakeQ{reg: dbq.NicRegistration{ID: uuid.New(), OrganizationID: org, TemplateType: "network"}}
+		return &fakeQ{reg: dbq.NicRegistration{ID: uuid.New(), OrganizationID: org, TemplateType: "network", Status: "submitted", SubmittedAt: &time.Time{}}}
 	}
 	for _, action := range []string{"cancel", "approve", "reject"} {
 		for _, tc := range []struct {
@@ -109,9 +119,33 @@ func TestOptionalBodies(t *testing.T) {
 				t.Errorf("%s, %s: push_to_arin %v, want %v", action, tc.name, f.push, want)
 			}
 		}
+		// Only NIC staff decide, so a limit refuses approve and reject even
+		// for one's own organization.
+		foreign, own := 403, 403
+		if action == "cancel" {
+			foreign, own = 404, 200
+		}
+		for limitedTo, want := range map[uuid.UUID]int{other: foreign, org: own} {
+			f := newFake()
+			if code, got := send(f, limitedTo, action, `{"notes":"x"}`, true); code != want || f.decided != (want == 200) {
+				t.Errorf("%s, limited, own %v: %d %s, decided %v; want %d", action, limitedTo == org, code, got, f.decided, want)
+			}
+		}
+	}
+
+	// A narrower role beside an unlimited one takes nothing away.
+	for _, action := range []string{"approve", "reject"} {
 		f := newFake()
-		if code, got := send(f, other, action, `{"notes":"x"}`, true); code != 404 || f.decided {
-			t.Errorf("%s for another organization: %d %s, decided %v", action, code, got, f.decided)
+		narrow := auth.Scope{OrganizationIDs: map[uuid.UUID]struct{}{other: {}}}
+		p := auth.Principal{Capabilities: []string{"*", capApprove, capReject},
+			Scopes: map[string]auth.Scope{"*": auth.GlobalScope(), capApprove: narrow, capReject: narrow}}
+		r := chi.NewRouter()
+		(&Handler{Q: f}).Mount(r)
+		req := httptest.NewRequest("POST", "/nic-registrations/"+f.reg.ID.String()+"/"+action, nil)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req.WithContext(auth.WithPrincipal(req.Context(), p)))
+		if rec.Code != 200 || !f.decided {
+			t.Errorf("%s, unlimited with a narrower role: %d %s", action, rec.Code, rec.Body)
 		}
 	}
 

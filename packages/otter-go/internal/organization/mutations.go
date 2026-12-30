@@ -164,13 +164,44 @@ func (u *updateReq) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// identityDiff lists the name and ARIN handle that differ between old and new,
+// for the audit log.
+func identityDiff(old, new dbq.Organization) map[string]any {
+	diff := map[string]any{}
+	if old.Name != new.Name {
+		diff["name"] = map[string]any{"old": old.Name, "new": new.Name}
+	}
+	if orEmpty(old.ArinOrgID) != orEmpty(new.ArinOrgID) {
+		diff["arin_org_id"] = map[string]any{"old": old.ArinOrgID, "new": new.ArinOrgID}
+	}
+	if len(diff) == 0 {
+		return nil
+	}
+	return diff
+}
+
+func orEmpty(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
+// update changes an organization in the caller's scope. Identity provider
+// mappings find an organization by its name, and ARIN by its handle, so
+// changing them needs the capability without a limit.
+//
+// COMPLIANCE MAPPING:
+// - NIST 800-53: AC-3 (Access Enforcement) — organization name and ARIN handle need an unlimited grant
+// - NIST 800-53: AU-3 (Content of Audit Records) — the row shows the old and new name and handle
 func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 	id, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
 		httpx.Error(w, http.StatusBadRequest, "id is not a uuid")
 		return
 	}
-	if p, _ := auth.From(r.Context()); !inScope(p, id, capUpdate) {
+	p, _ := auth.From(r.Context())
+	if !inScope(p, id, capUpdate) {
 		httpx.Error(w, http.StatusNotFound, msgNotFound)
 		return
 	}
@@ -178,6 +209,24 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		httpx.Error(w, http.StatusBadRequest, "bad request body")
 		return
+	}
+	identity := req.Name != nil || req.arinSet
+	var before dbq.Organization
+	if identity {
+		if before, err = h.Q.GetOrganization(r.Context(), id); err != nil {
+			mapErr(w, err, msgNotFound)
+			return
+		}
+	}
+	if identity && !auth.HoldsGlobally(p, capUpdate) {
+		if req.Name != nil && *req.Name != before.Name ||
+			req.arinSet && orEmpty(req.ArinOrgID) != orEmpty(before.ArinOrgID) {
+			httpx.Error(w, http.StatusForbidden, "changing name or arin_org_id needs "+capUpdate+" without a scope limit")
+			return
+		}
+		// Forms send all fields. Writing unchanged ones could undo a change
+		// made meanwhile.
+		identity, req.Name, req.arinSet = false, nil, false
 	}
 	out, err := h.Q.UpdateOrganization(r.Context(), dbq.UpdateOrganizationParams{
 		ID:      id,
@@ -206,7 +255,11 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 		mapErr(w, err, msgNotFound)
 		return
 	}
-	audit.Record(r.Context(), h.Audit, nil, audit.Event{Action: "organization.update", TargetType: "organization", TargetID: id.String()})
+	var diff map[string]any
+	if identity {
+		diff = identityDiff(before, out)
+	}
+	audit.Record(r.Context(), h.Audit, nil, audit.Event{Action: "organization.update", TargetType: "organization", TargetID: id.String(), Diff: diff})
 	httpx.JSON(w, http.StatusOK, out)
 }
 

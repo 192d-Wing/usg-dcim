@@ -368,7 +368,7 @@ fn Screen(p: &ScreenProps) -> Html {
 fn HomeScreen() -> Html {
     let navigator = use_navigator().expect("inside the router");
     let session = use_session();
-    let target = home(|c| session.can(c));
+    let target = home(|c| session.can(c), |c| session.identity.can_unlimited(c));
     use_effect_with(target.clone(), move |target| {
         if let Some(route) = target {
             navigator.replace(route);

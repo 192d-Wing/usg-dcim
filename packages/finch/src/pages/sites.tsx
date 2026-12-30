@@ -5,7 +5,7 @@
 // remains the bulk bring-up path; this covers the one-off site.
 
 import { useState } from 'react';
-import { useInvalidate, useList, useTable } from '@refinedev/core';
+import { useGetIdentity, useInvalidate, useList, useTable } from '@refinedev/core';
 import { useNavigate } from 'react-router';
 import { toast } from 'sonner';
 
@@ -24,7 +24,7 @@ import SpaceBetween from '@cloudscape-design/components/space-between';
 import StatusIndicator from '@cloudscape-design/components/status-indicator';
 import Table from '@cloudscape-design/components/table';
 
-import { hasCapability } from '@/lib/access-control-provider';
+import { hasCap, hasUnlimitedCap, type HeldCaps } from '@/lib/caps';
 import { http } from '@/lib/http';
 
 type Site = {
@@ -61,8 +61,12 @@ export function SitesListPage() {
   const data = result.data ?? [];
   const total = result.total ?? 0;
 
-  const canCreate = hasCapability('inventory:sites:create');
-  const canUpdate = hasCapability('inventory:sites:update');
+  const { data: held } = useGetIdentity<HeldCaps>();
+  // The API lets a limited user create a site only with an enclave and a
+  // classification in their scope. The form has neither field, so for them it
+  // would always be refused.
+  const canCreate = hasUnlimitedCap(held, 'inventory:sites:create');
+  const canUpdate = hasCap(held?.capabilities, 'inventory:sites:update');
 
   async function refresh() {
     // Refine's own invalidation — hand-built react-query keys never
@@ -175,7 +179,7 @@ export function SitesListPage() {
   );
 }
 
-function SiteFormModal({
+export function SiteFormModal({
   site, onDismiss, onSaved,
 }: Readonly<{
   site: Site | null;
@@ -183,6 +187,9 @@ function SiteFormModal({
   onSaved: (newId: string | null) => void;
 }>) {
   const isEdit = site !== null;
+  const { data: held } = useGetIdentity<HeldCaps>();
+  // A new region is in nobody's scope: the API refuses every limited user.
+  const canCreateRegion = hasUnlimitedCap(held, 'inventory:regions:create');
   const invalidate = useInvalidate();
 
   const regions = useList<Region>({
@@ -278,7 +285,9 @@ function SiteFormModal({
           <FormField
             label="Region"
             errorText={errors.region}
-            description={regionOpts.length === 0 ? 'None yet — use + New to create one.' : undefined}
+            description={regionOpts.length > 0
+              ? undefined
+              : canCreateRegion ? 'None yet — use + New to create one.' : 'None yet. Ask an administrator to create one.'}
           >
             <SpaceBetween size="xs" direction="horizontal">
               <Select
@@ -290,7 +299,7 @@ function SiteFormModal({
                 statusType={regions.query.isLoading ? 'loading' : 'finished'}
                 expandToViewport
               />
-              <Button iconName="add-plus" onClick={quickCreateRegion}>New</Button>
+              {canCreateRegion && <Button iconName="add-plus" onClick={quickCreateRegion}>New</Button>}
             </SpaceBetween>
           </FormField>
         )}

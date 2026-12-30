@@ -82,6 +82,16 @@ describe('SSO callback', () => {
     expect(session.store.size).toBe(0);
   });
 
+  test('keeps which capabilities have no limit', async () => {
+    http.defaults.adapter = vi.fn(async (config: any) => {
+      const r = await answer(config);
+      return { ...r, data: { ...r.data, capabilities: ['a:b:c'], unlimited_capabilities: [] } };
+    });
+    await completeSignIn(params('code=c'));
+    expect(JSON.parse(local.store.get('dcim.identity')!))
+      .toMatchObject({ capabilities: ['a:b:c'], unlimited_capabilities: [] });
+  });
+
   test.each([
     ['error=access_denied&error_description=No', 'No'],
     ['', 'Missing authorization code in callback URL.'],

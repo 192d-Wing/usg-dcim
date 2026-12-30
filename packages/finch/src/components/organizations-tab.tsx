@@ -3,6 +3,7 @@
 // templates so the same record can be copy-pasted into ARIN Online.
 
 import { useState } from 'react';
+import { useGetIdentity } from '@refinedev/core';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 
@@ -19,10 +20,11 @@ import Modal from '@cloudscape-design/components/modal';
 import SpaceBetween from '@cloudscape-design/components/space-between';
 import Table from '@cloudscape-design/components/table';
 
+import { hasCap, hasUnlimitedCap, type HeldCaps } from '@/lib/caps';
 import { http } from '@/lib/http';
 import { LoadError } from './dhcp/shared';
 
-type Organization = {
+export type Organization = {
   id: string;
   name: string;
   arin_org_id: string | null;
@@ -52,7 +54,14 @@ type Organization = {
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const COUNTRY_RE = /^[A-Z]{2}$/;
 
-export function OrganizationsTab({ canWrite }: { canWrite: boolean }) {
+const CAP = 'inventory:organizations';
+const LIMITED_REASON = 'Read-only: your access is limited, and changing this needs access without a limit.';
+
+export function OrganizationsTab() {
+  const { data: held } = useGetIdentity<HeldCaps>();
+  const canCreate = hasUnlimitedCap(held, `${CAP}:create`);
+  const canUpdate = hasCap(held?.capabilities, `${CAP}:update`);
+  const canDelete = hasUnlimitedCap(held, `${CAP}:delete`);
   const qc = useQueryClient();
   const orgsQ = useQuery({
     queryKey: ['organizations'],
@@ -93,7 +102,7 @@ export function OrganizationsTab({ canWrite }: { canWrite: boolean }) {
           <Header
             counter={`(${orgs.length})`}
             description="Owning entities for ASNs and other registered resources. Fields mirror ARIN's Org + POC templates."
-            actions={canWrite && (
+            actions={canCreate && (
               <Button variant="primary" iconName="add-plus" onClick={() => setCreateOpen(true)}>
                 New organization
               </Button>
@@ -125,12 +134,12 @@ export function OrganizationsTab({ canWrite }: { canWrite: boolean }) {
               </Box>
             ),
           },
-          ...(canWrite ? [{
+          ...(canUpdate || canDelete ? [{
             id: 'actions', header: '',
             cell: (o: Organization) => (
               <SpaceBetween size="xxs" direction="horizontal">
-                <Button iconName="edit" variant="inline-icon" onClick={() => setEditing(o)} ariaLabel={`Edit ${o.name}`} />
-                <Button iconName="remove" variant="inline-icon" onClick={() => remove(o)} ariaLabel={`Delete ${o.name}`} />
+                {canUpdate && <Button iconName="edit" variant="inline-icon" onClick={() => setEditing(o)} ariaLabel={`Edit ${o.name}`} />}
+                {canDelete && <Button iconName="remove" variant="inline-icon" onClick={() => remove(o)} ariaLabel={`Delete ${o.name}`} />}
               </SpaceBetween>
             ),
             width: 90,
@@ -145,46 +154,53 @@ export function OrganizationsTab({ canWrite }: { canWrite: boolean }) {
           </Box>
         }
       />
-      {canWrite && (
-        <>
-          <Modal
-            visible={createOpen}
-            onDismiss={() => setCreateOpen(false)}
-            header="New organization"
-            size="large"
-          >
+      {canCreate && (
+        <Modal
+          visible={createOpen}
+          onDismiss={() => setCreateOpen(false)}
+          header="New organization"
+          size="large"
+        >
+          <OrganizationForm
+            canEditIdentity
+            onSaved={async () => {
+              setCreateOpen(false);
+              await qc.invalidateQueries({ queryKey: ['organizations'] });
+            }}
+          />
+        </Modal>
+      )}
+      {canUpdate && (
+        <Modal
+          visible={editing !== null}
+          onDismiss={() => setEditing(null)}
+          header="Edit organization"
+          size="large"
+        >
+          {editing && (
             <OrganizationForm
+              org={editing}
+              canEditIdentity={hasUnlimitedCap(held, `${CAP}:update`)}
               onSaved={async () => {
-                setCreateOpen(false);
+                setEditing(null);
                 await qc.invalidateQueries({ queryKey: ['organizations'] });
               }}
             />
-          </Modal>
-          <Modal
-            visible={editing !== null}
-            onDismiss={() => setEditing(null)}
-            header="Edit organization"
-            size="large"
-          >
-            {editing && (
-              <OrganizationForm
-                org={editing}
-                onSaved={async () => {
-                  setEditing(null);
-                  await qc.invalidateQueries({ queryKey: ['organizations'] });
-                }}
-              />
-            )}
-          </Modal>
-        </>
+          )}
+        </Modal>
       )}
     </>
   );
 }
 
-function OrganizationForm({
-  org, onSaved,
-}: Readonly<{ org?: Organization; onSaved: () => void }>) {
+export function OrganizationForm({
+  org, canEditIdentity, onSaved,
+}: Readonly<{
+  org?: Organization;
+  /** Whether the name and the ARIN OrgID may change. */
+  canEditIdentity: boolean;
+  onSaved: () => void;
+}>) {
   const editing = !!org;
   const [name, setName] = useState(org?.name ?? '');
   const [arinOrgId, setArinOrgId] = useState(org?.arin_org_id ?? '');
@@ -285,8 +301,9 @@ function OrganizationForm({
 
     setSubmitting(true);
     const payload = {
-      name,
-      arin_org_id: arinOrgId || null,
+      // Left out rather than sent back: the API refuses a value that differs
+      // from the current one, and that may have changed since the list loaded.
+      ...(canEditIdentity ? { name, arin_org_id: arinOrgId || null } : {}),
       address_line1: addressLine1,
       address_line2: addressLine2 || null,
       city,
@@ -338,11 +355,20 @@ function OrganizationForm({
           <SpaceBetween size="m">
             <Box variant="awsui-key-label">Identity</Box>
             <ColumnLayout columns={2}>
-              <FormField label="Legal name (OrgName)" errorText={errors.name}>
-                <Input value={name} onChange={({ detail }) => setName(detail.value)} placeholder="e.g. Example Corp" />
+              <FormField
+                label="Legal name (OrgName)"
+                description={canEditIdentity ? undefined : LIMITED_REASON}
+                errorText={errors.name}
+              >
+                <Input readOnly={!canEditIdentity} value={name} onChange={({ detail }) => setName(detail.value)} placeholder="e.g. Example Corp" />
               </FormField>
-              <FormField label="ARIN OrgID" description="Handle assigned by ARIN (e.g. EXAMPLE-1). Leave blank until registered.">
-                <Input value={arinOrgId} onChange={({ detail }) => setArinOrgId(detail.value)} />
+              <FormField
+                label="ARIN OrgID"
+                description={canEditIdentity
+                  ? 'Handle assigned by ARIN (e.g. EXAMPLE-1). Leave blank until registered.'
+                  : LIMITED_REASON}
+              >
+                <Input readOnly={!canEditIdentity} value={arinOrgId} onChange={({ detail }) => setArinOrgId(detail.value)} />
               </FormField>
             </ColumnLayout>
             <FormField label="Description">

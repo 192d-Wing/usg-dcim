@@ -71,8 +71,16 @@ or code from the table, or the item's ID.
 | `enclave`, `classification` | the label itself | only the label checks when sites and fabrics are created or changed; no site or fabric lists |
 
 - A mapping without a scope is unlimited.
-- A user reaches everything that any of their roles allows, whether mapped or
-  assigned directly. For two regions, map two identity provider roles.
+- Mapped roles add up, with each other and with directly assigned roles. For two
+  regions, map two identity provider roles.
+- Directly assigned roles do not always add up. On most routes, a role that names
+  exactly the needed capability hides the user's wider direct roles, and a role with
+  `*` hides those with other wildcards. So someone with an unlimited `*` and
+  `inventory:sites:read` limited to one site sees only that site.
+- A limited role is no way to take rights away. It hides nothing that comes from a
+  mapped role, and where a capability is needed without a scope, one unlimited role is
+  enough (see [below](#who-can-change-users-roles-and-mappings)). To restrict someone,
+  remove the wider role.
 - Matching is exact and case-sensitive. A target that names nothing, or more than
   one item, is refused when the mapping is saved. Site codes can repeat in
   different regions; use the site's ID for those.
@@ -95,8 +103,9 @@ organization, so a scope can't limit changes to them.
   assignment or mapping has one.
 - Setting a password counts as granting everything the user's assigned roles allow.
 - One unlimited role is enough, even if the same person also has limited ones.
-- The same rule holds for creating or deleting organizations and for changing LIR
-  pools; see [lir.md](../lir.md#organizations).
+- The same rule holds for creating, renaming or deleting organizations, for changing
+  LIR pools, and for deciding on LIR requests, returns and NIC forms; see
+  [lir.md](../lir.md#organizations).
 - API tokens have their owner's scope. Anyone with `admin:api-tokens:…` can manage
   their own; revoking someone else's needs `admin:api-tokens:delete` without a scope.
 

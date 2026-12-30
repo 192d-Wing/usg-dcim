@@ -1,6 +1,6 @@
 //! Pools: what the registry gives blocks from.
 
-use super::parts::{PageHead, none, range, show, use_form};
+use super::parts::{LimitNote, PageHead, none, range, show, use_form};
 use super::pool_form::{PoolFields, PoolText};
 use crate::api::types::Pool;
 use crate::api::{use_action, use_resource};
@@ -89,7 +89,7 @@ pub fn Pools() -> Html {
                 }
             </PageHead>
             if me.is_limited("lir:pools:create") {
-                <LimitNote change="change" />
+                <LimitNote change="change pools" />
             }
             { list }
             if *creating {
@@ -97,23 +97,6 @@ pub fn Pools() -> Html {
             }
         </>
     }
-}
-
-/// Why a user who holds a capability for pool changes does not see them.
-/// Pools are shared by all organizations.
-#[component]
-pub fn LimitNote(p: &LimitNoteProps) -> Html {
-    html! {
-        <p class="mb-5 max-w-prose text-muted">
-            { format!("Only administrators without a scope limit can {} pools.", p.change) }
-        </p>
-    }
-}
-
-#[derive(Properties, PartialEq)]
-pub struct LimitNoteProps {
-    /// "change", or the one change that is meant: "delete".
-    pub change: &'static str,
 }
 
 #[derive(Properties, PartialEq)]

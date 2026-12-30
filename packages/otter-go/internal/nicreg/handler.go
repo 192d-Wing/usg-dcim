@@ -37,6 +37,7 @@ type Querier interface {
 	GetNicRegistration(ctx context.Context, id uuid.UUID) (dbq.NicRegistration, error)
 	ListNicRegistrations(ctx context.Context, arg dbq.ListNicRegistrationsParams) ([]dbq.NicRegistration, error)
 	CountNicRegistrations(ctx context.Context, arg dbq.CountNicRegistrationsParams) (int64, error)
+	GetNicRegistrationSubmitter(ctx context.Context, arg dbq.GetNicRegistrationSubmitterParams) (dbq.GetNicRegistrationSubmitterRow, error)
 	SubmitNicRegistration(ctx context.Context, id uuid.UUID) (dbq.NicRegistration, error)
 	CancelNicRegistration(ctx context.Context, arg dbq.CancelNicRegistrationParams) (dbq.NicRegistration, error)
 	ApproveNicRegistration(ctx context.Context, arg dbq.ApproveNicRegistrationParams) (dbq.NicRegistration, error)
@@ -59,8 +60,8 @@ type Querier interface {
 	GetNicRegDnskey(ctx context.Context, registrationID uuid.UUID) (dbq.NicRegDnskey, error)
 }
 
-// txBeginner is the slice of *pgxpool.Pool the create path needs to run the
-// header + detail inserts in one transaction. Nil in tests → autocommit.
+// txBeginner is the slice of *pgxpool.Pool needed to run the header + detail
+// inserts, or a submission and its audit row, in one transaction. Nil in tests → autocommit.
 type txBeginner interface {
 	BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error)
 }
@@ -76,6 +77,12 @@ func NewHandler(q Querier, pool txBeginner, rec audit.Recorder) *Handler {
 	return &Handler{Q: q, Pool: pool, Audit: rec}
 }
 
+// Mount adds the routes. Organizations file, submit and cancel their own
+// forms; only NIC staff, whose grant has no scope limit, decide on them.
+//
+// COMPLIANCE MAPPING:
+// - NIST 800-53: AC-3 (Access Enforcement) — approve and reject need an unlimited grant
+// - NIST 800-53: AC-5 (Separation of Duties), in part — a grant limited to an organization cannot decide; see approve for one's own form
 func (h *Handler) Mount(r chi.Router) {
 	r.Route("/nic-registrations", func(r chi.Router) {
 		r.With(auth.RequireCapability(capRead)).Get("/schema", h.getSchema)
@@ -85,8 +92,8 @@ func (h *Handler) Mount(r chi.Router) {
 			r.With(auth.RequireCapability(capRead)).Get("/", h.get)
 			r.With(auth.RequireCapability(capUpdate)).Post("/submit", h.submit)
 			r.With(auth.RequireCapability(capCancel)).Post("/cancel", h.cancel)
-			r.With(auth.RequireCapability(capApprove)).Post("/approve", h.approve)
-			r.With(auth.RequireCapability(capReject)).Post("/reject", h.reject)
+			r.With(auth.RequireGlobalCapability(capApprove)).Post("/approve", h.approve)
+			r.With(auth.RequireGlobalCapability(capReject)).Post("/reject", h.reject)
 		})
 	})
 }

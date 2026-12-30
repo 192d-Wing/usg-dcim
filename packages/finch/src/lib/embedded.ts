@@ -10,13 +10,13 @@
 // standalone code paths stay exactly as they were.
 
 import { apiBase, stripBase } from './base-path';
+import { heldCaps, type HeldCaps } from './caps';
 import { connect } from '@/vendor/console-sdk/console-sdk';
 import type { Bridge, ConsoleState, Handlers, Level, Scope } from '@/vendor/console-sdk/console-sdk';
 
-export type EmbeddedIdentity = {
+export type EmbeddedIdentity = HeldCaps & {
   id: string | null;
   email: string | null;
-  capabilities: string[];
 };
 
 type Listener = () => void;
@@ -155,7 +155,7 @@ export function retrySession(
           identity: {
             id: me.user?.id ?? null,
             email: me.user?.email ?? null,
-            capabilities: me.capabilities ?? [],
+            ...heldCaps(me),
           },
         });
         return true;
@@ -192,6 +192,7 @@ export function isSafeToolPath(path: string): boolean {
 type MeResponse = {
   user?: { id?: string | null; email?: string | null };
   capabilities?: string[];
+  unlimited_capabilities?: string[];
   auth_mode?: string;
 };
 
@@ -269,7 +270,7 @@ export async function initEmbedded(deps: DetectDeps = {}): Promise<boolean> {
     identity: {
       id: me.user?.id ?? null,
       email: me.user?.email ?? null,
-      capabilities: me.capabilities ?? [],
+      ...heldCaps(me),
     },
   });
   return true;

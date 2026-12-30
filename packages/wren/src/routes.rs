@@ -102,11 +102,16 @@ impl Route {
     }
 }
 
-/// Where `/` leads: Approvals for approvers, otherwise the first screen the
-/// user may open. `None` means the user has no LIR access.
-pub fn home(can: impl Fn(&str) -> bool) -> Option<Route> {
-    std::iter::once(&Route::Approvals)
-        .chain(SECTIONS.iter().flat_map(|s| s.routes))
+/// Where `/` leads: Approvals for those who decide requests, otherwise the
+/// first screen the user may open. `None` means the user has no LIR access.
+/// `unlimited` tests a capability without a scope limit, which deciding needs.
+pub fn home(can: impl Fn(&str) -> bool, unlimited: impl Fn(&str) -> bool) -> Option<Route> {
+    if Route::Approvals.permitted(unlimited) {
+        return Some(Route::Approvals);
+    }
+    SECTIONS
+        .iter()
+        .flat_map(|s| s.routes)
         .find(|r| r.permitted(&can))
         .cloned()
 }
@@ -226,14 +231,30 @@ mod tests {
 
     #[test]
     fn home_prefers_approvals_then_first_permitted() {
-        assert_eq!(home(|_| true), Some(Route::Approvals));
+        let free = |held: &[&str]| home(with(held), with(held));
+        assert_eq!(home(|_| true, |_| true), Some(Route::Approvals));
         assert_eq!(
-            home(with(&["lir:requests:create", "lir:requests:reject"])),
+            free(&["lir:requests:create", "lir:requests:reject"]),
             Some(Route::Approvals)
         );
-        assert_eq!(home(with(&["lir:requests:create"])), Some(Route::Request));
-        assert_eq!(home(with(&["lir:pools:read"])), Some(Route::Pools));
-        assert_eq!(home(|_| false), None);
+        assert_eq!(free(&["lir:requests:create"]), Some(Route::Request));
+        assert_eq!(free(&["lir:pools:read"]), Some(Route::Pools));
+        assert_eq!(free(&[]), None);
+    }
+
+    #[test]
+    fn home_is_approvals_only_for_those_who_decide() {
+        let limited = |held: &[&str]| home(with(held), |_| false);
+        assert_eq!(home(|_| true, |_| false), Some(Route::Request));
+        assert_eq!(
+            limited(&["lir:requests:approve", "lir:pools:read"]),
+            Some(Route::Approvals),
+            "the first screen of the navigation they may open"
+        );
+        assert_eq!(
+            limited(&["lir:requests:approve", "lir:allocations:read"]),
+            Some(Route::Allocations)
+        );
     }
 
     #[test]

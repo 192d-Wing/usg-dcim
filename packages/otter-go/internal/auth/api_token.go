@@ -113,7 +113,8 @@ func apiTokenPrincipal(ctx context.Context, q Querier, raw string) (Principal, b
 	}
 	// The token inherits the owner's current ABAC scopes. Missing scopes
 	// read as global, so a failed lookup invalidates the request instead
-	// of widening it. scope_json is stored but not applied here.
+	// of widening it. scope_json is not applied: issueToken refuses it, but
+	// older tokens can have one.
 	//
 	// COMPLIANCE MAPPING:
 	// - NIST 800-53: AC-3 (Access Enforcement) — API tokens bounded by the owner's ABAC scope
