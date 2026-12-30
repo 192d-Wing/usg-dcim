@@ -35,15 +35,30 @@ func (e badLink) Error() string { return string(e) }
 // missing item and one in another fabric give the same message, so the
 // error doesn't confirm that an id exists elsewhere.
 func Fabric(ctx context.Context, id *uuid.UUID, fabricID uuid.UUID, what string, fabricOf lookup) error {
+	return within(ctx, id, fabricID, what+" not found in this fabric", fabricOf)
+}
+
+// SameSite is Fabric for items that belong to a site: a new link between a
+// rack and its row, or an asset and its rack, must stay at one site. Records
+// from older versions can still break this rule; docs/DEPLOYMENT.md has the
+// query that finds them.
+//
+// COMPLIANCE MAPPING:
+// - NIST 800-53: AC-3 (Access Enforcement) — no link to a rack, row or asset of another site
+func SameSite(ctx context.Context, id *uuid.UUID, siteID uuid.UUID, what string, siteOf lookup) error {
+	return within(ctx, id, siteID, what+" not found at this site", siteOf)
+}
+
+func within(ctx context.Context, id *uuid.UUID, want uuid.UUID, msg string, ownerOf lookup) error {
 	if id == nil {
 		return nil
 	}
-	got, err := fabricOf(ctx, *id)
+	got, err := ownerOf(ctx, *id)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
-	if err != nil || got != fabricID {
-		return badLink(what + " not found in this fabric")
+	if err != nil || got != want {
+		return badLink(msg)
 	}
 	return nil
 }
@@ -95,14 +110,18 @@ func OK(w http.ResponseWriter, errs ...error) bool {
 		if err == nil {
 			continue
 		}
-		var bad badLink
-		if errors.As(err, &bad) {
-			httpx.Error(w, http.StatusBadRequest, bad.Error())
-			return false
-		}
-		status, msg := httpx.Mapped(err)
+		status, msg := Mapped(err)
 		httpx.Error(w, status, msg)
 		return false
 	}
 	return true
+}
+
+// Mapped is httpx.Mapped that also knows the errors of link checks.
+func Mapped(err error) (int, string) {
+	var bad badLink
+	if errors.As(err, &bad) {
+		return http.StatusBadRequest, bad.Error()
+	}
+	return httpx.Mapped(err)
 }

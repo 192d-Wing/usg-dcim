@@ -49,6 +49,9 @@ func (f *fakeQ) UpdateRack(ctx context.Context, a dbq.UpdateRackParams) (dbq.Rac
 	}
 	return dbq.Rack{ID: a.ID}, nil
 }
+func (f *fakeQ) SiteIDForRow(_ context.Context, _ uuid.UUID) (uuid.UUID, error) {
+	return uuid.Nil, pgx.ErrNoRows
+}
 func (f *fakeQ) GetRackAssetsForShrinkCheck(_ context.Context, _ uuid.UUID) ([]dbq.GetRackAssetsForShrinkCheckRow, error) {
 	return nil, nil
 }

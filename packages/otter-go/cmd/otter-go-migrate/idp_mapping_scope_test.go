@@ -23,11 +23,17 @@ import (
 
 	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
 	"github.com/usg-dcim/packages/otter-go/internal/admin"
+	"github.com/usg-dcim/packages/otter-go/internal/alerts"
+	"github.com/usg-dcim/packages/otter-go/internal/assets"
 	"github.com/usg-dcim/packages/otter-go/internal/auth"
 	"github.com/usg-dcim/packages/otter-go/internal/bgp"
+	"github.com/usg-dcim/packages/otter-go/internal/cables"
+	"github.com/usg-dcim/packages/otter-go/internal/dashboards"
 	"github.com/usg-dcim/packages/otter-go/internal/lir"
 	"github.com/usg-dcim/packages/otter-go/internal/nicreg"
 	"github.com/usg-dcim/packages/otter-go/internal/organization"
+	"github.com/usg-dcim/packages/otter-go/internal/racks"
+	"github.com/usg-dcim/packages/otter-go/internal/search"
 	"github.com/usg-dcim/packages/otter-go/internal/sites"
 )
 
@@ -141,6 +147,12 @@ func newScopeEnv(t *testing.T) *scopeEnv {
 	(&bgp.Handler{Q: e.q}).Mount(r)
 	nicreg.NewHandler(e.q, pool, e.q).Mount(r)
 	(&auth.Handler{Q: e.q, Mint: e.mint}).Mount(r)
+	(&racks.Handler{Q: e.q}).Mount(r)
+	(&assets.Handler{Q: e.q, Pool: pool, Audit: e.q}).Mount(r)
+	(&cables.Handler{Q: e.q, Audit: e.q}).Mount(r)
+	(&alerts.Handler{Q: e.q, Audit: e.q}).Mount(r)
+	(&dashboards.Handler{Q: e.q}).Mount(r)
+	(&search.Handler{Q: e.q}).Mount(r)
 	e.router = r
 	return e
 }

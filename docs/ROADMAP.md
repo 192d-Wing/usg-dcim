@@ -60,7 +60,7 @@ What's shipped on `main`:
 ### Operator UX (formerly Phase 1)
 
 - Site detail page: KPIs, capacity rollups, hierarchy tree (buildings → rooms → rows → racks), rack tiles.
-- Cross-rack/cross-site asset moves with site→rack→U picker, collision detection, overflow validation.
+- Asset moves between racks of the same site with rack→U picker, collision detection, overflow validation. Moves to another site are not supported.
 - Maintenance window editor: list + create + edit, scoped to site (asset-filter predicate is a stub — see follow-ups).
 - Alert rule editor: metric, operator, threshold, duration, severity, scope (enterprise default vs site override), runbook URL.
 - User / Role / ScopeAssignment / OIDC mapping CRUD pages (single Admin page with tabs).
@@ -93,10 +93,11 @@ What's shipped on `main`:
 
 Items that fall out of recently shipped work. None of these gate the next phase.
 
-All three remaining items are blocked on upstream releases. They each have a documented in-tree workaround; revisit when upstream ships.
+The three DNS items are blocked on upstream releases. They each have a documented in-tree workaround; revisit when upstream ships.
 
 | Area | Item | Notes |
 |---|---|---|
+| Asset moves | Check free rack units on the server | `PATCH /api/v1/inventory/assets/{id}` does not check whether the target units are free or fit the rack; only creating a single asset does. The Move dialog checks before it sends, but API clients are not stopped, and two moves at the same time can take the same units. |
 | Hickory DNS | `allow_networks_strict` upstream PR merge | Live pilot on `hickory-prom:v0.26.0-2` accepts the ACL config but the carve-out semantics aren't what operators expect when both allow + deny are non-empty. DCIM-side wiring already passes the strict flag through. PR drafted as commit `0bdf8cd61` on branch `fix/access-allowlist-bypassed-when-deny-nonempty` and submitted upstream. When merged + released, bump `packages/wolf/hickory-prom/` to the new tag and drop the `Dockerfile.local` workaround. |
 | BIND interop | `primaries` catalog property support | DCIM emits RFC 9432 §4.2.3 `primaries.<member_id>.zones A/AAAA` records, but BIND 9.20.22 only honors `coo` / `ext` properties — member zones provision as stubs without primaries. Knot DNS 3.4+ and PowerDNS 4.7+ already honor the records. Wait for BIND; until then operators using BIND must declare member zones manually in named.conf. |
 | DNS QPS | Per-second rate limiting on the recursive | Hickory 0.26 has no native QPS limiter. The 0037 CIDR ACLs only gate *who* can ask, not *how fast*. Real options today are out-of-band: nftables hashlimit on the recursive host or a dnsdist sidecar. Revisit when upstream lands a token-bucket. |

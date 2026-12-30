@@ -18,6 +18,9 @@ type fakeQ struct {
 	lastA  dbq.ListAlertsParams
 	lastR  dbq.ListAlertRulesParams
 	lastMW dbq.ListMaintenanceWindowsParams
+
+	alertSite *uuid.UUID // site of the alert GetAlert returns
+	acked     bool
 }
 
 func (f *fakeQ) ListAlerts(_ context.Context, a dbq.ListAlertsParams) ([]dbq.Alert, error) {
@@ -53,8 +56,12 @@ func (f *fakeQ) GetMaintenanceWindow(_ context.Context, _ uuid.UUID) (dbq.Mainte
 }
 
 // ---- Mutation stubs (PR 45) ----
+func (f *fakeQ) GetAlert(_ context.Context, id uuid.UUID) (dbq.Alert, error) {
+	return dbq.Alert{ID: id, SiteID: f.alertSite}, nil
+}
 func (f *fakeQ) AckAlert(_ context.Context, a dbq.AckAlertParams) (dbq.Alert, error) {
-	return dbq.Alert{ID: a.ID, State: "acked", AckedBy: &a.AckedBy}, nil
+	f.acked = true
+	return dbq.Alert{ID: a.ID, State: "acknowledged", AckedBy: &a.AckedBy}, nil
 }
 func (f *fakeQ) CreateAlertRule(_ context.Context, a dbq.CreateAlertRuleParams) (dbq.AlertRule, error) {
 	return dbq.AlertRule{ID: uuid.New(), Name: a.Name, Metric: a.Metric, Operator: a.Operator, Threshold: a.Threshold, Severity: a.Severity}, nil

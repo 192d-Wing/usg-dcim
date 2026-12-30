@@ -14,6 +14,8 @@ import (
 
 type Querier interface {
 	// ===== Alerts =====
+	// Only a firing alert: no row when it was resolved, or acknowledged by
+	// someone else, in the meantime.
 	AckAlert(ctx context.Context, arg AckAlertParams) (Alert, error)
 	ActivateCollectorToken(ctx context.Context, id uuid.UUID) error
 	// The atomic CTE: insert tenant Supernet → insert LirAllocation →
@@ -1016,7 +1018,10 @@ type Querier interface {
 	// ORDER BY role asc, address asc matches Python. host(address)
 	// strips the prefix length so finch gets the bare host string
 	// (same trick the search handler uses).
-	ListAssetIPAddresses(ctx context.Context, assetID uuid.UUID) ([]ListAssetIPAddressesRow, error)
+	// scope_fabric_ids is the caller's ABAC fabric filter (NULL = no limit).
+	// The asset decides whether an address is shown; subnet_id is NULL when
+	// the subnet is in a fabric outside the filter.
+	ListAssetIPAddresses(ctx context.Context, arg ListAssetIPAddressesParams) ([]ListAssetIPAddressesRow, error)
 	// ---- /dashboards/assets/{asset_id} (Phase 2c) — asset health view ----
 	// The endpoint loads the asset entity + telemetry-source freshness +
 	// bound IPs + 10 most-recent alerts. One round-trip per joined surface
@@ -1714,8 +1719,10 @@ type Querier interface {
 	SearchSites(ctx context.Context, arg SearchSitesParams) ([]SearchSitesRow, error)
 	// Bulk fetch for the IP-search enrichment. Projects the columns the
 	// response shape exposes (subnet_id, subnet_prefix, plus the FK keys
-	// the handler walks to fetch vrf+fabric in the same fan-out).
-	SearchSubnetsByIDs(ctx context.Context, dollar_1 []uuid.UUID) ([]SearchSubnetsByIDsRow, error)
+	// the handler walks to fetch vrf+fabric in the same fan-out). An address
+	// can be found through its asset alone, so subnets in a fabric outside
+	// scope_fabric_ids are left out, and their VRF and fabric with them.
+	SearchSubnetsByIDs(ctx context.Context, arg SearchSubnetsByIDsParams) ([]SearchSubnetsByIDsRow, error)
 	SearchVrfsByIDs(ctx context.Context, dollar_1 []uuid.UUID) ([]SearchVrfsByIDsRow, error)
 	// ===== Power: outlet connect/disconnect =====
 	// PDU outlet auto-seed on asset create (Python parity:
@@ -1816,6 +1823,8 @@ type Querier interface {
 	// length_m/label/face columns use the (set, value) flag pattern so
 	// a body of {"medium": null} clears the row, matching Pydantic's
 	// model_dump(exclude_unset=True) semantics on the Python side.
+	// checked_at is updated_at of the row the handler checked scope and
+	// ports on; no row when the cable was saved again since.
 	UpdateCable(ctx context.Context, arg UpdateCableParams) (Cable, error)
 	UpdateCommunityList(ctx context.Context, arg UpdateCommunityListParams) (CommunityList, error)
 	UpdateCommunityListEntry(ctx context.Context, arg UpdateCommunityListEntryParams) (CommunityListEntry, error)

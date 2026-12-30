@@ -133,18 +133,25 @@ func (q *Queries) ListAssetFreshnessByIDs(ctx context.Context, dollar_1 []uuid.U
 }
 
 const listAssetIPAddresses = `-- name: ListAssetIPAddresses :many
-SELECT id, subnet_id,
-       host(address) AS address,
-       role::text AS role, status::text AS status, source::text AS source,
-       dns_name, description, dhcp_lease_expires_at
-FROM ip_addresses
-WHERE asset_id = $1::uuid
-ORDER BY role, address
+SELECT ip.id, s.id AS subnet_id,
+       host(ip.address) AS address,
+       ip.role::text AS role, ip.status::text AS status, ip.source::text AS source,
+       ip.dns_name, ip.description, ip.dhcp_lease_expires_at
+FROM ip_addresses ip
+LEFT JOIN subnets s ON s.id = ip.subnet_id
+  AND ($1::uuid[] IS NULL OR s.fabric_id = ANY($1::uuid[]))
+WHERE ip.asset_id = $2::uuid
+ORDER BY ip.role, ip.address
 `
+
+type ListAssetIPAddressesParams struct {
+	ScopeFabricIds []uuid.UUID `json:"scope_fabric_ids"`
+	AssetID        uuid.UUID   `json:"asset_id"`
+}
 
 type ListAssetIPAddressesRow struct {
 	ID                 uuid.UUID  `json:"id"`
-	SubnetID           uuid.UUID  `json:"subnet_id"`
+	SubnetID           *uuid.UUID `json:"subnet_id"`
 	Address            string     `json:"address"`
 	Role               string     `json:"role"`
 	Status             string     `json:"status"`
@@ -157,8 +164,11 @@ type ListAssetIPAddressesRow struct {
 // ORDER BY role asc, address asc matches Python. host(address)
 // strips the prefix length so finch gets the bare host string
 // (same trick the search handler uses).
-func (q *Queries) ListAssetIPAddresses(ctx context.Context, assetID uuid.UUID) ([]ListAssetIPAddressesRow, error) {
-	rows, err := q.db.Query(ctx, listAssetIPAddresses, assetID)
+// scope_fabric_ids is the caller's ABAC fabric filter (NULL = no limit).
+// The asset decides whether an address is shown; subnet_id is NULL when
+// the subnet is in a fabric outside the filter.
+func (q *Queries) ListAssetIPAddresses(ctx context.Context, arg ListAssetIPAddressesParams) ([]ListAssetIPAddressesRow, error) {
+	rows, err := q.db.Query(ctx, listAssetIPAddresses, arg.ScopeFabricIds, arg.AssetID)
 	if err != nil {
 		return nil, err
 	}

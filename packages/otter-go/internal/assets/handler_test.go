@@ -94,6 +94,9 @@ func (f *fakeQ) DeletePduPowerConnections(_ context.Context, _ uuid.UUID) error 
 func (f *fakeQ) GetRack(_ context.Context, id uuid.UUID) (dbq.Rack, error) {
 	return dbq.Rack{ID: id, UHeight: 42}, nil
 }
+func (f *fakeQ) GetAssetSiteID(_ context.Context, _ uuid.UUID) (uuid.UUID, error) {
+	return uuid.Nil, pgx.ErrNoRows
+}
 func (f *fakeQ) ListRackAssetsForPlacement(_ context.Context, _ dbq.ListRackAssetsForPlacementParams) ([]dbq.ListRackAssetsForPlacementRow, error) {
 	return nil, nil
 }

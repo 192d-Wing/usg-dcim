@@ -152,7 +152,7 @@ RETURNING *;
 -- name: GetRackAssetsForShrinkCheck :many
 -- Used by the rack PATCH handler to refuse shrinking u_height below
 -- the lowest top-of-asset position.
-SELECT name, rack_position_u, rack_units
+SELECT name, site_id, rack_position_u, rack_units
 FROM assets
 WHERE rack_id = sqlc.arg(rack_id)::uuid
   AND rack_position_u IS NOT NULL;

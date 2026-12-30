@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,6 +16,7 @@ import (
 	"github.com/usg-dcim/packages/otter-go/internal/audit"
 	"github.com/usg-dcim/packages/otter-go/internal/auth"
 	"github.com/usg-dcim/packages/otter-go/internal/httpx"
+	"github.com/usg-dcim/packages/otter-go/internal/links"
 )
 
 // enforceSite is a tiny wrapper so the asset mutation handlers can stay
@@ -27,6 +29,21 @@ func (h *Handler) enforceSite(w http.ResponseWriter, r *http.Request, siteID uui
 		return false
 	}
 	return true
+}
+
+// rackSite is the site of a rack, for links.SameSite.
+func (h *Handler) rackSite(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
+	rack, err := h.Q.GetRack(ctx, id)
+	return rack.SiteID, err
+}
+
+// checkPlace requires the rack and the parent of a new asset, when set, to
+// be at the asset's site.
+func (h *Handler) checkPlace(ctx context.Context, req createReq) error {
+	if err := links.SameSite(ctx, req.RackID, req.SiteID, "rack", h.rackSite); err != nil {
+		return err
+	}
+	return links.SameSite(ctx, req.ParentAssetID, req.SiteID, "parent asset", h.Q.GetAssetSiteID)
 }
 
 const msgAssetNotFound = "asset not found"
@@ -57,7 +74,8 @@ func (h *Handler) loadAssetForMutation(w http.ResponseWriter, r *http.Request, i
 //     seeds 24 outlets for new PDUs; needs a transaction wrapper)
 //   - u-grid placement validation on POST/PATCH (Python's
 //     _check_u_grid_fit refuses overflow + collision)
-//   - cross-site move site_id sync on PATCH (target rack's site)
+//   - moving an asset to another site: PATCH refuses a rack that is not
+//     at the asset's site
 
 type createReq struct {
 	SiteID             uuid.UUID  `json:"site_id"`
@@ -146,6 +164,9 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 	if !h.enforceSite(w, r, req.SiteID, "inventory:assets:create") {
 		return
 	}
+	if !links.OK(w, h.checkPlace(r.Context(), req)) {
+		return
+	}
 	if req.Face == "" {
 		req.Face = "front"
 	}
@@ -161,7 +182,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 		if req.RackUnits != nil && *req.RackUnits > 0 {
 			units = *req.RackUnits
 		}
-		if perr := h.validateUGridFit(r.Context(), *req.RackID, uuid.Nil, *req.RackPositionU, units, req.Face); perr != nil {
+		if perr := h.validateUGridFit(r.Context(), *req.RackID, uuid.Nil, *req.RackPositionU, units, req.Face, "inventory:assets:create"); perr != nil {
 			httpx.Error(w, http.StatusConflict, perr.Error())
 			return
 		}
@@ -287,7 +308,13 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// PR 54 ABAC: resolve current site, enforce before write.
-	if _, ok := h.loadAssetForMutation(w, r, id, "inventory:assets:update"); !ok {
+	current, ok := h.loadAssetForMutation(w, r, id, "inventory:assets:update")
+	if !ok {
+		return
+	}
+	// Only a new rack is checked: an asset that an earlier version let into
+	// a rack at another site must stay editable.
+	if !links.OK(w, links.SameSite(r.Context(), links.Changed(req.RackID, current.RackID), current.SiteID, "rack", h.rackSite)) {
 		return
 	}
 	out, err := h.Q.UpdateAsset(r.Context(), dbq.UpdateAssetParams{
@@ -315,8 +342,12 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sid := out.SiteID
+	var diff map[string]any
+	if !reflect.DeepEqual(current.RackID, out.RackID) {
+		diff = map[string]any{"rack_id": map[string]any{"from": current.RackID, "to": out.RackID}}
+	}
 	audit.Record(r.Context(), h.Audit, nil, audit.Event{
-		Action: "asset.update", TargetType: "asset", TargetID: id.String(), SiteID: &sid,
+		Action: "asset.update", TargetType: "asset", TargetID: id.String(), SiteID: &sid, Diff: diff,
 	})
 	httpx.JSON(w, http.StatusOK, out)
 }

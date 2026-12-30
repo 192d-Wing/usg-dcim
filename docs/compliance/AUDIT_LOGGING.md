@@ -1,8 +1,8 @@
 # Audit logging
 
-Scope: the `audit_log` table, and the events of LIR, NIC forms, organizations and sign-in. Other parts of
-DCIM write to the same table; their events are not listed here yet. See the
-[scope note](README.md).
+Scope: the `audit_log` table, the events of LIR, NIC forms, organizations and sign-in, and
+[four inventory and alert events](#inventory-and-alert-events). Other parts of DCIM write
+to the same table; their events are not listed here yet. See the [scope note](README.md).
 
 ## How a row is written
 
@@ -29,8 +29,8 @@ DCIM write to the same table; their events are not listed here yet. See the
 | `target_type`, `target_id` | The object changed |
 | `site_id` | The site, if the event has one. LIR and NIC form events have none |
 | `request_id` | Not filled for LIR and NIC form events |
-| `success` | False for refused sign-ins |
-| `diff_json` | Changed fields, on some updates; for LIR, those of pools |
+| `success` | False for refused sign-ins, and for an asset import in which rows failed and none was saved |
+| `diff_json` | Changed fields, on some updates; for LIR, those of pools; for assets, the rack only |
 | `metadata_json` | Extra details. For requests signed in through usg-ops-console also `console_sid` and `console_jti`, which match the console gateway's own records |
 
 A row does not say which service wrote it, or for which console tool the user was
@@ -106,6 +106,27 @@ organization of a site. Other changed fields are not named
 ([LIR-11](POAM.md#open-entries)). Tests check that each change writes one row
 (`TestUpdate_OwnOrganization`, `TestCreateDelete_NeedUnlimited`) and the old and new values
 (`TestUpdate_AuditsIdentity`, `TestUpdate_AuditsOwner`, `TestOwnerFields_Live`).
+
+## Inventory and alert events
+
+`otter-go` writes these. The list is not complete: other inventory and alert changes are
+recorded too, but not described here yet.
+
+| Action | Target | `site_id` | Extra details |
+|---|---|---|---|
+| `alert.ack` | `alert` | Site of the alert, if it has one | `note`, if one was sent. The alert itself does not keep the note |
+| `cable.delete` | `cable` | Site of the cable | `a_asset_id`, `a_port`, `b_asset_id`, `b_port`, `label` |
+| `asset.update` | `asset` | Site of the asset | `rack_id` with `from` and `to` in `diff_json`, if the rack changed. Other changed fields are not named |
+| `asset.bulk_upsert` | `asset`, without an ID | None | One row for each import: `inserted`, `updated`, `failed`, `site_ids` (at most 100) and `site_count` (all) |
+
+- `site_ids` holds the sites named in the rows, and those of existing assets that the
+  rows matched, also when a row was refused. The row does not name the assets or the
+  reasons.
+- Users limited to certain sites do not see the import rows, because these have no
+  `site_id`.
+- Tests: `TestInventoryAuditDetail_Live` (details of the first three),
+  `TestSiteScopeAllowed_Live` (site of `alert.ack` and `cable.delete`),
+  `TestBulkAssetScope_Live` and `TestBulkAssets_AuditRow` (imports).
 
 ## Sign-in events
 

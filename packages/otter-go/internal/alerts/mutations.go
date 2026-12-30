@@ -17,8 +17,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -92,28 +95,62 @@ func mapErr(w http.ResponseWriter, err error, notFoundMsg string) {
 
 // ---- Ack ----
 
+// maxAckNote is the longest note, in characters, an acknowledgement takes.
+const maxAckNote = 1000
+
 type ackReq struct {
 	Note *string `json:"note"`
 }
 
+// ack marks one alert as seen.
+//
+// COMPLIANCE MAPPING:
+// - NIST 800-53: AC-3 (Access Enforcement) — only alerts at the caller's sites
 func (h *Handler) ack(w http.ResponseWriter, r *http.Request) {
 	id, ok := idFromURL(w, r)
 	if !ok {
 		return
 	}
+	current, err := h.Q.GetAlert(r.Context(), id)
+	if err != nil {
+		mapErr(w, err, "alert not found")
+		return
+	}
+	p, _ := auth.From(r.Context())
+	if s := auth.FindScope(p, "alerts:alerts:ack"); current.SiteID == nil && (s == nil || !s.IsGlobal) {
+		httpx.Error(w, http.StatusForbidden, "alert is not tied to a site: requires global scope")
+		return
+	}
+	if !h.enforceSiteOrGlobal(w, r, current.SiteID, "alerts:alerts:ack") {
+		return
+	}
 	var req ackReq
 	_ = json.NewDecoder(r.Body).Decode(&req) // body optional
-	p, _ := auth.From(r.Context())
+	// The note is kept in the audit row only; alerts has no column for it.
+	var meta map[string]any
+	if req.Note != nil && strings.TrimSpace(*req.Note) != "" {
+		note := strings.TrimSpace(*req.Note)
+		// Postgres cannot store a NUL, and would lose the audit row.
+		if utf8.RuneCountInString(note) > maxAckNote || strings.ContainsRune(note, 0) {
+			httpx.Error(w, http.StatusBadRequest, fmt.Sprintf("note must be at most %d characters, without NUL", maxAckNote))
+			return
+		}
+		meta = map[string]any{"note": note}
+	}
 	ackedBy := p.Label
 	if ackedBy == "" {
 		ackedBy = "unknown"
 	}
 	out, err := h.Q.AckAlert(r.Context(), dbq.AckAlertParams{ID: id, AckedBy: ackedBy})
+	if errors.Is(err, pgx.ErrNoRows) {
+		httpx.Error(w, http.StatusConflict, "only a firing alert can be acknowledged")
+		return
+	}
 	if err != nil {
 		mapErr(w, err, "alert not found")
 		return
 	}
-	audit.Record(r.Context(), h.Audit, nil, audit.Event{Action: "alert.ack", TargetType: "alert", TargetID: id.String()})
+	audit.Record(r.Context(), h.Audit, nil, audit.Event{Action: "alert.ack", TargetType: "alert", TargetID: id.String(), SiteID: current.SiteID, Metadata: meta})
 	httpx.JSON(w, http.StatusOK, out)
 }
 

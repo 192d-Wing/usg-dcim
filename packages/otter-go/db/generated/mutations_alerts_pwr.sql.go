@@ -15,11 +15,11 @@ import (
 
 const ackAlert = `-- name: AckAlert :one
 UPDATE alerts
-SET state = 'acked'::alert_state,
+SET state = 'acknowledged'::alert_state,
     acked_by = $1::text,
     acked_at = NOW(),
     updated_at = NOW()
-WHERE id = $2
+WHERE id = $2 AND state = 'firing'
 RETURNING rule_id, site_id, asset_id, collector_id, severity, state, dedupe_key, correlation_key, summary, detail, first_seen_at, last_seen_at, acked_by, acked_at, resolved_at, labels_json, id, created_at, updated_at
 `
 
@@ -29,6 +29,8 @@ type AckAlertParams struct {
 }
 
 // ===== Alerts =====
+// Only a firing alert: no row when it was resolved, or acknowledged by
+// someone else, in the meantime.
 func (q *Queries) AckAlert(ctx context.Context, arg AckAlertParams) (Alert, error) {
 	row := q.db.QueryRow(ctx, ackAlert, arg.AckedBy, arg.ID)
 	var i Alert

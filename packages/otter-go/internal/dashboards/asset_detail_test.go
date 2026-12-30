@@ -37,7 +37,7 @@ func (f *fakeAdQ) GetAsset(_ context.Context, id uuid.UUID) (dbq.Asset, error) {
 func (f *fakeAdQ) ListAssetTelemetrySources(_ context.Context, _ uuid.UUID) ([]dbq.ListAssetTelemetrySourcesRow, error) {
 	return f.sources, f.sourcesErr
 }
-func (f *fakeAdQ) ListAssetIPAddresses(_ context.Context, _ uuid.UUID) ([]dbq.ListAssetIPAddressesRow, error) {
+func (f *fakeAdQ) ListAssetIPAddresses(_ context.Context, _ dbq.ListAssetIPAddressesParams) ([]dbq.ListAssetIPAddressesRow, error) {
 	return f.ips, nil
 }
 func (f *fakeAdQ) ListRecentAssetAlerts(_ context.Context, _ uuid.UUID) ([]dbq.ListRecentAssetAlertsRow, error) {
@@ -79,7 +79,7 @@ func TestAssetDetail_HappyPath(t *testing.T) {
 				LastReadingAt: &t1, LastSuccessAt: &t1, PollIntervalSeconds: 60},
 		},
 		ips: []dbq.ListAssetIPAddressesRow{
-			{ID: ipID, SubnetID: subID, Address: "10.0.0.5",
+			{ID: ipID, SubnetID: &subID, Address: "10.0.0.5",
 				Role: "host", Status: "active", Source: "manual"},
 		},
 		alerts: []dbq.ListRecentAssetAlertsRow{

@@ -199,3 +199,26 @@ func TestEnforceSite_MaintenanceWindowDeletes(t *testing.T) {
 		})
 	}
 }
+
+// ---- Ack ----
+
+func TestEnforceSite_Ack(t *testing.T) {
+	owned, other := uuid.New(), uuid.New()
+	limited := scopedPrincipal("alerts:alerts:ack", owned)
+	for name, tc := range map[string]struct {
+		site *uuid.UUID
+		p    auth.Principal
+		want int
+	}{
+		"own site":          {&owned, limited, http.StatusOK},
+		"other site":        {&other, limited, http.StatusForbidden},
+		"no site":           {nil, limited, http.StatusForbidden},
+		"no site, no limit": {nil, auth.Principal{Capabilities: []string{"*"}}, http.StatusOK},
+	} {
+		q := &scopedSiteFakeQ{fakeQ: fakeQ{alertSite: tc.site}}
+		rec := doAuthed(t, q, tc.p, "POST", "/alerts/"+uuid.NewString()+"/ack", "")
+		if rec.Code != tc.want || q.acked != (tc.want == http.StatusOK) {
+			t.Errorf("%s: got %d, acked = %v, want %d (body=%q)", name, rec.Code, q.acked, tc.want, rec.Body)
+		}
+	}
+}

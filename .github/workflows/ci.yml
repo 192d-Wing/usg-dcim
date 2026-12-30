@@ -225,13 +225,14 @@ jobs:
       # -p 1: the lir tests create and drop roles, which the whole server
       # shares. The count at the end fails the step if a test was skipped
       # or did not run, which `go test` reports as success.
-      - name: Live Postgres tests (otter-go-migrate, lir)
+      - name: Live Postgres tests (otter-go-migrate, lir, magpie)
         env:
           DCIM_PG_TEST_DSN: postgres://dcim:dcim@localhost:5432/dcim
         run: |
           set -o pipefail
           go test -race -count=1 -p 1 -v -run '_Live$' ./cmd/otter-go-migrate ./cmd/lir | tee /tmp/live-tests.log
-          want=$(cat cmd/otter-go-migrate/*_test.go cmd/lir/*_test.go | grep -cE '^func Test[A-Za-z0-9_]*_Live\(')
+          (cd ../magpie && go test -race -count=1 -v -run '_Live$' .) | tee -a /tmp/live-tests.log
+          want=$(cat cmd/otter-go-migrate/*_test.go cmd/lir/*_test.go ../magpie/*_test.go | grep -cE '^func Test[A-Za-z0-9_]*_Live\(')
           got=$(grep -cE '^--- PASS: Test[A-Za-z0-9_]*_Live ' /tmp/live-tests.log)
           echo "live tests passed: $got of $want"
           test "$want" -gt 0 && test "$got" -eq "$want"

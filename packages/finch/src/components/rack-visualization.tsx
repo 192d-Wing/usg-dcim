@@ -20,19 +20,18 @@ import {
 
 import { resolveStencil, Stencil, useStencilCatalog } from './stencil';
 import { hasCapability } from '@/lib/access-control-provider';
+import {
+  RESTRICTED_LABEL, rackAssetLabel, type RackPlace, type RestrictedAsset,
+} from '@/lib/rack-assets';
 
-export type VizAsset = {
-  id: string;
+export type VizAsset = RackPlace & {
+  restricted?: false;
   name: string;
   hostname: string | null;
   kind: string;
   manufacturer?: string | null;
   model?: string | null;
-  rack_position_u: number | null;
-  rack_units: number;
   open_alerts: number;
-  face?: 'front' | 'rear';
-  mount?: 'rack' | 'vertical-left' | 'vertical-right';
   pdu_side?: 'A' | 'B' | 'C' | null;
   redundancy?: 'redundant' | 'single' | 'unpowered' | 'n/a';
 };
@@ -49,13 +48,20 @@ const colorFor = (k: string) => KIND_COLOR[k] ?? KIND_COLOR.other;
 type Props = Readonly<{
   rackId: string;
   uHeight: number;
-  assets: VizAsset[];
+  assets: (VizAsset | RestrictedAsset)[];
   mode?: StyleMode;
   uPx?: number;
 }>;
 
 const VERT_W = 22;
 const RACK_BODY_W = 240;
+
+const RESTRICTED_STYLE = {
+  position: 'absolute', display: 'flex', alignItems: 'center', justifyContent: 'center',
+  overflow: 'hidden', whiteSpace: 'nowrap', borderRadius: 2, fontSize: 11,
+  border: `1px solid ${colorBorderDividerDefault}`,
+  background: colorBackgroundContainerHeader, color: colorTextStatusInactive,
+} as const;
 
 function ringColorFor(r: VizAsset['redundancy']): string | null {
   if (r === 'redundant') return colorTextStatusSuccess;
@@ -106,7 +112,7 @@ export function RackVisualization({ rackId, uHeight, assets, mode = 'stencil', u
     return occ;
   }, [rackMountThisFace, draggingId, uHeight]);
 
-  const draggingAsset = draggingId ? assets.find((a) => a.id === draggingId) ?? null : null;
+  const draggingAsset = assets.find((a): a is VizAsset => a.id === draggingId && !a.restricted) ?? null;
   const draggingSpan = Math.max(1, draggingAsset?.rack_units ?? 1);
   const fitsAt = (startU: number): boolean => {
     if (!draggingAsset) return false;
@@ -139,7 +145,7 @@ export function RackVisualization({ rackId, uHeight, assets, mode = 'stencil', u
     if (!overId || typeof overId !== 'string' || !overId.startsWith('u-')) return;
     const target = Number(overId.slice(2));
     const asset = assets.find((a) => a.id === assetId);
-    if (!asset) return;
+    if (!asset || asset.restricted) return;
     if (asset.rack_position_u === target) return;
     if (!fitsAt(target)) {
       toast.error(`U${target} doesn't fit ${asset.rack_units}U asset (collision or overflow)`);
@@ -169,8 +175,8 @@ export function RackVisualization({ rackId, uHeight, assets, mode = 'stencil', u
     );
   }
 
-  const slotOwner: (VizAsset | null)[] = new Array(uHeight + 1).fill(null);
-  const unplaced: VizAsset[] = [];
+  const slotOwner: (RackPlace | null)[] = new Array(uHeight + 1).fill(null);
+  const unplaced: (VizAsset | RestrictedAsset)[] = [];
   for (const a of rackMountThisFace) {
     if (!a.rack_position_u || a.rack_position_u < 1 || a.rack_position_u > uHeight) {
       unplaced.push(a);
@@ -247,6 +253,20 @@ export function RackVisualization({ rackId, uHeight, assets, mode = 'stencil', u
                   const span = Math.max(1, a.rack_units);
                   const blockH = span * uPx - 1;
                   const blockW = RACK_BODY_W - 8;
+                  if (a.restricted) {
+                    return (
+                      <div
+                        key={a.id}
+                        data-testid="restricted-asset"
+                        style={{
+                          ...RESTRICTED_STYLE,
+                          left: 4, width: blockW, bottom: (a.rack_position_u! - 1) * uPx, height: blockH,
+                        }}
+                      >
+                        {RESTRICTED_LABEL}
+                      </div>
+                    );
+                  }
                   return (
                     <DraggableAsset
                       key={a.id}
@@ -276,7 +296,7 @@ export function RackVisualization({ rackId, uHeight, assets, mode = 'stencil', u
                         height: span * uPx - 1,
                         background: 'rgba(0,0,0,0.02)',
                       }}
-                      title={`${a.name} (on ${a.face === 'rear' ? 'rear' : 'front'} face)`}
+                      title={`${rackAssetLabel(a)} (on ${a.face === 'rear' ? 'rear' : 'front'} face)`}
                     />
                   );
                 })}
@@ -330,7 +350,7 @@ export function RackVisualization({ rackId, uHeight, assets, mode = 'stencil', u
                 Unplaced on {face} face ({unplaced.length})
               </Box>
               <ul style={{ marginTop: 8, paddingLeft: 16, fontSize: 14, listStyle: 'disc' }}>
-                {unplaced.map((a) => (
+                {unplaced.map((a) => (a.restricted ? <li key={a.id}>{RESTRICTED_LABEL}</li> : (
                   <li key={a.id}>
                     <button
                       type="button"
@@ -345,7 +365,7 @@ export function RackVisualization({ rackId, uHeight, assets, mode = 'stencil', u
                     </button>{' '}
                     <span style={{ color: colorTextStatusInactive }}>· {a.kind}</span>
                   </li>
-                ))}
+                )))}
               </ul>
             </div>
           )}
@@ -370,7 +390,7 @@ function VerticalPduStrip({
   x, height, width, pdus, onClick,
 }: Readonly<{
   x: number; height: number; width: number;
-  pdus: VizAsset[]; onClick: (id: string) => void;
+  pdus: (VizAsset | RestrictedAsset)[]; onClick: (id: string) => void;
 }>) {
   if (pdus.length === 0) {
     return (
@@ -390,6 +410,14 @@ function VerticalPduStrip({
   return (
     <>
       {pdus.map((p, i) => {
+        const place = { left: x, top: i * slice, width, height: slice - (i < pdus.length - 1 ? 2 : 0) };
+        if (p.restricted) {
+          return (
+            <div key={p.id} style={{ ...RESTRICTED_STYLE, ...place, writingMode: 'vertical-rl' }}>
+              {RESTRICTED_LABEL}
+            </div>
+          );
+        }
         const sideColor = sideColorFor(p.pdu_side);
         return (
           <button
@@ -410,8 +438,7 @@ function VerticalPduStrip({
               fontWeight: 700,
               color: '#fff',
               boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
-              left: x, top: i * slice,
-              width, height: slice - (i < pdus.length - 1 ? 2 : 0),
+              ...place,
               cursor: 'pointer',
             }}
             title={`${p.name} (vertical, side ${p.pdu_side ?? '—'})`}

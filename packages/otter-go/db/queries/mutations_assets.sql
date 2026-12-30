@@ -100,6 +100,8 @@ DELETE FROM cables WHERE id = $1;
 -- length_m/label/face columns use the (set, value) flag pattern so
 -- a body of {"medium": null} clears the row, matching Pydantic's
 -- model_dump(exclude_unset=True) semantics on the Python side.
+-- checked_at is updated_at of the row the handler checked scope and
+-- ports on; no row when the cable was saved again since.
 UPDATE cables
 SET site_id    = COALESCE(sqlc.narg(site_id)::uuid,    site_id),
     a_asset_id = COALESCE(sqlc.narg(a_asset_id)::uuid, a_asset_id),
@@ -112,7 +114,7 @@ SET site_id    = COALESCE(sqlc.narg(site_id)::uuid,    site_id),
     label      = CASE WHEN sqlc.arg(label_set)::bool    THEN sqlc.narg(label)::text     ELSE label    END,
     face       = CASE WHEN sqlc.arg(face_set)::bool     THEN sqlc.narg(face)::text      ELSE face     END,
     updated_at = NOW()
-WHERE id = $1
+WHERE id = $1 AND updated_at = sqlc.arg(checked_at)::timestamptz
 RETURNING *;
 
 -- name: GetAssetSiteID :one

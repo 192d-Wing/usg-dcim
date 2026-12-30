@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -45,11 +46,15 @@ type rackEntity struct {
 	Serial  *string  `json:"serial"`
 }
 
+// rackAssetRow is one asset in the rack. For an asset at a site outside the
+// caller's scope, restricted is true and only id and the place in the rack
+// are set; all other fields are null.
 type rackAssetRow struct {
 	ID             string           `json:"id"`
-	Name           string           `json:"name"`
+	SiteID         *string          `json:"site_id"` // can differ from the rack's in old data
+	Name           *string          `json:"name"`
 	Hostname       *string          `json:"hostname"`
-	Kind           string           `json:"kind"`
+	Kind           *string          `json:"kind"`
 	Manufacturer   *string          `json:"manufacturer"`
 	Model          *string          `json:"model"`
 	Serial         *string          `json:"serial"`
@@ -60,12 +65,17 @@ type rackAssetRow struct {
 	PduSide        *string          `json:"pdu_side"`
 	PsuCount       *int32           `json:"psu_count"`
 	PortCount      *int32           `json:"port_count"`
-	LifecycleState string           `json:"lifecycle_state"`
-	OpenAlerts     int64            `json:"open_alerts"`
+	LifecycleState *string          `json:"lifecycle_state"`
+	OpenAlerts     *int64           `json:"open_alerts"`
 	Freshness      map[string]int64 `json:"freshness"`
 	Redundancy     *string          `json:"redundancy"`
+	Restricted     bool             `json:"restricted"`
 }
 
+// rackDetail answers with one rack and what is in it.
+//
+// COMPLIANCE MAPPING:
+// - NIST 800-53: AC-3 (Access Enforcement) — an asset of another site in the rack shows only as a taken slot
 func (h *Handler) rackDetail(w http.ResponseWriter, r *http.Request) {
 	q, ok := h.Q.(RackDetailQuerier)
 	if !ok {
@@ -89,6 +99,10 @@ func (h *Handler) rackDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !h.siteInScope(w, r, rack.SiteID) {
+		return
+	}
+	scopeIDs, ok := h.scopeSiteIDs(w, r)
+	if !ok {
 		return
 	}
 
@@ -115,12 +129,19 @@ func (h *Handler) rackDetail(w http.ResponseWriter, r *http.Request) {
 		mapErr(w, err)
 		return
 	}
+	if scopeIDs != nil {
+		visible := map[string]bool{}
+		for _, a := range assets {
+			visible[a.ID.String()] = slices.Contains(scopeIDs, a.SiteID)
+		}
+		pc.Restrict(visible)
+	}
 
 	httpx.JSON(w, http.StatusOK, rackDetailResponse{
 		Rack:       buildRackEntity(rack),
 		Capacity:   cap,
 		PowerChain: pc,
-		Assets:     buildRackAssetRows(assets, openAlerts, freshness, pc),
+		Assets:     buildRackAssetRows(assets, scopeIDs, openAlerts, freshness, pc),
 	})
 }
 
@@ -183,15 +204,24 @@ func buildRackEntity(r dbq.Rack) rackEntity {
 	}
 }
 
+// buildRackAssetRows restricts the assets outside scopeIDs; nil is no limit.
 func buildRackAssetRows(
 	assets []dbq.Asset,
+	scopeIDs []uuid.UUID,
 	openAlerts map[uuid.UUID]int64,
 	freshness map[uuid.UUID]map[string]int64,
 	pc powerchain.Result,
 ) []rackAssetRow {
 	out := make([]rackAssetRow, 0, len(assets))
 	for _, a := range assets {
-		out = append(out, buildRackAssetRow(a, openAlerts, freshness, pc))
+		row := buildRackAssetRow(a, openAlerts, freshness, pc)
+		if scopeIDs != nil && !slices.Contains(scopeIDs, a.SiteID) {
+			row = rackAssetRow{
+				ID: row.ID, RackPositionU: row.RackPositionU, RackUnits: row.RackUnits,
+				Face: row.Face, Mount: row.Mount, Restricted: true,
+			}
+		}
+		out = append(out, row)
 	}
 	return out
 }
@@ -210,11 +240,13 @@ func buildRackAssetRow(
 	if !ok {
 		fresh = map[string]int64{}
 	}
+	siteID, alerts := a.SiteID.String(), openAlerts[a.ID]
 	row := rackAssetRow{
 		ID:             a.ID.String(),
-		Name:           a.Name,
+		SiteID:         &siteID,
+		Name:           &a.Name,
 		Hostname:       a.Hostname,
-		Kind:           a.Kind,
+		Kind:           &a.Kind,
 		Manufacturer:   a.Manufacturer,
 		Model:          a.Model,
 		Serial:         a.Serial,
@@ -225,8 +257,8 @@ func buildRackAssetRow(
 		PduSide:        a.PduSide,
 		PsuCount:       a.PsuCount,
 		PortCount:      a.PortCount,
-		LifecycleState: a.LifecycleState,
-		OpenAlerts:     openAlerts[a.ID],
+		LifecycleState: &a.LifecycleState,
+		OpenAlerts:     &alerts,
 		Freshness:      fresh,
 	}
 	if entry, ok := pc.PerAsset[a.ID.String()]; ok {

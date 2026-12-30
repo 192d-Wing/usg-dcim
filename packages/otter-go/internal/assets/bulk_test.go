@@ -193,3 +193,64 @@ func TestBulkAssets_EmptyPayloadIsZeroCounts(t *testing.T) {
 		t.Errorf("Errors should be [] not null")
 	}
 }
+
+// A row naming a site in scope can still match an asset elsewhere.
+func TestBulkAssets_MatchOutsideScopeRefused(t *testing.T) {
+	site := uuid.New()
+	f := &fakeBulkAssetQ{hits: map[string]dbq.Asset{
+		"Dell|S1": {ID: uuid.New(), SiteID: uuid.New(), Name: "foreign-name"},
+	}}
+	const capBulk = "inventory:bulk:execute"
+	p := auth.Principal{Capabilities: []string{capBulk},
+		Scopes: map[string]auth.Scope{capBulk: {SiteIDs: map[uuid.UUID]struct{}{site: {}}}}}
+	body, _ := json.Marshal([]map[string]any{
+		{"site_id": site, "name": "n", "kind": "server", "manufacturer": "Dell", "serial": "S1"},
+		{"site_id": site, "name": "n", "kind": "server", "manufacturer": "Dell", "serial": "S2"},
+	})
+	req := httptest.NewRequest("POST", "/assets/bulk", bytes.NewReader(body))
+	rec := httptest.NewRecorder()
+	mountBulk(f).ServeHTTP(rec, req.WithContext(auth.WithPrincipal(req.Context(), p)))
+	var out bulkResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Updated != 0 || out.Inserted != 1 || out.Failed != 1 || out.Errors[0]["error"] != "manufacturer and serial match an asset at another site, outside your scope" {
+		t.Errorf("got %+v, want row 0 refused and row 1 inserted", out)
+	}
+}
+
+// The audit row of an upload lists a limited number of sites, and an upload
+// that saved nothing counts as a failure.
+func TestBulkAssets_AuditRow(t *testing.T) {
+	rows := make([]map[string]any, maxAuditSites+1)
+	for i := range rows {
+		rows[i] = map[string]any{"site_id": uuid.New(), "name": "n", "kind": "no such kind"}
+	}
+	rec := &auditRows{}
+	r := chi.NewRouter()
+	(&Handler{Q: &fakeBulkAssetQ{}, Audit: rec}).Mount(r)
+	body, _ := json.Marshal(rows)
+	req := httptest.NewRequest("POST", "/assets/bulk", bytes.NewReader(body))
+	r.ServeHTTP(httptest.NewRecorder(), req.WithContext(auth.WithPrincipal(req.Context(), auth.Principal{Capabilities: []string{"*"}})))
+	if len(*rec) != 1 {
+		t.Fatalf("%d audit rows, want 1", len(*rec))
+	}
+	var meta struct {
+		Failed    int
+		SiteIDs   []string `json:"site_ids"`
+		SiteCount int      `json:"site_count"`
+	}
+	if err := json.Unmarshal((*rec)[0].MetadataJson, &meta); err != nil {
+		t.Fatal(err)
+	}
+	if (*rec)[0].Success || meta.Failed != len(rows) || len(meta.SiteIDs) != maxAuditSites || meta.SiteCount != len(rows) {
+		t.Errorf("success %v, failed %d, %d sites listed of %d", (*rec)[0].Success, meta.Failed, len(meta.SiteIDs), meta.SiteCount)
+	}
+}
+
+type auditRows []dbq.InsertAuditLogParams
+
+func (a *auditRows) InsertAuditLog(_ context.Context, arg dbq.InsertAuditLogParams) error {
+	*a = append(*a, arg)
+	return nil
+}

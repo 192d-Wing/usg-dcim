@@ -7,7 +7,7 @@
 //	                              against the telemetry_samples hypertable,
 //	                              fires/resolves alerts, enqueues notify jobs.
 //	sweep_collectors every 30s   — checks collectors.last_seen_at and
-//	                              synthesizes collector-down alerts.
+//	                              fires/resolves collector-down alerts.
 //
 // The Python notifier (notif_svc.dispatch_fire / dispatch_resolve) keeps
 // living in the FastAPI worker. We re-enqueue into the same ARQ Redis
@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
@@ -139,6 +140,10 @@ func main() {
 	)
 	select {}
 }
+
+// openStates are the states of an alert whose condition still holds.
+// Acknowledging one says that someone has seen it, not that it is over.
+const openStates = `('firing', 'acknowledged')`
 
 type engine struct {
 	pg  *pgxpool.Pool
@@ -308,7 +313,7 @@ func (e *engine) evalOne(ctx context.Context, r alertRule) (int, int, []uuid.UUI
 
 		var existingID uuid.UUID
 		err := tx.QueryRow(ctx,
-			`SELECT id FROM alerts WHERE dedupe_key=$1 AND state='firing' LIMIT 1`,
+			`SELECT id FROM alerts WHERE dedupe_key=$1 AND state IN `+openStates+` LIMIT 1`,
 			dedupe,
 		).Scan(&existingID)
 		hasExisting := err == nil
@@ -432,7 +437,7 @@ func (e *engine) sweepCollectors(ctx context.Context) {
 		dedupe := fmt.Sprintf("collector-down|%s", s.id)
 		var existingID uuid.UUID
 		err = e.pg.QueryRow(ctx,
-			`SELECT id FROM alerts WHERE dedupe_key=$1 AND state='firing' LIMIT 1`,
+			`SELECT id FROM alerts WHERE dedupe_key=$1 AND state IN `+openStates+` LIMIT 1`,
 			dedupe,
 		).Scan(&existingID)
 		if err == nil {
@@ -459,7 +464,32 @@ func (e *engine) sweepCollectors(ctx context.Context) {
 	for _, id := range firedIDs {
 		e.enqueueNotify(ctx, "fire", id)
 	}
-	e.log.Info("collectors_swept", "stale", len(ss), "fired", len(firedIDs))
+	resolvedIDs, err := e.resolveCollectors(ctx, now, threshold)
+	if err != nil {
+		e.log.Error("collector_resolve_failed", "err", err)
+	}
+	for _, id := range resolvedIDs {
+		e.enqueueNotify(ctx, "resolve", id)
+	}
+	alertsResolvedTotal.Add(float64(len(resolvedIDs)))
+	e.log.Info("collectors_swept", "stale", len(ss), "fired", len(firedIDs), "resolved", len(resolvedIDs))
+}
+
+// resolveCollectors closes the collector-down alerts of collectors that
+// have reported since threshold, and returns their IDs.
+func (e *engine) resolveCollectors(ctx context.Context, now, threshold time.Time) ([]uuid.UUID, error) {
+	rows, err := e.pg.Query(ctx, `
+		UPDATE alerts a SET state='resolved', resolved_at=$1, updated_at=NOW()
+		FROM collectors c
+		WHERE a.dedupe_key = 'collector-down|' || c.id
+		  AND a.state IN `+openStates+`
+		  AND c.last_seen_at >= $2
+		RETURNING a.id
+	`, now, threshold)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
 }
 
 // enqueueNotify: drops a job onto the existing ARQ Redis queue so the
