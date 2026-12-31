@@ -90,6 +90,11 @@ type Querier interface {
 	// untouched — those never registered upstream, so there's nothing
 	// to deassign.
 	//
+	// The trigger lir_allocation_returned (migration 00072) deletes the
+	// tenant's supernet in this statement. If subnets or child supernets
+	// still refer to it, the statement fails with SQLSTATE 23503 on table
+	// subnets or supernets, and nothing changes.
+	//
 	// Resets arin_attempts/last_attempt_at/last_error on transition to
 	// removing so the worker's backoff schedule starts fresh from
 	// attempt 0.
@@ -103,11 +108,11 @@ type Querier interface {
 	// Refuses pool delete when allocations still reference it.
 	CountAllocationsForPool(ctx context.Context, poolID uuid.UUID) (int64, error)
 	// Refuses detach while LIVE allocations still trace back to this
-	// pool supernet. Returned allocations are excluded because their
-	// carved ranges are already reusable (the carver's
-	// ListAllocatedPrefixesInPool also filters status='returned'), so
-	// counting them here would permanently trap the supernet after any
-	// tenant has ever returned.
+	// pool supernet. Returned allocations are excluded: counting them
+	// would permanently trap the supernet after any tenant has ever
+	// returned. Where the block of a returned allocation is still there
+	// (returned before migration 00072), ListAllocatedPrefixesInPool keeps
+	// its range taken, also after the source moves to another pool.
 	CountAllocationsForPoolSupernet(ctx context.Context, poolSupernetID uuid.UUID) (int64, error)
 	CountAnycastBindings(ctx context.Context, arg CountAnycastBindingsParams) (int64, error)
 	CountAnycastGroups(ctx context.Context, arg CountAnycastGroupsParams) (int64, error)
@@ -691,15 +696,11 @@ type Querier interface {
 	// the LirAllocation row linking pool → tenant, and (c) flips the
 	// request to 'approved'. The whole statement rolls back as a unit if
 	// any CHECK / FK fails — no separate transaction infrastructure
-	// needed.
+	// needed for the writes.
 	//
-	// Concurrency note: there is no advisory lock or unique-on-prefix
-	// constraint, so two approvals against the same pool that race could
-	// pick the same free slot and both succeed. In practice NIC review
-	// is sequential and the UI surfaces one request at a time, so the
-	// race is operationally rare. A follow-up could add either a per-
-	// pool advisory lock or a unique (fabric_id, prefix) constraint on
-	// supernets; both are out of scope for phase 4.
+	// Concurrency note: no constraint stops two allocations from
+	// overlapping, so approvals run one at a time. The handler does all of
+	// the above in one transaction that starts with LockLirApprovals.
 	// Looks up the system-managed fabric where new tenant allocations
 	// land. Migration 0065 seeded a row with slug 'lir-unassigned' + its
 	// default VRF; the approval handler reads both IDs in one round-trip
@@ -993,10 +994,16 @@ type Querier interface {
 	// are skipped (operator-curated; the per-zone helper returns (0, 0) on
 	// non-site kinds too, but filtering here keeps the loop tighter).
 	ListAllSiteDnsZones(ctx context.Context) ([]DnsZone, error)
-	// Existing allocations the carver must avoid overlapping. Returned
-	// allocations are excluded (status='returned') because their carved
-	// range is reusable; active and return_requested rows still occupy
-	// space.
+	// Prefixes the carver must avoid, for each source supernet of the pool.
+	// A range is taken while its allocation is not returned or the tenant's
+	// supernet still exists (returned before migration 00072 and not deleted
+	// since). Compared by range within the fabric and VRF, not by pool: a
+	// source can move to another pool, and sources can overlap.
+	//
+	// POAM: a public range entered as a source in two VRFs can be given out
+	// twice. Private ranges may repeat there, and nothing tells the two apart.
+	// POAM: subnets and supernets made in IPAM under a source, without an
+	// allocation, do not count as taken.
 	ListAllocatedPrefixesInPool(ctx context.Context, poolID uuid.UUID) ([]ListAllocatedPrefixesInPoolRow, error)
 	// ===== Anycast BGP bindings =====
 	// 2-hop scope: binding → dns_server → fabric. Matches the create/delete
@@ -1573,6 +1580,11 @@ type Querier interface {
 	ListVtepMemberships(ctx context.Context, arg ListVtepMembershipsParams) ([]VtepVniMembership, error)
 	// ===== VTEPs =====
 	ListVteps(ctx context.Context, arg ListVtepsParams) ([]ListVtepsRow, error)
+	// First step of an approval, in its transaction; held until that ends.
+	// One lock for all pools, because the sources of two pools can overlap.
+	// The transaction must be READ COMMITTED: the reads after the lock then
+	// see what the approval before it committed.
+	LockLirApprovals(ctx context.Context) error
 	// First step of a pool delete, in its transaction. It waits for requests,
 	// approvals and attaches that name the pool, and holds back new ones, so
 	// the checks and the delete after it see them all.
@@ -1645,10 +1657,8 @@ type Querier interface {
 	// ARIN (arin_status='none' or 'failed') just sit at returned with
 	// the ARIN column untouched.
 	//
-	// The carver (phase 4) already filters status='returned' rows out
-	// of ListAllocatedPrefixesInPool, so returned ranges become
-	// reclaimable as soon as confirm runs — no separate "free up the
-	// supernet" step needed.
+	// Confirm also releases the block: see ConfirmReturnLirAllocation. The
+	// range can be given out again as soon as confirm commits.
 	// Atomic: only flips active → return_requested. A concurrent racer
 	// that confirmed the return already, or another tenant request that
 	// already flipped, makes RETURNING empty and pgx surfaces ErrNoRows

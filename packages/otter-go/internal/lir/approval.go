@@ -2,7 +2,7 @@
 // inside the pool's source supernets (via the Go carver), then runs
 // the atomic CTE in ApproveLirRequest to insert the tenant Supernet,
 // insert the LirAllocation, and flip the request to 'approved' as a
-// single statement.
+// single statement. Approvals do this one at a time: see giveOut.
 //
 // Family-vs-pool, status-must-be-pending, and pool-enabled validations
 // happen up front so an obvious bad approval bubbles up as 4xx rather
@@ -15,10 +15,12 @@ package lir
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/netip"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	dbq "github.com/usg-dcim/packages/otter-go/db/generated"
 	"github.com/usg-dcim/packages/otter-go/internal/audit"
@@ -90,22 +92,6 @@ func (h *Handler) approveRequest(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	chosenSupernetID, chosenPrefix, ok := h.carveForApproval(
-		r.Context(), w, poolID, int(existing.PrefixLength),
-	)
-	if !ok {
-		return
-	}
-	// Landing fabric (system row from migration 0065).
-	landing, err := h.Q.GetLandingFabric(r.Context(), LandingFabricSlug)
-	if err != nil {
-		// Loud: the system fabric should always be present. Mapping
-		// to 500 here (rather than 404) so the operator sees something
-		// is fundamentally wrong with the deployment.
-		httpx.Error(w, http.StatusInternalServerError,
-			"landing fabric not found; deployment is missing migration 0065 seed")
-		return
-	}
 	// Initial ARIN status: 'pending' iff the pool has an upstream
 	// handle to reassign under; otherwise 'none'. Phase 5 wires the
 	// worker that drains 'pending' / 'failed' rows.
@@ -118,45 +104,95 @@ func (h *Handler) approveRequest(w http.ResponseWriter, r *http.Request) {
 	if purpose == nil {
 		purpose = pool.DefaultSupernetPurpose
 	}
-	result, err := h.Q.ApproveLirRequest(r.Context(), dbq.ApproveLirRequestParams{
+	result, err := h.giveOut(r.Context(), int(existing.PrefixLength), dbq.ApproveLirRequestParams{
 		RequestID:         requestID,
 		DecidedByUserID:   p.Subject,
 		DecisionNotes:     body.Notes,
 		ApprovedPoolID:    poolID,
-		PoolSupernetID:    chosenSupernetID,
 		OrganizationID:    existing.OrganizationID,
-		Prefix:            chosenPrefix,
-		LandingFabricID:   landing.FabricID,
-		LandingVrfID:      landing.DefaultVrfID,
 		SupernetPurpose:   purpose,
 		ArinInitialStatus: arinInit,
 	})
-	if !writeApprovalCTEError(w, err) {
+	if err != nil {
+		writeApprovalError(w, err)
 		return
 	}
-	h.respondApprovalSuccess(r.Context(), w, requestID, poolID, chosenPrefix, arinInit, result)
+	h.respondApprovalSuccess(r.Context(), w, requestID, poolID, result.Prefix, arinInit, result)
 }
 
-// writeApprovalCTEError maps the CTE's error to an HTTP response.
-// Returns true when err is nil (caller continues); false when an
-// error response was written and the caller should bail.
-func writeApprovalCTEError(w http.ResponseWriter, err error) bool {
-	if err == nil {
-		return true
+// giveOut picks a free range and approves the request with it, or changes
+// nothing. params lacks the range and where the block goes; giveOut adds
+// them. The lock comes first, so that the range is free of what every
+// earlier approval gave out. It writes no response, as the commit can still
+// fail.
+//
+// The steps use only the transaction's queries, never h.Q: approvals that
+// wait for the lock can hold every other connection.
+//
+// COMPLIANCE MAPPING:
+// - NIST 800-53: SI-10 (Information Input Validation) — a range is not given out while another allocation from a source in the same fabric and VRF holds it; for what is not checked see ListAllocatedPrefixesInPool
+func (h *Handler) giveOut(ctx context.Context, prefixLen int, params dbq.ApproveLirRequestParams) (dbq.ApproveLirRequestRow, error) {
+	var result dbq.ApproveLirRequestRow
+	run := func(q Querier) (err error) {
+		if err = q.LockLirApprovals(ctx); err != nil {
+			return err
+		}
+		params.PoolSupernetID, params.Prefix, err = carveForApproval(ctx, q, params.ApprovedPoolID, prefixLen)
+		if err != nil {
+			return err
+		}
+		// Landing fabric (system row from migration 0065).
+		landing, err := q.GetLandingFabric(ctx, LandingFabricSlug)
+		if errors.Is(err, pgx.ErrNoRows) {
+			// Loud: the system fabric should always be present. 500
+			// here (rather than 404) so the operator sees something
+			// is fundamentally wrong with the deployment.
+			return &refusal{http.StatusInternalServerError,
+				"landing fabric not found; deployment is missing migration 0065 seed"}
+		}
+		if err != nil {
+			return err
+		}
+		params.LandingFabricID, params.LandingVrfID = landing.FabricID, landing.DefaultVrfID
+		result, err = q.ApproveLirRequest(ctx, params)
+		if errors.Is(err, pgx.ErrNoRows) {
+			// The CTE matches lir_requests on (id, status='pending_approval');
+			// a racer that flipped the row to another state after our
+			// pre-fetch makes RETURNING empty. The row exists, it just
+			// isn't approvable.
+			return &refusal{http.StatusConflict,
+				"request raced out of pending_approval; re-fetch and retry"}
+		}
+		return err
 	}
-	// The CTE matches lir_requests on (id, status='pending_approval');
-	// a racer that flipped the row to another state between our pre-
-	// fetch and the CTE makes RETURNING empty, which pgx surfaces as
-	// ErrNoRows. Map that to 409 (row exists, just isn't approvable);
-	// other errors (CHECK / FK / network) bubble through as 5xx.
-	status, msg := httpx.Mapped(err)
-	if status == http.StatusNotFound {
-		httpx.Error(w, http.StatusConflict,
-			"request raced out of pending_approval; re-fetch and retry")
-		return false
+	var err error
+	if h.Pool == nil {
+		err = run(h.Q)
+	} else {
+		// Not the server's default: the reads after the lock need a new snapshot.
+		err = pgx.BeginTxFunc(ctx, h.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted},
+			func(tx pgx.Tx) error { return run(dbq.New(tx)) })
 	}
-	httpx.Error(w, status, msg)
-	return false
+	return result, err
+}
+
+// refusal is an approval's answer for a cause the client can be told.
+type refusal struct {
+	status int
+	msg    string
+}
+
+func (e *refusal) Error() string { return e.msg }
+
+// writeApprovalError answers for an error from giveOut. Anything but a
+// refusal gets the general mapping.
+func writeApprovalError(w http.ResponseWriter, err error) {
+	var no *refusal
+	if errors.As(err, &no) {
+		httpx.Error(w, no.status, no.msg)
+		return
+	}
+	httpx.WriteMapped(w, err)
 }
 
 // respondApprovalSuccess emits the audit event and writes the
@@ -298,32 +334,26 @@ func resolveApprovedPoolID(w http.ResponseWriter, override *string, preference *
 	return nil, false
 }
 
-// carveForApproval reads source supernets + existing allocations for
-// the pool, then walks supernets in order asking the carver for a
-// free prefix at the requested size. Returns (supernet_id, prefix,
-// true) on success; on failure writes the appropriate HTTP error and
-// returns (_, _, false).
-func (h *Handler) carveForApproval(
-	ctx context.Context, w http.ResponseWriter, poolID uuid.UUID, prefixLen int,
-) (uuid.UUID, string, bool) {
-	source, err := h.Q.ListPoolSupernetsForCarve(ctx, poolID)
+// carveForApproval reads the pool's source supernets and the ranges
+// taken in them, then walks the sources in order asking the carver for a
+// free prefix at the requested size. Returns the source and the prefix, or
+// a refusal when there is none.
+func carveForApproval(ctx context.Context, q Querier, poolID uuid.UUID, prefixLen int) (uuid.UUID, string, error) {
+	source, err := q.ListPoolSupernetsForCarve(ctx, poolID)
 	if err != nil {
-		mapErr(w, err, "")
-		return uuid.Nil, "", false
+		return uuid.Nil, "", err
 	}
 	if len(source) == 0 {
-		httpx.Error(w, http.StatusConflict,
-			"pool has no source supernets; attach one before approving")
-		return uuid.Nil, "", false
+		return uuid.Nil, "", &refusal{http.StatusConflict,
+			"pool has no source supernets; attach one before approving"}
 	}
-	allocated, err := h.Q.ListAllocatedPrefixesInPool(ctx, poolID)
+	allocated, err := q.ListAllocatedPrefixesInPool(ctx, poolID)
 	if err != nil {
-		mapErr(w, err, "")
-		return uuid.Nil, "", false
+		return uuid.Nil, "", err
 	}
-	// Bucket existing carved prefixes by their parent pool supernet.
-	// The carver only needs to see overlaps inside the supernet
-	// it's iterating — cross-supernet allocations can't collide.
+	// Bucket the taken prefixes by source supernet. The query lists a
+	// prefix under every source it overlaps, so the carver only needs
+	// the bucket of the source it's iterating.
 	occupied := map[uuid.UUID][]netip.Prefix{}
 	for _, a := range allocated {
 		p, err := netip.ParsePrefix(a.Prefix)
@@ -338,12 +368,11 @@ func (h *Handler) carveForApproval(
 			continue
 		}
 		if got, ok := findFirstFreePrefix(parent, prefixLen, occupied[src.ID]); ok {
-			return src.ID, got, true
+			return src.ID, got, nil
 		}
 	}
-	httpx.Error(w, http.StatusConflict,
-		"pool exhausted: no free range at the requested prefix length")
-	return uuid.Nil, "", false
+	return uuid.Nil, "", &refusal{http.StatusConflict,
+		"pool exhausted: no free range at the requested prefix length"}
 }
 
 // ---- reject ----

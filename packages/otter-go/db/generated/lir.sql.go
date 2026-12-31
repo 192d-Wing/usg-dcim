@@ -53,11 +53,11 @@ WHERE pool_supernet_id = $1 AND status != 'returned'
 `
 
 // Refuses detach while LIVE allocations still trace back to this
-// pool supernet. Returned allocations are excluded because their
-// carved ranges are already reusable (the carver's
-// ListAllocatedPrefixesInPool also filters status='returned'), so
-// counting them here would permanently trap the supernet after any
-// tenant has ever returned.
+// pool supernet. Returned allocations are excluded: counting them
+// would permanently trap the supernet after any tenant has ever
+// returned. Where the block of a returned allocation is still there
+// (returned before migration 00072), ListAllocatedPrefixesInPool keeps
+// its range taken, also after the source moves to another pool.
 func (q *Queries) CountAllocationsForPoolSupernet(ctx context.Context, poolSupernetID uuid.UUID) (int64, error) {
 	row := q.db.QueryRow(ctx, countAllocationsForPoolSupernet, poolSupernetID)
 	var column_1 int64

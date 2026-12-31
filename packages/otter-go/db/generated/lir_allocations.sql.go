@@ -270,15 +270,11 @@ type GetLandingFabricRow struct {
 // the LirAllocation row linking pool → tenant, and (c) flips the
 // request to 'approved'. The whole statement rolls back as a unit if
 // any CHECK / FK fails — no separate transaction infrastructure
-// needed.
+// needed for the writes.
 //
-// Concurrency note: there is no advisory lock or unique-on-prefix
-// constraint, so two approvals against the same pool that race could
-// pick the same free slot and both succeed. In practice NIC review
-// is sequential and the UI surfaces one request at a time, so the
-// race is operationally rare. A follow-up could add either a per-
-// pool advisory lock or a unique (fabric_id, prefix) constraint on
-// supernets; both are out of scope for phase 4.
+// Concurrency note: no constraint stops two allocations from
+// overlapping, so approvals run one at a time. The handler does all of
+// the above in one transaction that starts with LockLirApprovals.
 // Looks up the system-managed fabric where new tenant allocations
 // land. Migration 0065 seeded a row with slug 'lir-unassigned' + its
 // default VRF; the approval handler reads both IDs in one round-trip
@@ -360,10 +356,15 @@ func (q *Queries) GetLirAllocation(ctx context.Context, id uuid.UUID) (GetLirAll
 }
 
 const listAllocatedPrefixesInPool = `-- name: ListAllocatedPrefixesInPool :many
-SELECT pool_supernet_id,
-       (host(prefix) || '/' || masklen(prefix))::text AS prefix
-FROM lir_allocations
-WHERE pool_id = $1 AND status != 'returned'
+SELECT src.id AS pool_supernet_id,
+       (host(a.prefix) || '/' || masklen(a.prefix))::text AS prefix
+FROM supernets src
+JOIN supernets origin ON origin.fabric_id = src.fabric_id AND origin.vrf_id = src.vrf_id
+                     AND origin.prefix && src.prefix
+JOIN lir_allocations a ON a.pool_supernet_id = origin.id AND a.prefix && src.prefix
+WHERE src.lir_pool_id = $1::uuid
+  AND (a.status <> 'returned'
+       OR EXISTS (SELECT 1 FROM supernets t WHERE t.id = a.tenant_supernet_id))
 `
 
 type ListAllocatedPrefixesInPoolRow struct {
@@ -371,10 +372,16 @@ type ListAllocatedPrefixesInPoolRow struct {
 	Prefix         string    `json:"prefix"`
 }
 
-// Existing allocations the carver must avoid overlapping. Returned
-// allocations are excluded (status='returned') because their carved
-// range is reusable; active and return_requested rows still occupy
-// space.
+// Prefixes the carver must avoid, for each source supernet of the pool.
+// A range is taken while its allocation is not returned or the tenant's
+// supernet still exists (returned before migration 00072 and not deleted
+// since). Compared by range within the fabric and VRF, not by pool: a
+// source can move to another pool, and sources can overlap.
+//
+// POAM: a public range entered as a source in two VRFs can be given out
+// twice. Private ranges may repeat there, and nothing tells the two apart.
+// POAM: subnets and supernets made in IPAM under a source, without an
+// allocation, do not count as taken.
 func (q *Queries) ListAllocatedPrefixesInPool(ctx context.Context, poolID uuid.UUID) ([]ListAllocatedPrefixesInPoolRow, error) {
 	rows, err := q.db.Query(ctx, listAllocatedPrefixesInPool, poolID)
 	if err != nil {
@@ -527,6 +534,19 @@ func (q *Queries) ListPoolSupernetsForCarve(ctx context.Context, poolID uuid.UUI
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockLirApprovals = `-- name: LockLirApprovals :exec
+SELECT pg_advisory_xact_lock(hashtextextended('lir.approve', 0))
+`
+
+// First step of an approval, in its transaction; held until that ends.
+// One lock for all pools, because the sources of two pools can overlap.
+// The transaction must be READ COMMITTED: the reads after the lock then
+// see what the approval before it committed.
+func (q *Queries) LockLirApprovals(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, lockLirApprovals)
+	return err
 }
 
 const rejectLirRequest = `-- name: RejectLirRequest :one

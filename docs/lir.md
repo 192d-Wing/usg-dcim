@@ -17,7 +17,7 @@ read.
 
 | Concern | Package |
 |---|---|
-| Schema | Migration [`00064_lir_module.sql`](../packages/otter-go/cmd/otter-go-migrate/migrations/00064_lir_module.sql) — landing fabric, lir_pools, lir_requests, lir_allocations, `supernets.lir_pool_id` + `supernets.owner_organization_id` |
+| Schema | Migration [`00064_lir_module.sql`](../packages/otter-go/cmd/otter-go-migrate/migrations/00064_lir_module.sql) — landing fabric, lir_pools, lir_requests, lir_allocations, `supernets.lir_pool_id` + `supernets.owner_organization_id`. [`00072_lir_return_releases_block.sql`](../packages/otter-go/cmd/otter-go-migrate/migrations/00072_lir_return_releases_block.sql) — a confirmed return deletes the tenant supernet |
 | Capability catalog | [`packages/otter-go/internal/admin/capabilities.go`](../packages/otter-go/internal/admin/capabilities.go) |
 | HTTP handlers + business logic | [`packages/otter-go/internal/lir/`](../packages/otter-go/internal/lir/) (Go) |
 | ARIN Reg-RWS client + worker | [`packages/otter-go/internal/lir/arin/`](../packages/otter-go/internal/lir/arin/) |
@@ -59,9 +59,26 @@ an **ARIN Reg-RWS submission**. The worker drains pending rows and
 records ARIN's assigned `arin_net_handle` on success.
 
 A **return** is the reverse: tenant requests, NIC confirms, ARIN
-deassignment auto-queues for any registered allocation. The carved
-range becomes reusable as soon as confirm runs (the carver excludes
-`status='returned'`).
+deassignment auto-queues for any registered allocation. Confirming
+also deletes the tenant supernet in the same step, wherever it was moved
+to. If the block still has subnets or child supernets, the confirm is
+refused and nothing changes. The allocation stays as history.
+
+A range is **taken** while its allocation is not `returned`, or while the
+tenant supernet still exists. After a confirmed return it can therefore be
+given out at once, also before ARIN has removed the old registration. Blocks
+returned before migration 00072 kept their supernet and stay taken until
+someone [deletes it](DEPLOYMENT.md#after-find-returned-blocks-that-are-still-there).
+
+The carver compares allocations from all source supernets in the same fabric
+and VRF, whatever pool they are in. It does not see:
+
+  * subnets and supernets made in IPAM under a source, without an allocation;
+  * the same range entered as a source in another fabric or VRF. Private ranges
+    may repeat there; public ones must not, so enter each only once.
+
+Approvals run **one at a time**, across all pools, so two of them cannot
+pick the same range.
 
 ## State machines
 
@@ -190,6 +207,13 @@ Rejecting or cancelling one's own request, confirming a return and retrying ARIN
 affected. The same rule holds for NIC forms, for the person who created the form and the
 one who submitted it.
 
+`return-confirm` gives 409 `the block is still in use; delete its subnets and child
+supernets, then confirm the return again` while the block has any. The allocation stays
+`return_requested`. `return-request` does not check this.
+
+An allocation always has a `tenant_supernet_id`. Once it is `returned`, that is a
+historical value: `GET /ipam/supernets/{id}` normally gives 404 for it.
+
 A caller with a scope can name only a `site_id` that the scope covers. For any other
 site, also one that does not exist, the answer is 403.
 
@@ -234,6 +258,7 @@ for, because the list counts all nine capabilities and `POST /lir/requests` only
 | Method + path | Cap |
 |---|---|
 | `POST /ipam/supernets/{id}/move` | `ipam:supernets:update` |
+| `DELETE /ipam/supernets/{id}` | `ipam:supernets:delete`. 409 for the block of an allocation that is not `returned` |
 
 DCIM comes without role bundles. `bootstrap-admin` creates one role,
 `EnterpriseAdmin`, with `*`; see
@@ -521,19 +546,25 @@ Every site that uses ARIN must hold old submissions when it upgrades, whether or
 
 ### "A tenant wants their space back."
 
-  1. Tenant clicks **Request return** under **Allocations** in `/lir/`.
-     They provide a reason.
-  2. NIC sees the row flip to `return_requested`; clicks
-     **Confirm return**.
-  3. If `arin_status='registered'`, the SQL flips it to `removing`
-     and the worker calls Reg-RWS DELETE on the next tick.
-  4. The carved range is immediately reclaimable for new
-     allocations — the carver excludes `status='returned'`.
+  1. Tenant deletes the block's subnets and child supernets, and stops
+     using its addresses.
+  2. Tenant clicks **Request return** under **Allocations** in `/lir/`.
+     They provide a reason. A return cannot be withdrawn.
+  3. NIC sees the row flip to `return_requested`, and checks that no DHCP
+     scope, DNS record or BGP announcement still uses the range. DCIM does
+     not check or remove these.
+  4. NIC clicks **Confirm return**. If the answer is that the block is still
+     in use, nothing has changed: have it cleared, then confirm again.
+  5. The tenant supernet is deleted. If `arin_status='registered'`, it flips
+     to `removing` and the worker calls Reg-RWS DELETE on the next tick.
+  6. The range is free for new allocations at once. DCIM does not wait for
+     ARIN, also if the removal fails or the worker is off. Until the removal
+     is done, ARIN still shows the old registration.
 
 ## Schema reference
 
-Migration `00064_lir_module.sql` is the source of truth.
-Highlights:
+Migrations `00064_lir_module.sql` and `00072_lir_return_releases_block.sql`
+are the source of truth. Highlights:
 
   * `lir_pools` — pool definition. `CHECK` ensures `min_prefix_length
     ≤ max_prefix_length` and both fit the family's address width.
@@ -543,7 +574,14 @@ Highlights:
     approved/rejected/failed rows.
   * `lir_allocations` — 1:1 with an approved request via
     `UNIQUE(request_id)`. Tenant supernet linkage via
-    `UNIQUE(tenant_supernet_id)`. ARIN columns drive the worker.
+    `UNIQUE(tenant_supernet_id)`, without a foreign key since 00072: for
+    a returned allocation the supernet is normally gone. ARIN columns
+    drive the worker.
+  * Trigger `lir_allocation_returned` deletes the tenant supernet when an
+    allocation becomes `returned`. It runs with its owner's rights, so the
+    role `dcim_lir` needs no right to delete supernets.
+  * Trigger `lir_supernet_held` refuses to delete the supernet of an
+    allocation that is not `returned`.
   * `supernets.lir_pool_id` + `supernets.owner_organization_id` —
     mutually exclusive via
     `CHECK ck_supernet_lir_xor_owner` so a single row can't be both

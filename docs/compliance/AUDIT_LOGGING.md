@@ -74,11 +74,38 @@ router and checks that each leaves a row with an actor.
 | `lir.request.approve` | `lir_request` | See the example |
 | `lir.request.reject` | `lir_request` | `reason` |
 | `lir.allocation.return-request` | `lir_allocation` | `reason` |
-| `lir.allocation.return-confirm` | `lir_allocation` | `prior_arin_status`, `new_arin_status`, `notes` |
+| `lir.allocation.return-confirm` | `lir_allocation` | `prior_arin_status`, `new_arin_status`, `tenant_supernet_id`, `tenant_supernet`, `prefix`, `organization_id` (the former holder), and `notes`, if sent. See [below](#confirmed-returns) |
 | `lir.allocation.arin.retry` | `lir_allocation` | |
 | `ipam.supernet.move` (written by `otter-go`) | `supernet` | `prefix`, source and target fabric and VRF, `owner_organization` |
 
 A refused pool delete changes nothing and leaves no row (`TestPoolDelete_Live`).
+
+### Confirmed returns
+
+Confirming a return also deletes the tenant's supernet. There is no separate
+`supernet.delete` row for that: search for `lir.allocation.return-confirm` with the
+`tenant_supernet_id`. `tenant_supernet` says what happened to it:
+
+| Value | Meaning |
+|---|---|
+| `deleted from IPAM` | The return deleted it |
+| `was already gone from IPAM` | It did not exist before the return |
+| `still in IPAM` | It was not deleted, because the database schema is older than migration 00072 |
+| `not known` | The return is done, but the check afterwards failed. The cause is in the service log |
+
+- The row does not name the fabric, VRF, site or name of the deleted supernet. If it was
+  moved, the row of `ipam.supernet.move` has the fabric and VRF.
+- A refused confirm changes nothing and leaves no row. If the database refused it, for
+  example because the block is in use, the service logs `request_failed`.
+- The row is written after the return, so it can be lost
+  ([LIR-09](POAM.md#open-entries)).
+- When someone deletes a block that was returned before migration 00072, `otter-go` writes
+  `supernet.delete` with the supernet as target and no details.
+
+Tests: `TestReturnConfirm_AuditNamesTheBlock` (fields and all four values),
+`TestReturnReleasesBlock_Live`, `TestReturnMigrationDown_Live`,
+`TestReturnConfirm_Refused` (no row, one log line) and `TestReturnedBeforeFix_Live`
+(deletion by hand).
 
 ## NIC form events
 

@@ -147,6 +147,11 @@ type ConfirmReturnLirAllocationRow struct {
 // untouched — those never registered upstream, so there's nothing
 // to deassign.
 //
+// The trigger lir_allocation_returned (migration 00072) deletes the
+// tenant's supernet in this statement. If subnets or child supernets
+// still refer to it, the statement fails with SQLSTATE 23503 on table
+// subnets or supernets, and nothing changes.
+//
 // Resets arin_attempts/last_attempt_at/last_error on transition to
 // removing so the worker's backoff schedule starts fresh from
 // attempt 0.
@@ -261,10 +266,8 @@ type RequestReturnLirAllocationRow struct {
 // ARIN (arin_status='none' or 'failed') just sit at returned with
 // the ARIN column untouched.
 //
-// The carver (phase 4) already filters status='returned' rows out
-// of ListAllocatedPrefixesInPool, so returned ranges become
-// reclaimable as soon as confirm runs — no separate "free up the
-// supernet" step needed.
+// Confirm also releases the block: see ConfirmReturnLirAllocation. The
+// range can be given out again as soon as confirm commits.
 // Atomic: only flips active → return_requested. A concurrent racer
 // that confirmed the return already, or another tenant request that
 // already flipped, makes RETURNING empty and pgx surfaces ErrNoRows
