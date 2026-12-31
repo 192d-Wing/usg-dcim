@@ -39,6 +39,8 @@ const (
 	// ranges that two allocations hold.
 	returnedBlocksQuery  = "testdata/returned-blocks-query.sql"
 	rangesHeldTwiceQuery = "testdata/ranges-held-twice-query.sql"
+
+	reportTimeout = 20 * time.Second
 )
 
 // returnEnv is a network with sources, and people to ask and decide.
@@ -444,14 +446,24 @@ func TestApprovalCommitFails_Live(t *testing.T) {
 	e.want("approve again", send(e.service(1, unwrapped), "POST", path, e.nic, ""), 200, "")
 }
 
-// report runs one of the upgrade queries and returns its rows.
+// report runs one of the upgrade queries and returns its rows. One that
+// takes longer than reportTimeout fails.
 func (e *returnEnv) report(file string) []map[string]any {
 	e.t.Helper()
 	query, err := os.ReadFile(file)
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	rows, err := e.owner.Query(context.Background(), string(query))
+	ctx := context.Background()
+	tx, err := e.owner.Begin(ctx)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, fmt.Sprintf("SET LOCAL statement_timeout = %d", reportTimeout.Milliseconds())); err != nil {
+		e.t.Fatal(err)
+	}
+	rows, err := tx.Query(ctx, string(query))
 	if err != nil {
 		e.t.Fatalf("%s: %v", file, err)
 	}
@@ -559,8 +571,8 @@ SELECT x.id AS allocation_1, x.organization_id AS organization_1, x.prefix AS pr
        y.id AS allocation_2, y.organization_id AS organization_2, y.prefix AS prefix_2, y.status AS status_2
 FROM held x JOIN held y ON y.vrf_id = x.vrf_id AND y.id > x.id AND y.prefix && x.prefix`
 
-// The report finds the pairs the obvious query finds, and is quick enough
-// for a large registry.
+// The report finds the pairs the obvious query finds. Both reports are quick
+// enough for a large registry, also when the planner takes it for empty.
 func TestRangesHeldTwice_Live(t *testing.T) {
 	e := newReturnEnv(t)
 	ctx := context.Background()
@@ -575,7 +587,11 @@ func TestRangesHeldTwice_Live(t *testing.T) {
 		e.exec(`INSERT INTO supernets (id, fabric_id, vrf_id, prefix) VALUES ($1, $2, $3, '10.0.0.0/8')`, source, fabric, vrf)
 		sources = append(sources, source)
 	}
+	// Statistics only where the test makes them.
+	e.exec(`ALTER TABLE lir_allocations SET (autovacuum_enabled = false)`)
 	// fill replaces all allocations by n that take their values from next.
+	// The table is analyzed before the load is committed, as autovacuum can
+	// do: the statistics then say that it has pages, but no rows.
 	fill := func(n int, next func(i int) (prefix netip.Prefix, status string, source uuid.UUID)) {
 		t.Helper()
 		e.exec(`TRUNCATE lir_allocations, lir_requests`)
@@ -586,6 +602,11 @@ func TestRangesHeldTwice_Live(t *testing.T) {
 			requests = append(requests, []any{request, org, user, int16(4), int16(28), "x"})
 			allocations = append(allocations, []any{uuid.New(), request, org, pool, source, uuid.New(), prefix, user, status})
 		}
+		tx, err := e.owner.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
 		for _, c := range []struct {
 			table   string
 			columns []string
@@ -594,9 +615,13 @@ func TestRangesHeldTwice_Live(t *testing.T) {
 			{"lir_requests", []string{"id", "organization_id", "requester_user_id", "ip_family", "prefix_length", "justification"}, requests},
 			{"lir_allocations", []string{"id", "request_id", "organization_id", "pool_id", "pool_supernet_id", "tenant_supernet_id", "prefix", "allocated_by_user_id", "status"}, allocations},
 		} {
-			if _, err := e.owner.CopyFrom(ctx, pgx.Identifier{c.table}, c.columns, pgx.CopyFromRows(c.rows)); err != nil {
+			if _, err := tx.CopyFrom(ctx, pgx.Identifier{c.table}, c.columns, pgx.CopyFromRows(c.rows)); err != nil {
 				t.Fatal(err)
 			}
+		}
+		e.exec(`ANALYZE lir_allocations`) // on another connection
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
 		}
 	}
 
@@ -621,17 +646,24 @@ func TestRangesHeldTwice_Live(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// text writes each pair with the smaller side first: the queries do not
+	// agree on the order within a pair.
 	text := func(rows []map[string]any) []string {
 		var out []string
 		for _, r := range rows {
-			out = append(out, fmt.Sprint(r)) // maps print in key order
+			var sides []string
+			for _, n := range []string{"_1", "_2"} {
+				sides = append(sides, fmt.Sprint(id(r["allocation"+n]), id(r["organization"+n]), r["prefix"+n], r["status"+n]))
+			}
+			slices.Sort(sides)
+			out = append(out, strings.Join(sides, " and "))
 		}
 		slices.Sort(out)
 		return out
 	}
 	want, got := text(slow), text(e.report(rangesHeldTwiceQuery))
 	if !slices.Equal(got, want) {
-		t.Errorf("%d pairs, want %d", len(got), len(want))
+		t.Errorf("%d pairs, or other ones; want %d", len(got), len(want))
 	}
 	kinds := map[string]int{}
 	for _, r := range slow {
@@ -655,15 +687,35 @@ func TestRangesHeldTwice_Live(t *testing.T) {
 		addr := netip.AddrFrom4([4]byte{10, byte(i >> 12), byte(i >> 4), byte(i << 4)})
 		return netip.PrefixFrom(addr, 28+i%3), "active", sources[0]
 	})
+	if stats := scan[string](e.liveDB, `SELECT (relpages > 0) || ' ' || reltuples FROM pg_class WHERE oid = 'lir_allocations'::regclass`); stats != "true 0" {
+		t.Fatalf("statistics: %s; want pages without rows, or this does not test the bad case", stats)
+	}
 	start := time.Now()
 	if rows := e.report(rangesHeldTwiceQuery); len(rows) != n/100 {
 		t.Errorf("%d pairs, want %d", len(rows), n/100)
 	}
-	took := time.Since(start)
-	t.Logf("%d allocations: %s", n, took)
-	if took > 30*time.Second { // the obvious query takes minutes
-		t.Errorf("%d allocations took %s", n, took)
+	t.Logf("%d allocations: %s", n, time.Since(start))
+
+	// The other report, with all of them returned the old way and supernets
+	// taken for empty too. The sources are committed before the allocations,
+	// so here the catalog is changed by hand.
+	fill(n, func(i int) (netip.Prefix, string, uuid.UUID) {
+		return netip.PrefixFrom(netip.AddrFrom4([4]byte{10, byte(i >> 12), byte(i >> 4), byte(i << 4)}), 28), "returned", sources[0]
+	})
+	e.exec(`ALTER TABLE supernets SET (autovacuum_enabled = false)`)
+	e.exec(`INSERT INTO supernets (id, fabric_id, vrf_id, prefix) SELECT a.tenant_supernet_id, s.fabric_id, s.vrf_id, a.prefix
+		FROM lir_allocations a JOIN supernets s ON s.id = a.pool_supernet_id`)
+	e.exec(`ANALYZE supernets`) // for relpages
+	e.exec(`UPDATE pg_class SET reltuples = 0 WHERE oid = 'supernets'::regclass`)
+	e.exec(`DELETE FROM pg_statistic WHERE starelid = 'supernets'::regclass`)
+	if n := scan[int](e.liveDB, `SELECT count(*) FROM pg_class WHERE oid IN ('lir_allocations'::regclass, 'supernets'::regclass) AND relpages > 0 AND reltuples = 0`); n != 2 {
+		t.Fatalf("%d of 2 tables have pages without rows, or this does not test the bad case", n)
 	}
+	start = time.Now()
+	if rows := e.report(returnedBlocksQuery); len(rows) != n {
+		t.Errorf("%d returned blocks, want %d", len(rows), n)
+	}
+	t.Logf("%d returned blocks: %s", n, time.Since(start))
 }
 
 // The upgrade note must carry the tested queries, each in a sql code block.

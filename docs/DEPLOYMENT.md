@@ -359,14 +359,15 @@ When all pods are new, run both queries as the table owner. They only read. This
 returned, but still belong to the former tenant in IPAM:
 
 ```sql
--- Returned, but the block is still there.
+-- Returned, but the block is still there. LATERAL with OFFSET 0 looks each
+-- supernet up by its ID, also when the statistics are wrong.
 SELECT a.id AS allocation, o.name AS organization, a.prefix, a.returned_at, s.id AS supernet,
        f.name AS fabric,
        (SELECT count(*) FROM subnets n WHERE n.supernet_id = s.id) AS subnets,
        (SELECT count(*) FROM supernets c WHERE c.parent_supernet_id = s.id) AS child_supernets
 FROM lir_allocations a
 JOIN organizations o ON o.id = a.organization_id
-JOIN supernets s ON s.id = a.tenant_supernet_id
+CROSS JOIN LATERAL (SELECT id, fabric_id FROM supernets WHERE id = a.tenant_supernet_id OFFSET 0) s
 JOIN fabrics f ON f.id = s.fabric_id
 WHERE a.status = 'returned' ORDER BY a.returned_at;
 ```
@@ -392,26 +393,30 @@ the former tenant is shown as its owner.
 
 #### After: find ranges held twice
 
-This lists pairs of allocations whose ranges overlap:
+This lists pairs of allocations whose ranges overlap. Where one range is larger, it is
+`prefix_2`:
 
 ```sql
 -- Ranges held twice. Two ranges overlap only if one contains the other, so
--- each is looked up under its own prefix and every shorter one in use.
-WITH held AS MATERIALIZED (
-    SELECT a.id, a.organization_id, a.prefix, a.status, src.vrf_id
-    FROM lir_allocations a JOIN supernets src ON src.id = a.pool_supernet_id
+-- each range is listed under its own prefix and every shorter length in use,
+-- and sorting brings it together with the ranges that contain it. There is no
+-- join between ranges: right after an upgrade or a bulk load the statistics
+-- can be wrong, and such a join then takes minutes.
+WITH lengths AS MATERIALIZED (
+    SELECT DISTINCT family(prefix) AS family, masklen(prefix) AS length FROM lir_allocations),
+ranges AS (
+    SELECT a, l.length = masklen(a.prefix) AS own,
+           array_agg(a) FILTER (WHERE l.length = masklen(a.prefix))
+               OVER (PARTITION BY src.vrf_id, set_masklen(a.prefix, l.length)) AS holders
+    FROM lir_allocations a
+    JOIN supernets src ON src.id = a.pool_supernet_id
+    JOIN lengths l ON l.family = family(a.prefix) AND l.length <= masklen(a.prefix)
     WHERE a.status <> 'returned'
-       OR EXISTS (SELECT 1 FROM supernets t WHERE t.id = a.tenant_supernet_id)),
-lengths AS (SELECT DISTINCT family(prefix) AS family, masklen(prefix) AS length FROM held),
-pairs AS (
-    SELECT least(i.id, o.id) AS id_1, greatest(i.id, o.id) AS id_2
-    FROM held i
-    JOIN lengths l ON l.family = family(i.prefix) AND l.length <= masklen(i.prefix)
-    JOIN held o ON o.vrf_id = i.vrf_id AND o.prefix = set_masklen(i.prefix, l.length)
-    WHERE l.length < masklen(i.prefix) OR o.id < i.id)
-SELECT x.id AS allocation_1, x.organization_id AS organization_1, x.prefix AS prefix_1, x.status AS status_1,
+       OR EXISTS (SELECT 1 FROM supernets t WHERE t.id = a.tenant_supernet_id))
+SELECT (x.a).id AS allocation_1, (x.a).organization_id AS organization_1, (x.a).prefix AS prefix_1, (x.a).status AS status_1,
        y.id AS allocation_2, y.organization_id AS organization_2, y.prefix AS prefix_2, y.status AS status_2
-FROM pairs p JOIN held x ON x.id = p.id_1 JOIN held y ON y.id = p.id_2;
+FROM ranges x CROSS JOIN LATERAL unnest(x.holders) AS y
+WHERE NOT x.own OR y.id < (x.a).id;
 ```
 
 It should be empty. It compares ranges within a VRF only, so it does not show a public
