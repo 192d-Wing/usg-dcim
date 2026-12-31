@@ -54,6 +54,13 @@ type fakeQ struct {
 	requestCountByPool       map[uuid.UUID]int64
 	poolGone                 bool // DeleteLirPool finds no pool
 	audit                    []dbq.InsertAuditLogParams
+	supernetErr              error       // GetSupernetForLirAttach fails with it
+	errAfterReturn           error       // becomes supernetErr once a return is confirmed
+	keepSupernet             bool        // ConfirmReturnLirAllocation leaves the supernet, as before migration 00072
+	confirmErr               error       // ConfirmReturnLirAllocation fails with it
+	approveErr               error       // ApproveLirRequest fails with it
+	lockErr                  error       // LockLirApprovals fails with it
+	approvalSteps            []string    // the approval's queries, in order
 	sites                    []uuid.UUID // sites in the caller's scope
 	lastSites                *dbq.ListSiteIDsForExpansionParams
 }
@@ -160,6 +167,9 @@ func (f *fakeQ) CountAttachableSupernets(_ context.Context, a dbq.CountAttachabl
 	return 0, nil
 }
 func (f *fakeQ) GetSupernetForLirAttach(_ context.Context, id uuid.UUID) (dbq.GetSupernetForLirAttachRow, error) {
+	if f.supernetErr != nil {
+		return dbq.GetSupernetForLirAttachRow{}, f.supernetErr
+	}
 	if s, ok := f.supernets[id]; ok {
 		return s, nil
 	}
@@ -245,6 +255,9 @@ func (f *fakeQ) RequestReturnLirAllocation(_ context.Context, arg dbq.RequestRet
 // flips to 'returned'; arin_status='registered' co-promotes to
 // 'removing' with attempt counters reset; other arin states stay.
 func (f *fakeQ) ConfirmReturnLirAllocation(_ context.Context, arg dbq.ConfirmReturnLirAllocationParams) (dbq.ConfirmReturnLirAllocationRow, error) {
+	if f.confirmErr != nil {
+		return dbq.ConfirmReturnLirAllocationRow{}, f.confirmErr
+	}
 	a, ok := f.allocations[arg.ID]
 	if !ok || a.Status != "return_requested" {
 		return dbq.ConfirmReturnLirAllocationRow{}, pgx.ErrNoRows
@@ -259,6 +272,10 @@ func (f *fakeQ) ConfirmReturnLirAllocation(_ context.Context, arg dbq.ConfirmRet
 		a.ArinLastError = nil
 	}
 	f.allocations[arg.ID] = a
+	f.supernetErr = f.errAfterReturn
+	if !f.keepSupernet {
+		delete(f.supernets, a.TenantSupernetID)
+	}
 	return dbq.ConfirmReturnLirAllocationRow(a), nil
 }
 

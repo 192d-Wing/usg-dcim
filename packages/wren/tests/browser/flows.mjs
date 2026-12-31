@@ -280,6 +280,7 @@ export function flows(modes, services = inMemory) {
     const dialog = ui.getByRole('dialog', { name: /Give this block back/ });
     await button(dialog, 'Request return').click();
     await dialog.getByText('Say why the block is no longer needed').first().waitFor();
+    await dialog.getByText('Delete its subnets and child supernets, and stop using its addresses first.').waitFor();
     assert.equal(writes().length, 0);
     await axe(ui, 'return dialog');
     await dialog.getByLabel('Reason').fill('Moved to building 9');
@@ -312,6 +313,35 @@ export function flows(modes, services = inMemory) {
     await button(dialog, 'Confirm return').click();
     await problem(ui, "must be 'return_requested'");
     await row(ui, '198.51.100.176/28').getByText(/^\W*Returned$/).waitFor({ state: 'attached' });
+    await done();
+  });
+
+  flow('a return is refused while the block is in use', async ({ as, send, other, start }) => {
+    await start({ inUse: true });
+    const block = `/api/v1/ipam/supernets/${NET.returning}`;
+    const { ui, done } = await as('operator', '/allocations', { allow: ['status of 409'] });
+    const dialog = ui.getByRole('dialog', { name: /Confirm the return/ });
+    const returning = row(ui, '198.51.100.64/26');
+    await button(ui, 'Confirm return 198.51.100.64/26').click();
+    await button(dialog, 'Confirm return').click();
+    await problem(dialog, 'the block is still in use; delete its subnets and child supernets, then confirm the return again');
+    await axe(ui, 'return refused');
+    await shot(ui, 'dialog-return-refused');
+    await button(dialog, 'Not yet').click();
+    await dialog.waitFor({ state: 'detached' });
+    await returning.getByText('Return requested').waitFor();
+    assert.equal((await send('operator', 'GET', block)).status, 200);
+
+    // Cleared, it can be confirmed, and its range is free for someone else.
+    await other('operator', 'DELETE', `/api/v1/ipam/supernets/${NET.child}`);
+    await button(ui, 'Confirm return 198.51.100.64/26').click();
+    await button(dialog, 'Confirm return').click();
+    await said(ui, '198.51.100.64/26 returned');
+    await returning.getByText(/^\W*Returned$/).waitFor();
+    assert.equal((await send('operator', 'GET', block)).status, 404);
+    const next = await other('tenant', 'POST', '/api/v1/lir/requests', { organization_id: ORG.wing, pool_id: POOL.enterprise, ip_family: 4, prefix_length: 26, justification: 'Hangar' });
+    const { allocation } = await other('operator', 'POST', `/api/v1/lir/requests/${next.id}/approve`, {});
+    assert.equal(allocation.prefix, '198.51.100.64/26');
     await done();
   });
 

@@ -7,7 +7,7 @@ const day = (n, hour = 14) => new Date(Date.UTC(2026, 11, 26 - n, hour, 20)).toI
 export const ORG = { wing: id(1, 1), harbor: id(1, 2), range: id(1, 3) };
 export const USER = { operator: id(2, 1), tenant: id(2, 2), reader: id(2, 3), limited: id(2, 4), nowhere: id(2, 5) };
 export const POOL = { enterprise: id(3, 1), links: id(3, 2), site6: id(3, 3), retired: id(3, 4) };
-export const NET = { enterprise1: id(4, 1), links: id(4, 3), site6: id(4, 4), spare4: id(4, 5), spare6: id(4, 6), spareLab: id(4, 7) };
+export const NET = { enterprise1: id(4, 1), links: id(4, 3), site6: id(4, 4), spare4: id(4, 5), spare6: id(4, 6), spareLab: id(4, 7), child: id(4, 8), returning: id(4, 103) };
 export const FABRIC = { landing: id(5, 1), campus: id(5, 2), lab: id(5, 3) };
 export const VRF = { landing: id(6, 1), campusDefault: id(6, 2), campusMgmt: id(6, 3), labDefault: id(6, 4) };
 export const REQ = { noPool: id(7, 1), links: id(7, 2), v6: id(7, 3), long: id(7, 4) };
@@ -19,8 +19,12 @@ export const sensor = (n) => id(9, n - 1);
 export const UNKNOWN = 'arin outcome unknown: the net may be registered, check ARIN before retrying: arin http 504: upstream request timeout';
 const LONG = 'The new maintenance hangar opens in March and needs its own network for badge readers, cameras and building controls. These devices cannot share the office network. We expect 80 devices in the first year and up to 110 in the second, all in building 214 and the two gate houses.';
 
-/** `many` more pending requests, `blocks` more allocations and sources, `free` more blocks to add to a pool. */
-export function seed({ many = 0, blocks = 0, free = 0 } = {}) {
+/**
+ * `many` more pending requests, `blocks` more allocations and sources, `free`
+ * more blocks to add to a pool; with `inUse`, the block Harbor returns still
+ * has a child supernet.
+ */
+export function seed({ many = 0, blocks = 0, free = 0, inUse = false } = {}) {
   const pool = (key, name, slug, ip_family, min, max, more = {}) => ({
     id: POOL[key], name, slug, description: null, ip_family, fabric_id: null, classification: null,
     min_prefix_length: min, max_prefix_length: max, default_supernet_purpose: null, arin_parent_net_handle: null,
@@ -78,6 +82,9 @@ export function seed({ many = 0, blocks = 0, free = 0 } = {}) {
     status: 'returned', returned_at: day(3), returned_by_user_id: USER.operator, return_reason: 'Exercise over',
     arin_status: 'failed', arin_net_handle: 'NET-198-51-100-160-1', arin_attempts: 2, arin_last_error: 'arin http 503: service unavailable',
   });
+  // A return deletes the tenant's supernet. The one of `leftover` below is still
+  // there, as for blocks returned before that rule.
+  supernets.pop();
   allocate('internal', 6, ORG.wing, '2001:db8:40::/64', NET.site6, POOL.site6, 15);
   allocate('returning2', 7, ORG.range, '198.51.100.176/28', NET.enterprise1, POOL.enterprise, 4, { ...asked, return_reason: 'Not needed', arin_status: 'pending' });
   // Returned before ARIN registered it: nothing is left to retry.
@@ -85,6 +92,9 @@ export function seed({ many = 0, blocks = 0, free = 0 } = {}) {
     status: 'returned', returned_at: day(2), returned_by_user_id: USER.operator, return_reason: 'Ordered twice',
     arin_status: 'failed', arin_attempts: 5, arin_last_error: 'allocation returned before its ARIN registration finished; it is not submitted again. If an earlier attempt reached ARIN, check there for a leftover net.',
   });
+  if (inUse) {
+    supernets.push(net(NET.child, '198.51.100.64/27', { fabric_id: FABRIC.landing, vrf_id: VRF.landing, owner_organization_id: ORG.harbor, parent_supernet_id: NET.returning }));
+  }
   for (let n = 0; n < many; n++) requests.push(request(sensor(n + 1), ORG.range, 29, `Sensor network ${n + 1}`, 20 + n, { pool_id: POOL.enterprise }));
   for (let n = 0; n < blocks; n++) {
     supernets.push(net(id(10, n), `10.8.${n}.0/30`, { lir_pool_id: POOL.links }));
@@ -94,7 +104,7 @@ export function seed({ many = 0, blocks = 0, free = 0 } = {}) {
   for (let n = 0; n < free; n++) supernets.push(net(id(12, n), `10.7.${n}.0/24`, { name: `Free ${n + 1}` }));
 
   const org = (oid, name) => ({ id: oid, name });
-  const everything = ['lir:*:*', 'ipam:fabrics:read', 'ipam:vrfs:read', 'ipam:supernets:read', 'ipam:supernets:update', 'ipam:subnets:read'];
+  const everything = ['lir:*:*', 'ipam:fabrics:read', 'ipam:vrfs:read', 'ipam:supernets:read', 'ipam:supernets:update', 'ipam:supernets:delete', 'ipam:subnets:read'];
   // `org` or `site` limits everything the user holds to that one.
   return {
     users: [
@@ -166,6 +176,7 @@ export function memory(options) {
   const isLimited = (user) => Boolean(user.org || user.site);
   const mayUse = (user, organization) => !isLimited(user) || organization === user.org;
   const inScope = (user) => (row) => mayUse(user, row.organization_id);
+  const hasChildren = (supernet) => w.supernets.some((s) => s.parent_supernet_id === supernet);
   const has = (user, cap) => user.caps.some((c) => c === cap || (c.endsWith(':*:*') && cap.startsWith(c.slice(0, -3))));
 
   return function call(userName, method, url, body) {
@@ -182,9 +193,21 @@ export function memory(options) {
     if (p === 'organizations') return page(w.organizations.filter((o) => mayUse(user, o.id)), url);
     if (p === 'ipam/fabrics') return need('ipam:fabrics:read') || page(w.fabrics, url);
     if (p === 'ipam/vrfs') return need('ipam:vrfs:read') || page(w.vrfs.filter((v) => v.fabric_id === url.searchParams.get('fabric_id')), url);
-    if (area === 'ipam' && kind === 'supernets' && verb === 'move') {
+    if (area === 'ipam' && kind === 'supernets' && one) {
+      const refused = need(`ipam:supernets:${{ GET: 'read', DELETE: 'delete', POST: 'update' }[method]}`);
+      if (refused) return refused;
       const net = w.supernets.find((s) => s.id === one);
-      if (need('ipam:supernets:update')) return need('ipam:supernets:update');
+      if (!net) return no(404, 'supernet not found');
+      if (method === 'GET') {
+        // As otter-go answers: neither the owner nor the pool.
+        const { id, fabric_id, vrf_id, parent_supernet_id = null, site_id, prefix, name, description, purpose, created_at, updated_at } = net;
+        return [200, { id, fabric_id, vrf_id, parent_supernet_id, site_id, prefix, name, description, purpose, created_at, updated_at }];
+      }
+      if (method === 'DELETE') {
+        if (hasChildren(one) || w.allocations.some((a) => a.tenant_supernet_id === one && a.status !== 'returned')) return no(409, 'a related record is missing, or other records still refer to this one');
+        w.supernets = w.supernets.filter((s) => s !== net);
+        return [204];
+      }
       if (net.fabric_id !== FABRIC.landing) return no(409, 'supernet is not in the LIR landing fabric; nothing to move');
       return [200, Object.assign(net, body)];
     }
@@ -263,9 +286,12 @@ export function memory(options) {
       if (!pool.enabled) return no(409, 'approved pool is disabled; enable it or pick another');
       const from = w.supernets.filter((s) => s.lir_pool_id === pool.id);
       if (!from.length) return no(409, 'pool has no source supernets; attach one before approving');
-      const live = w.allocations.filter((a) => a.pool_id === pool.id && a.status !== 'returned').map((a) => a.prefix);
+      // A returned range stays taken while its supernet is still there.
+      const taken = w.allocations
+        .filter((a) => a.pool_id === pool.id && (a.status !== 'returned' || w.supernets.some((s) => s.id === a.tenant_supernet_id)))
+        .map((a) => a.prefix);
       // The flows approve IPv6 once.
-      const found = r.ip_family === 6 ? [from[0], '2001:db8:40:1::/64'] : carve(from, r.prefix_length, live);
+      const found = r.ip_family === 6 ? [from[0], '2001:db8:40:1::/64'] : carve(from, r.prefix_length, taken);
       if (!found) return no(409, 'pool exhausted: no free range at the requested prefix length');
       const n = 1000 + (made += 1);
       const net = { ...w.supernets[0], id: id(4, n), prefix: found[1], fabric_id: FABRIC.landing, vrf_id: VRF.landing, lir_pool_id: null, owner_organization_id: r.organization_id };
@@ -293,6 +319,8 @@ export function memory(options) {
         return [200, Object.assign(a, { status: 'return_requested', return_requested_at: now(), return_reason: body.reason })];
       }
       if (a.status !== 'return_requested') return no(409, "allocation must be 'return_requested' to confirm return");
+      if (hasChildren(a.tenant_supernet_id)) return no(409, 'the block is still in use; delete its subnets and child supernets, then confirm the return again');
+      w.supernets = w.supernets.filter((s) => s.id !== a.tenant_supernet_id);
       return [200, Object.assign(a, { status: 'returned', returned_at: now(), arin_status: a.arin_status === 'registered' ? 'removing' : a.arin_status })];
     }
     return no(404, 'no stub');

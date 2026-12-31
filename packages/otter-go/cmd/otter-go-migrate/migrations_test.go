@@ -104,8 +104,8 @@ func TestExpectedAlembicHeadIsLatest(t *testing.T) {
 	last := versions[len(versions)-1]
 	// Highest embedded goose version_id. Bump this when a migration is
 	// added so the guard keeps catching an accidental/forgotten add.
-	// 71 = 00071_collector_token_activation.sql (collector enrollment tokens).
-	if last != 71 {
+	// 72 = 00072_lir_return_releases_block.sql (a return deletes the tenant's supernet).
+	if last != 72 {
 		t.Errorf("embedded migrations changed (last version_id=%d); bump the expected version in this test", last)
 	}
 	if expectedAlembicHead == "" {

@@ -244,7 +244,7 @@ fn StepDialog(p: &StepDialogProps) -> Html {
                     keep="Keep block" {action} {onconfirm} {onclose}
                 >
                     <p>
-                        { format!("The registry must confirm before the block leaves {}. Stop using its addresses first. You cannot withdraw the request here.", p.organization) }
+                        { format!("The registry must confirm before the block leaves {}. Delete its subnets and child supernets, and stop using its addresses first. You cannot withdraw the request here.", p.organization) }
                     </p>
                     <ErrorSummary errors={(*errors).clone()} attempt={*attempt} />
                     <TextArea

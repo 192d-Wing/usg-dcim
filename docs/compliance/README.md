@@ -16,6 +16,7 @@
 
 They describe the state of chart 0.7.0 with images built from the same source: only `lir`
 serves the LIR API, and `wren` the LIR screens. `otter-go` no longer has LIR routes.
-The first images of 0.7.0 do not have the limits on decisions described here.
+The first images of 0.7.0 do not have the limits on decisions described here, and do not
+release the block when a return is confirmed.
 
 Not written yet: telemetry and audit data retention.

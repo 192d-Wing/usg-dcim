@@ -7,11 +7,15 @@ package lir
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
@@ -68,7 +72,13 @@ func TestCarver_HandlesV6(t *testing.T) {
 
 // ---- fake querier additions for phase 4 ----
 
+func (f *fakeQ) LockLirApprovals(context.Context) error {
+	f.approvalSteps = append(f.approvalSteps, "lock")
+	return f.lockErr
+}
+
 func (f *fakeQ) GetLandingFabric(_ context.Context, _ string) (dbq.GetLandingFabricRow, error) {
+	f.approvalSteps = append(f.approvalSteps, "landing")
 	if f.landing != nil {
 		return *f.landing, nil
 	}
@@ -76,15 +86,21 @@ func (f *fakeQ) GetLandingFabric(_ context.Context, _ string) (dbq.GetLandingFab
 }
 
 func (f *fakeQ) ListPoolSupernetsForCarve(_ context.Context, poolID uuid.UUID) ([]dbq.ListPoolSupernetsForCarveRow, error) {
+	f.approvalSteps = append(f.approvalSteps, "sources")
 	return f.carveSources[poolID], nil
 }
 
 func (f *fakeQ) ListAllocatedPrefixesInPool(_ context.Context, poolID uuid.UUID) ([]dbq.ListAllocatedPrefixesInPoolRow, error) {
+	f.approvalSteps = append(f.approvalSteps, "taken")
 	return f.carveAllocated[poolID], nil
 }
 
 func (f *fakeQ) ApproveLirRequest(_ context.Context, a dbq.ApproveLirRequestParams) (dbq.ApproveLirRequestRow, error) {
+	f.approvalSteps = append(f.approvalSteps, "approve")
 	f.approveCalled = &a
+	if f.approveErr != nil {
+		return dbq.ApproveLirRequestRow{}, f.approveErr
+	}
 	// Honor the "stale-pending" simulation: when the test set the
 	// request to a non-pending status, the CTE's RETURNING comes
 	// back empty.
@@ -424,6 +440,67 @@ func TestApprove_NoPoolPreferenceNorOverride_Is422(t *testing.T) {
 		"POST", "/lir/requests/"+reqID.String()+"/approve", nil)
 	if rec.Code != http.StatusUnprocessableEntity {
 		t.Errorf("got %d", rec.Code)
+	}
+}
+
+// onceWriter counts the answers written to it.
+type onceWriter struct {
+	*httptest.ResponseRecorder
+	headers int
+}
+
+func (w *onceWriter) WriteHeader(code int) { w.headers++; w.ResponseRecorder.WriteHeader(code) }
+
+// noConnection is a pool that cannot start a transaction.
+type noConnection struct{ err error }
+
+func (p noConnection) BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error) { return nil, p.err }
+
+// Every failure gives one answer and no audit row, and the range is looked
+// for only once the lock is held.
+func TestApprove_FailureAnswersOnce(t *testing.T) {
+	boom := errors.New("connection lost")
+	all := []string{"lock", "sources", "taken", "landing", "approve"}
+	for name, tc := range map[string]struct {
+		change func(f *fakeQ, h *Handler, pool uuid.UUID)
+		code   int
+		detail string
+		steps  []string
+	}{
+		"none":       {func(*fakeQ, *Handler, uuid.UUID) {}, 200, "", all},
+		"lock":       {func(f *fakeQ, _ *Handler, _ uuid.UUID) { f.lockErr = boom }, 500, "internal error", all[:1]},
+		"no sources": {func(f *fakeQ, _ *Handler, p uuid.UUID) { f.carveSources[p] = nil }, 409, "pool has no source supernets; attach one before approving", all[:2]},
+		"exhausted": {func(f *fakeQ, _ *Handler, p uuid.UUID) {
+			f.carveAllocated[p] = []dbq.ListAllocatedPrefixesInPoolRow{{PoolSupernetID: f.carveSources[p][0].ID, Prefix: "10.0.0.0/16"}}
+		}, 409, "pool exhausted: no free range at the requested prefix length", all[:3]},
+		"no landing fabric": {func(f *fakeQ, _ *Handler, _ uuid.UUID) { f.landing = nil }, 500, "landing fabric not found; deployment is missing migration 0065 seed", all[:4]},
+		"lost race":         {func(f *fakeQ, _ *Handler, _ uuid.UUID) { f.approveErr = pgx.ErrNoRows }, 409, "request raced out of pending_approval; re-fetch and retry", all},
+		"approve":           {func(f *fakeQ, _ *Handler, _ uuid.UUID) { f.approveErr = boom }, 500, "internal error", all},
+		// Nothing of the approval runs outside the transaction.
+		"no transaction": {func(_ *fakeQ, h *Handler, _ uuid.UUID) { h.Pool = noConnection{boom} }, 500, "internal error", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, reqID, poolID := setupApproveScenario(t)
+			h := &Handler{Q: f, Audit: f}
+			tc.change(f, h, poolID)
+			r := chi.NewRouter()
+			h.Mount(r)
+			req := httptest.NewRequest("POST", "/lir/requests/"+reqID.String()+"/approve", nil)
+			w := &onceWriter{ResponseRecorder: httptest.NewRecorder()}
+			r.ServeHTTP(w, req.WithContext(auth.WithPrincipal(req.Context(), globalPrincipal())))
+			if w.Code != tc.code || w.headers != 1 {
+				t.Errorf("%d %s, %d headers written; want %d, once", w.Code, w.Body, w.headers, tc.code)
+			}
+			if tc.detail != "" && strings.TrimSpace(w.Body.String()) != `{"detail":"`+tc.detail+`"}` {
+				t.Errorf("body %s, want %q", w.Body, tc.detail)
+			}
+			if !slices.Equal(f.approvalSteps, tc.steps) {
+				t.Errorf("steps %v, want %v", f.approvalSteps, tc.steps)
+			}
+			if want := map[bool]int{true: 1}[tc.code == 200]; len(f.audit) != want {
+				t.Errorf("%d audit rows, want %d", len(f.audit), want)
+			}
+		})
 	}
 }
 

@@ -304,6 +304,7 @@ See `deploy/helm/dcim/values.yaml` for the full surface.
 | 0.7.0; **newer images also affect older charts** | [Only `lir` serves the LIR API](#upgrading-to-chart-070-only-lir-serves-the-lir-api) |
 | Images newer than 0.7.0's first ones | [Only unlimited grants decide, and a scope needs a target](#upgrading-only-unlimited-grants-decide-and-a-scope-needs-a-target). **Can lock out administrators** |
 | Images newer than 0.7.0's first ones, only with the database role `dcim_lir` | Run [`lir-role.sql`](#restricted-database-roles) again before the new images; without that, the LIR app cannot list the blocks a pool can use, and refuses requests of limited users that name a site |
+| Images newer than 0.7.0's first ones | [A returned block no longer belongs to the tenant](#upgrading-a-returned-block-no-longer-belongs-to-the-tenant). **Approve no LIR requests during the upgrade**; two queries to run afterwards |
 | Images newer than 0.7.0's first ones | [Racks and assets must be at the same site; acknowledging alerts works](#upgrading-racks-and-assets-must-be-at-the-same-site) |
 | 0.6.1, and later images for 0.6.0 | [Limited users see only their organizations and cannot change pools](#upgrading-to-chart-061-limited-users-see-only-their-organizations) |
 | 0.6.1, and later images for 0.6.0 | [Role assignments need a valid target](#upgrading-role-assignments-need-a-valid-target) |
@@ -311,6 +312,133 @@ See `deploy/helm/dcim/values.yaml` for the full surface.
 | 0.5.0 | [Source addresses and API answers](#upgrading-to-chart-050-source-addresses-and-api-answers) |
 | 0.5.0, and later images for 0.4.0 | [Limited administrators can no longer change admin records](#upgrading-limited-administrators-can-no-longer-change-admin-records) |
 | 0.4.0, and later images for 0.3.0 | [Scoped role mappings now apply](#upgrading-scoped-role-mappings-now-apply) |
+
+### Upgrading: a returned block no longer belongs to the tenant
+
+Until now, a confirmed return left the block in IPAM under the former tenant, while its
+range could already be given to someone else. These images change that:
+
+- **Confirming a return deletes the tenant's supernet.** If it still has subnets or child
+  supernets, the answer is 409 and nothing changes. Tell tenants to clear a block
+  before they return it.
+- **A range stays taken while the former tenant's supernet exists.** This also covers
+  blocks returned before the upgrade. The upgrade only leaves them as they are; it
+  deletes nothing.
+- **Approvals run one at a time**, so two of them cannot give out the same range.
+- **API clients:** the `tenant_supernet_id` of a returned allocation now normally names a
+  supernet that is gone (404).
+
+#### Before: pause approvals and dumps
+
+- **Approve no LIR requests during the upgrade.** Old pods can still give out a range that
+  is taken. Wait until all of them are replaced:
+
+  ```bash
+  kubectl -n dcim rollout status deploy/dcim-lir
+  ```
+
+  With the raw manifests, wait for `deploy/api` and `deploy/lir`. There `lir` can start
+  before `api` has migrated the database; that is safe, but a return confirmed then keeps
+  its supernet.
+
+  If you still run chart 0.6.1 or older, `otter-go` can answer LIR calls too. Upgrade as in
+  [the two steps for 0.7.0](#upgrade-in-two-steps), chart first and images second, and
+  approve nothing until step 2 is finished.
+- **Do not upgrade during a database dump** or another long transaction. Migration `00072`
+  is short, but needs `supernets` and `lir_allocations` for itself for a moment. It waits
+  for such a transaction to end, and IPAM and LIR calls then wait behind it: up to 5
+  minutes for each try, and the migration job tries again.
+- If the ARIN worker is on, turn it off before you change the image tag, as in
+  [The ARIN worker](#the-arin-worker).
+- This change does not need [`lir-role.sql`](#restricted-database-roles) again. If a note
+  that you have not done yet asks for it, it still applies.
+
+#### After: find returned blocks that are still there
+
+When all pods are new, run both queries as the table owner. They only read. This one lists blocks that were
+returned, but still belong to the former tenant in IPAM:
+
+```sql
+-- Returned, but the block is still there.
+SELECT a.id AS allocation, o.name AS organization, a.prefix, a.returned_at, s.id AS supernet,
+       f.name AS fabric,
+       (SELECT count(*) FROM subnets n WHERE n.supernet_id = s.id) AS subnets,
+       (SELECT count(*) FROM supernets c WHERE c.parent_supernet_id = s.id) AS child_supernets
+FROM lir_allocations a
+JOIN organizations o ON o.id = a.organization_id
+JOIN supernets s ON s.id = a.tenant_supernet_id
+JOIN fabrics f ON f.id = s.fabric_id
+WHERE a.status = 'returned' ORDER BY a.returned_at;
+```
+
+DCIM cannot tell whether such a block is still used, so a person has to decide. For each
+row:
+
+1. If the [second query](#after-find-ranges-held-twice) also shows the range, read that
+   section first.
+2. Check that nothing uses the range: routing, DHCP scopes, DNS records and BGP
+   announcements. DCIM does not check these when a block is deleted.
+3. Delete the block's subnets and child supernets.
+4. Delete the supernet, with the ID from the column `supernet`. finch has no button for
+   this. It needs `ipam:supernets:delete` for the block's fabric, and is in the audit log
+   as `supernet.delete`:
+
+   ```text
+   DELETE /api/v1/ipam/supernets/{id}
+   ```
+
+The answer is 204, and the range can be given out again. Until then it stays taken, and
+the former tenant is shown as its owner.
+
+#### After: find ranges held twice
+
+This lists pairs of allocations whose ranges overlap:
+
+```sql
+-- Ranges held twice. Two ranges overlap only if one contains the other, so
+-- each is looked up under its own prefix and every shorter one in use.
+WITH held AS MATERIALIZED (
+    SELECT a.id, a.organization_id, a.prefix, a.status, src.vrf_id
+    FROM lir_allocations a JOIN supernets src ON src.id = a.pool_supernet_id
+    WHERE a.status <> 'returned'
+       OR EXISTS (SELECT 1 FROM supernets t WHERE t.id = a.tenant_supernet_id)),
+lengths AS (SELECT DISTINCT family(prefix) AS family, masklen(prefix) AS length FROM held),
+pairs AS (
+    SELECT least(i.id, o.id) AS id_1, greatest(i.id, o.id) AS id_2
+    FROM held i
+    JOIN lengths l ON l.family = family(i.prefix) AND l.length <= masklen(i.prefix)
+    JOIN held o ON o.vrf_id = i.vrf_id AND o.prefix = set_masklen(i.prefix, l.length)
+    WHERE l.length < masklen(i.prefix) OR o.id < i.id)
+SELECT x.id AS allocation_1, x.organization_id AS organization_1, x.prefix AS prefix_1, x.status AS status_1,
+       y.id AS allocation_2, y.organization_id AS organization_2, y.prefix AS prefix_2, y.status AS status_2
+FROM pairs p JOIN held x ON x.id = p.id_1 JOIN held y ON y.id = p.id_2;
+```
+
+It should be empty. It compares ranges within a VRF only, so it does not show a public
+range that was given out in two VRFs. DCIM does not choose who keeps a range. For each pair:
+
+1. Find out with both organizations who uses the range, and look it up at ARIN if it was
+   registered.
+2. Agree on who keeps it. Do not delete anything that is still in use.
+3. The other side gives its block up. If its status is `returned`, delete its supernet as
+   above. Otherwise it returns the block in `/lir/`, and the registry confirms.
+
+Run both queries again until they are empty.
+
+#### Going back after this upgrade
+
+Turn the ARIN worker off first if it is on; see [Rolling back](#rolling-back). Going back
+with Helm changes the images, not the schema:
+
+- Deleted supernets do not come back. The allocations keep organization, prefix, dates and
+  the old supernet ID.
+- Migration `00072` stays, so a confirmed return still deletes the supernet. For a block in
+  use, older images give a more general 409.
+- Older images ignore returned blocks that are still there, and approvals at the same time
+  can overlap again. Approve nothing until both lists above are empty, and then one request
+  at a time.
+
+Undoing the migration itself does not bring deleted supernets back either.
 
 ### Upgrading: only unlimited grants decide, and a scope needs a target
 
@@ -893,7 +1021,9 @@ in each step. A rollback brings back old images only if each release had its own
 both used `latest`, you get the old chart with the new images, as in the wrong order: set
 the old tag with `helm upgrade`.
 
-There is no schema change to undo, and data entered with the new version stays.
+Chart 0.7.0 has no schema change to undo, and data entered with the new version stays. Newer
+images do have one; see
+[A returned block no longer belongs to the tenant](#going-back-after-this-upgrade).
 
 ### Upgrading to chart 0.6.1: limited users see only their organizations
 

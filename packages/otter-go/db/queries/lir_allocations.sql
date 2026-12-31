@@ -7,15 +7,11 @@
 -- the LirAllocation row linking pool → tenant, and (c) flips the
 -- request to 'approved'. The whole statement rolls back as a unit if
 -- any CHECK / FK fails — no separate transaction infrastructure
--- needed.
+-- needed for the writes.
 --
--- Concurrency note: there is no advisory lock or unique-on-prefix
--- constraint, so two approvals against the same pool that race could
--- pick the same free slot and both succeed. In practice NIC review
--- is sequential and the UI surfaces one request at a time, so the
--- race is operationally rare. A follow-up could add either a per-
--- pool advisory lock or a unique (fabric_id, prefix) constraint on
--- supernets; both are out of scope for phase 4.
+-- Concurrency note: no constraint stops two allocations from
+-- overlapping, so approvals run one at a time. The handler does all of
+-- the above in one transaction that starts with LockLirApprovals.
 
 -- name: GetLandingFabric :one
 -- Looks up the system-managed fabric where new tenant allocations
@@ -27,6 +23,13 @@ FROM fabrics f
 JOIN vrfs v ON v.fabric_id = f.id AND v.is_default = TRUE
 WHERE f.slug = sqlc.arg(slug)::text;
 
+-- name: LockLirApprovals :exec
+-- First step of an approval, in its transaction; held until that ends.
+-- One lock for all pools, because the sources of two pools can overlap.
+-- The transaction must be READ COMMITTED: the reads after the lock then
+-- see what the approval before it committed.
+SELECT pg_advisory_xact_lock(hashtextextended('lir.approve', 0));
+
 -- name: ListPoolSupernetsForCarve :many
 -- Source supernets the carver iterates over, ordered by network
 -- address so first-fit picks the lowest-numbered free range. Only
@@ -37,14 +40,25 @@ WHERE lir_pool_id = sqlc.arg(pool_id)::uuid
 ORDER BY prefix;
 
 -- name: ListAllocatedPrefixesInPool :many
--- Existing allocations the carver must avoid overlapping. Returned
--- allocations are excluded (status='returned') because their carved
--- range is reusable; active and return_requested rows still occupy
--- space.
-SELECT pool_supernet_id,
-       (host(prefix) || '/' || masklen(prefix))::text AS prefix
-FROM lir_allocations
-WHERE pool_id = $1 AND status != 'returned';
+-- Prefixes the carver must avoid, for each source supernet of the pool.
+-- A range is taken while its allocation is not returned or the tenant's
+-- supernet still exists (returned before migration 00072 and not deleted
+-- since). Compared by range within the fabric and VRF, not by pool: a
+-- source can move to another pool, and sources can overlap.
+--
+-- POAM: a public range entered as a source in two VRFs can be given out
+-- twice. Private ranges may repeat there, and nothing tells the two apart.
+-- POAM: subnets and supernets made in IPAM under a source, without an
+-- allocation, do not count as taken.
+SELECT src.id AS pool_supernet_id,
+       (host(a.prefix) || '/' || masklen(a.prefix))::text AS prefix
+FROM supernets src
+JOIN supernets origin ON origin.fabric_id = src.fabric_id AND origin.vrf_id = src.vrf_id
+                     AND origin.prefix && src.prefix
+JOIN lir_allocations a ON a.pool_supernet_id = origin.id AND a.prefix && src.prefix
+WHERE src.lir_pool_id = sqlc.arg(pool_id)::uuid
+  AND (a.status <> 'returned'
+       OR EXISTS (SELECT 1 FROM supernets t WHERE t.id = a.tenant_supernet_id));
 
 -- name: ApproveLirRequest :one
 -- The atomic CTE: insert tenant Supernet → insert LirAllocation →

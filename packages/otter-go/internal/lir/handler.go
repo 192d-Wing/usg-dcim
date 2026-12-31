@@ -83,6 +83,7 @@ type Querier interface {
 	CancelLirRequest(ctx context.Context, arg dbq.CancelLirRequestParams) (dbq.LirRequest, error)
 
 	// Allocation engine (approve / reject + reads)
+	LockLirApprovals(ctx context.Context) error
 	GetLandingFabric(ctx context.Context, slug string) (dbq.GetLandingFabricRow, error)
 	ListPoolSupernetsForCarve(ctx context.Context, poolID uuid.UUID) ([]dbq.ListPoolSupernetsForCarveRow, error)
 	ListAllocatedPrefixesInPool(ctx context.Context, poolID uuid.UUID) ([]dbq.ListAllocatedPrefixesInPoolRow, error)
@@ -101,7 +102,7 @@ type Querier interface {
 	ConfirmReturnLirAllocation(ctx context.Context, arg dbq.ConfirmReturnLirAllocationParams) (dbq.ConfirmReturnLirAllocationRow, error)
 }
 
-// TxBeginner is the part of *pgxpool.Pool that deleting a pool needs.
+// TxBeginner is the part of *pgxpool.Pool that changes in several steps need.
 type TxBeginner interface {
 	BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error)
 }
@@ -109,8 +110,8 @@ type TxBeginner interface {
 type Handler struct {
 	Q     Querier
 	Audit audit.Recorder
-	// Pool runs a pool delete in one transaction. When nil (tests), its
-	// steps run on Q one by one.
+	// Pool runs a pool delete, and an approval, in one transaction. When nil
+	// (tests), their steps run on Q one by one.
 	Pool TxBeginner
 }
 

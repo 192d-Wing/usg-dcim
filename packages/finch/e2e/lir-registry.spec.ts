@@ -138,6 +138,34 @@ test('moves an unassigned block, then confirms a return', async () => {
   await button(confirm, 'Confirm return').click();
   await expect(said(page, `${allocation.prefix} returned`)).toBeVisible();
   expect(await world.admin.get(`/lir/allocations/${allocation.id}`)).toMatchObject({ status: 'returned' });
+  // The former tenant holds nothing any more.
+  expect((await world.call(operator.token, 'GET', `/ipam/supernets/${allocation.tenant_supernet_id}`)).status()).toBe(404);
+});
+
+test('a block with a subnet is not returned until the subnet is deleted', async () => {
+  const request = await world.request(org.id, first.id, `In use ${world.run}`);
+  const { allocation } = await world.approve(request.id);
+  const supernet = `/ipam/supernets/${allocation.tenant_supernet_id}`;
+  const subnet = await world.admin.post('/ipam/subnets', {
+    supernet_id: allocation.tenant_supernet_id, prefix: allocation.prefix.replace('/28', '/29'), name: 'E2E in use',
+  });
+  await world.admin.post(`/lir/allocations/${allocation.id}/return-request`, { reason: 'Done' });
+
+  await page.goto('/lir/allocations');
+  await button(page, `Confirm return ${allocation.prefix}`).click();
+  const confirm = page.getByRole('dialog', { name: /Confirm the return/ });
+  await button(confirm, 'Confirm return').click();
+  await expect(confirm.getByRole('alert').filter({
+    hasText: 'the block is still in use; delete its subnets and child supernets, then confirm the return again',
+  })).toBeVisible();
+  expect(await world.admin.get(`/lir/allocations/${allocation.id}`)).toMatchObject({ status: 'return_requested' });
+  expect(await world.admin.get(supernet)).toMatchObject({ id: allocation.tenant_supernet_id, prefix: allocation.prefix });
+
+  await world.admin.delete(`/ipam/subnets/${subnet.id}`);
+  await button(confirm, 'Confirm return').click();
+  await expect(said(page, `${allocation.prefix} returned`)).toBeVisible();
+  expect(await world.admin.get(`/lir/allocations/${allocation.id}`)).toMatchObject({ status: 'returned' });
+  expect((await world.call(operator.token, 'GET', supernet)).status()).toBe(404);
 });
 
 test('a pool that a request names cannot be deleted and keeps its blocks', async () => {
